@@ -1,6 +1,6 @@
 # Apple app
 
-SwiftUI, one shared codebase for iOS 27 and macOS 27. Swift 6 concurrency. The project is generated with XcodeGen from `project.yml`.
+SwiftUI, one shared codebase for iOS 27.0 and macOS 27.3 or later. Swift 6 concurrency. The project is generated with XcodeGen from `project.yml`.
 
 ![Mockup](assets/mockup.png)
 

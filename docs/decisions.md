@@ -17,8 +17,8 @@ Current decisions only. Change an entry in place when it changes.
 | 11 | Reminders and lists **live in Lumi** | Full control over voice, sharing and Live Activities. Apple Reminders may follow through MCP |
 | 12 | Admins do not see private data in the app | Costs nothing and keeps trust |
 | 13 | **Tailscale first, proxy-neutral** | Caddy must work later without code changes |
-| 14 | Minimum **iOS 27 and macOS 27** | All family devices can run it. Live Activities are iOS only: ActivityKit needs macOS 27.3 |
-| 15 | Web search through several providers in parallel | One blocked or failing provider should not break search |
+| 14 | Minimum **iOS 27.0 and macOS 27.3** | All family devices can run it. ActivityKit is native on the Mac from 27.3, so both platforms share the Live Activity code |
+| 15 | Web search through **SearXNG in Docker on the host and Brave**, in parallel | One blocked or failing provider should not break search |
 | 16 | "Memory" and "reminder" never mix in code or UI | Both are "Erinnerung" in German |
 | 17 | Memories live in **SQLite**, with a Markdown export | See below |
 | 18 | **GitHub Actions uploads to TestFlight** | [`hyprsh/slk`](https://github.com/hyprsh/slk/blob/main/.github/workflows/ios-testflight.yml) already does this. See [app.md](app.md#distribution) |
@@ -62,6 +62,5 @@ Markdown works well for a single-user assistant that loads its whole memory file
 |---|---|
 | Which LLM server, model build and voices | M0 benchmarks |
 | Is 1.2 s from end of speech to first audio reachable | M0 benchmarks |
-| Where SearXNG runs. This Mac has no Docker | Web search issue in M1 |
 | Voice with the iPhone locked, Siri and Action button | After M2 |
 | Offline reading in the app | After M2 |
