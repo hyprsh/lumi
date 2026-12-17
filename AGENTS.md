@@ -14,7 +14,7 @@ Prefer the simplest solution that works.
 
 - Reproduce bugs first; write a failing test first for fixes and behavioral changes when the repo has tests.
 - Never weaken tests to pass. After your final edit, verify the change and run the repo's configured tests, linter, formatter, and typechecker; if anything can't be run, say so explicitly.
-- For non-trivial changes, get an independent review (fresh subagent or another CLI if available: `codex`, `grok`, `claude`) for bugs, edge cases, and scope creep, then fix valid findings and re-verify before finishing.
+- For non-trivial changes, get an independent review (fresh subagent or another CLI if available: `codex`, `grok`, `claude`, `agy`) for bugs, edge cases, and scope creep, then fix valid findings and re-verify before finishing.
 
 ## Versioning & Commits
 
