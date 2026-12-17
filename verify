@@ -1,0 +1,13 @@
+#!/bin/sh
+# All checks of both components. Run `./verify server` or `./verify voice-worker` for one.
+set -e
+cd "$(dirname "$0")"
+
+case "${1:-all}" in all | server | voice-worker) ;; *) echo "usage: ./verify [server|voice-worker]" >&2; exit 2 ;; esac
+
+if [ "${1:-all}" != voice-worker ]; then
+  (cd server && bun install --frozen-lockfile && ./node_modules/.bin/bun run verify)
+fi
+if [ "${1:-all}" != server ]; then
+  (cd voice-worker && uv sync --locked && uv run ruff format --check && uv run ruff check && uv run ty check && uv run pytest -q)
+fi

@@ -1,5 +1,17 @@
 # Setup
 
+## Commands
+
+```sh
+./verify                 # all checks, also what CI runs
+./verify server          # or voice-worker
+cd server && ./node_modules/.bin/bun start        # http://127.0.0.1:3000
+cd server && ./node_modules/.bin/bun fmt          # format
+cd voice-worker && uv run ruff format             # format
+```
+
+CI runs on Linux, so nothing in `./verify` may need MLX or a model.
+
 ## Host
 
 Mac mini M5 Pro, 64 GB, macOS 27.2.1, Xcode 27.3 with the iOS 27.3 simulator. Checked 2026-12-17.
@@ -7,8 +19,8 @@ Mac mini M5 Pro, 64 GB, macOS 27.2.1, Xcode 27.3 with the iOS 27.3 simulator. Ch
 | Tool | State | Install |
 |---|---|---|
 | XcodeGen, `gh`, Tailscale app | Installed | |
-| Bun | **Missing** from PATH | `brew install oven-sh/bun/bun`, only for the first `bun install`. Then use the pinned `./node_modules/.bin/bun` |
-| uv | **Missing** | `brew install uv` |
+| Bun | Installed | `brew install oven-sh/bun/bun`, only for `bun install`. For everything else use the pinned `server/node_modules/.bin/bun` |
+| uv | Installed | `brew install uv` |
 | Docker | **Missing**, needed for SearXNG | Installed with the web search issue |
 | macOS 27.3 | **Update needed** before running the Mac app here | System Settings |
 

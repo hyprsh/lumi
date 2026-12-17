@@ -1,0 +1,20 @@
+{
+  "name": "lumi-server",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "bun src/main.ts",
+    "fmt": "bun fmt",
+    "lint": "bun lint --no-script --type-aware --max-warnings=0",
+    "check": "bun check",
+    "verify": "bun fmt --check && bun run lint && bun run check && bun test"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.5",
+    "bun": "1.4.5-canary.20261216.1"
+  },
+  "trustedDependencies": [
+    "bun"
+  ]
+}
