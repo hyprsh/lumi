@@ -32,3 +32,4 @@ Prefer the simplest solution that works.
 ## Docs
 
 - Docs are living current truth — update them in place when behavior changes (git is the history). Keep them lean: no "as built" implementation walkthroughs, test file lists, or commit-by-commit build sizes.
+- Project docs start at `docs/README.md`. Read it and the docs for the area you touch before starting an issue. Record changed decisions in `docs/decisions.md`.

@@ -1,0 +1,90 @@
+# API
+
+Contract between the app and the server. Draft until M1 is finished. Change this file in the same commit as the code.
+
+- JSON in camelCase. Times are ISO 8601 in UTC.
+- `Authorization: Bearer <device token>` on everything except `POST /api/pair` and `GET /api/health`. The browser test page gets an `HttpOnly`, `SameSite=Strict` cookie instead, because browsers cannot set WebSocket headers. The server checks `Origin` for cookie requests.
+- Bun closes connections after 10 quiet seconds by default. Turn that off for streams with `server.timeout(req, 0)`, and send an SSE comment every 5 seconds.
+- Errors: `{ "error": { "code": "not_found", "message": "…" } }`. The app translates by `code`. Other people's data returns `404`, not `403`.
+
+## HTTP
+
+| Method and path | Purpose |
+|---|---|
+| `GET /api/health` | `{ "status": "ok" }` or `503`. Details of each component need a token |
+| `POST /api/pair` | `{ code, deviceName }` → `{ token, user }` |
+| `GET, PATCH /api/me` | Own profile |
+| `GET /api/devices`, `DELETE /api/devices/:id` | Own devices |
+| `GET, POST /api/users`, `DELETE /api/users/:id`, `POST /api/users/:id/pairing-codes` | Admin only |
+| `GET /api/users/:id/devices`, `DELETE /api/users/:id/devices/:deviceId` | Admin only, such as for a lost phone |
+| `GET, POST /api/conversations`, `DELETE /api/conversations/:id` | Own conversations |
+| `GET /api/conversations/:id/messages?before=&limit=` | Message history. Each message lists the memories saved from it, including later by the extractor |
+| `GET /api/search?q=` | Search own conversations and visible memories |
+| `POST /api/chat` | Send a message, get an SSE stream |
+| `POST /api/responses/:id/cancel` | Stop a reply |
+| `POST /api/confirmations/:id` | `{ approve: boolean }` for a pending tool call |
+| `GET /api/memories?scope=&tag=&q=` | `tag` can be repeated |
+| `POST /api/memories`, `PATCH, DELETE /api/memories/:id` | Edit memories |
+| `GET /api/memories/tags?scope=` | Tags with counts |
+| `GET, POST /api/lists`, `PATCH, DELETE /api/lists/:id` | M3 |
+| `GET, POST /api/reminders`, `PATCH, DELETE /api/reminders/:id` | M3 |
+| `PUT /api/devices/current/push` | APNs token and environment, push-to-start token, encryption key. M3 |
+| `PUT, DELETE /api/live-activities/:id` | Update token of one activity, or report that it ended. M3 |
+
+## Chat stream
+
+`POST /api/chat` with `{ conversationId?, clientMessageId, text, thinking? }` returns `text/event-stream`:
+
+| Event | Data |
+|---|---|
+| `start` | `{ conversationId, userMessageId, responseId }` |
+| `delta` | `{ text }` |
+| `tool` | `{ id, name, status, summary? }` |
+| `confirm` | `{ confirmationId, tool, summary }`. The stream stays open until the user answers or it times out |
+| `memory` | `{ memory, action, suggestFamily }`. With `suggestFamily`, the app offers to share it |
+| `sources` | `{ items: [{ title, url }] }` |
+| `done` | `{ messageId, finishReason }` |
+| `error` | `{ code, message }` |
+
+Closing the connection does **not** cancel: the server finishes and saves the reply, so locking the phone doesn't lose it. Repeating a request with the same `clientMessageId` doesn't send the message twice. A pending confirmation is declined after 2 minutes.
+
+## Voice socket
+
+`WS /api/voice?conversationId=`. Binary frames are audio, text frames are JSON with a `type`.
+
+**Audio:** mono PCM, 16-bit, little-endian.
+- Device → server: 16 kHz, frames of 20–40 ms, no header.
+- Server → device: rate from `ready.outputSampleRate`, 24 kHz with Pocket TTS. Each frame starts with a 4-byte unsigned little-endian response number, so late audio from a cancelled reply can be dropped.
+
+| Device → server | Data |
+|---|---|
+| `mute` | `{ muted }` |
+| `playback` | `{ response, playedMs, finished }`. Sent at the end and after a cancel |
+| `confirm` | `{ confirmationId, approve }`. A spoken yes or no works too |
+| `end` | Close normally |
+
+| Server → device | Data |
+|---|---|
+| `ready` | `{ conversationId, outputSampleRate }` |
+| `state` | `{ state: "listening" \| "thinking" \| "speaking" \| "confirming" }` |
+| `transcript` | `{ text, final, lang? }` from the user |
+| `response.start`, `response.text`, `response.end` | `{ response, text? }` |
+| `speech.cancel` | `{ response }`. Drop buffered audio now |
+| `tool`, `confirm`, `memory`, `sources` | As in chat |
+| `error` | `{ code, message, fatal }` |
+
+One voice session per user. A new one closes the old one.
+
+## Voice worker socket
+
+Local only, one socket per voice session, between server and worker. Same audio format.
+
+| Server → worker | Worker → server |
+|---|---|
+| `start { lang? }` | `ready { outputSampleRate }` |
+| binary microphone audio | `speech.started`, `speech.stopped` |
+| `speak { response, segment, text, lang }`, one sentence each | `transcript { text, final, lang }` |
+| `speak.end { response }` | binary speech audio, `segment.done { response, segment, durationMs }`, `speak.done { response }` |
+| `cancel { response }` | `error { message }` |
+
+`transcript` with `final: true` means Smart Turn decided the user is finished.

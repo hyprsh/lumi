@@ -1,0 +1,63 @@
+# Apple app
+
+SwiftUI, one shared codebase for iOS 27 and macOS 27. Swift 6 concurrency. The project is generated with XcodeGen from `project.yml`.
+
+![Mockup](assets/mockup.png)
+
+The mockup sets the mood, not the spec. Differences:
+
+| Mockup | We build |
+|---|---|
+| "Erinnerungen" mixes memories and tasks | Two sections: **Memories** and **Reminders** |
+| All chat bubbles on the right | User right, Lumi left, as in Messages |
+| "Fitness" under Family | Tags are separate for Family and Private |
+| "Lokal · M5 Max" | A connection status, without naming the chip |
+| Custom glass everywhere | System glass on controls only, never on content |
+
+## Structure
+
+Tabs: **Chat**, **Reminders** (from M3), **Memories**, **Profile**. On macOS the same sections use a sidebar.
+
+- **Voice:** full screen from Chat. Orb, live transcript, saved-memory notice, and Mute, End and Keyboard buttons. Voice and text share one conversation.
+- **Chat:** streaming text, memory chips, sources for web answers, voice button.
+- **Memories:** large title, search, `Family | Private` control, tag chips for the current scope, inset grouped list, swipe to edit or delete.
+- **Reminders:** lists, due dates, check off, who it's for.
+- **Profile:** name, language, voice, paired devices, server status. Admins also manage users.
+
+## Liquid Glass
+
+Standard bars, tabs, sheets and toolbars [get the material automatically](https://developer.apple.com/documentation/technologyoverviews/adopting-liquid-glass). Use `.glassEffect()` inside a `GlassEffectContainer` only for the floating voice controls and status pill. Don't put backgrounds on system bars and don't stack glass on glass. Custom tab bars are not allowed.
+
+Check with Reduce Transparency, Reduce Motion, Increase Contrast, Dynamic Type and VoiceOver. The orb stays still with Reduce Motion, and state is also shown as text.
+
+## Networking
+
+- `URLSession` for HTTP and SSE (`bytes(for:)`), `URLSessionWebSocketTask` for voice.
+- The base URL comes from pairing and can be edited.
+- The device token is in the Keychain, available after first unlock and shared with the notification extension through an access group.
+- Reconnect with backoff. If the server can't be reached, say so and mention Tailscale.
+
+## Localization
+
+Every visible string is in a String Catalog from the first commit, in English. German follows in M4.
+
+| English | German |
+|---|---|
+| Memories | Gedächtnis |
+| Reminders | Erinnerungen |
+| Family / Private | Familie / Privat |
+| Mute / End / Keyboard | Stumm / Beenden / Tastatur |
+
+German is informal ("du"). Interface language and conversation language are independent.
+
+## Distribution
+
+GitHub Actions builds and uploads to TestFlight for internal testing. Copy the approach from [`hyprsh/slk`](https://github.com/hyprsh/slk/blob/main/.github/workflows/ios-testflight.yml) and its [`ios/build.sh`](https://github.com/hyprsh/slk/blob/main/ios/build.sh):
+
+- Manual start, plus a run every two months, because TestFlight builds expire after 90 days.
+- The GitHub-hosted `xcode-27` runner. This repo is private, so macOS minutes count against the plan's quota.
+- A temporary keychain, deleted afterwards. The build number is the UTC time.
+- **Manual signing.** An App Manager key cannot use Apple's cloud signing, so each target needs its own App Store profile: app, widgets and notification service. Create profiles after enabling push and the shared Keychain group, or they lack those capabilities.
+- The macOS app needs its own archive and its own profiles.
+
+Required repository secrets are in [setup.md](setup.md#accounts-and-secrets).

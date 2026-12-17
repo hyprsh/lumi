@@ -1,0 +1,86 @@
+# Memory
+
+## Context
+
+The prompt is **append-only**, so the model server can reuse its cache:
+
+```
+[system prompt: fixed]  [older messages]  [newest user message + context block]
+```
+
+- The **system prompt** holds only stable things: persona, rules, user name, tools. No time, no memories.
+- The **context block** goes with the newest user message. It holds the current local time and 5–10 relevant memories with scope, tags and date. Save it with the message so later turns produce an identical prefix, and record its memory IDs in `message_memories`.
+- Skip memories that are already in the active context.
+- **Trim in batches, by tokens:** let the active context grow to its limit, then cut back to about half. Cutting one message per turn would break the cache every time.
+- **Warm the cache while idle:** after a trim, and when a voice session opens, send the new prefix with a one-token request. Otherwise the user waits for it.
+- **New context after 30 minutes idle.** The conversation stays visible in the app. The model continues with memories instead of old messages.
+
+| | Voice | Text |
+|---|---|---|
+| Thinking | Off | Off by default, on when the user asks |
+| Active context limit | 16k tokens | 32k tokens, more for long pasted text |
+
+The model supports 256K, but reading that much takes minutes on this host. How Gemma 4 caching behaves: [models.md](models.md#prompt-cache).
+
+## Storage
+
+Memories are rows in SQLite, not files. Why: [decisions.md](decisions.md#memories-database-or-markdown). `bun run memories:export` writes a read-only Markdown copy, with each user's private memories in a separate file.
+
+## Writing
+
+| Path | When |
+|---|---|
+| `save_memory` tool | The user asks Lumi to remember something |
+| Extractor | In the background, after a conversation has been idle for about 60 s |
+| Memories view | The user adds, edits or deletes by hand |
+
+The **extractor** reads new messages once, up to `extracted_until_message_id`, and returns JSON that code validates, with one retry. Facts may only come from **user messages**. Lumi's replies are included as marked context, and tool results are left out completely. For each fact it gets the most similar existing memories and chooses `add`, `update` (with the ID) or `ignore`. It never updates a family memory on its own: it adds a private one or suggests the change. Otherwise private details could be merged into shared text. It must yield to live chat: a user turn cancels it, and it retries later.
+
+Extract durable facts, preferences, people, pets and routines. Don't extract small talk, one-off questions, web content or anything Lumi said itself. Things to do become reminders, not memories.
+
+Store content in the language the user used. Tags are short, lower-case and reused: the extractor sees existing tags and should prefer them. Names of people and pets are useful tags.
+
+## Family or private
+
+The model judges, inside fixed rules:
+
+1. **The user's explicit words win.** "Remember for the family" is `family`. "Just for me" is `user`.
+2. **Sensitive topics are always private** unless explicitly shared: health, money, relationships, conflicts, work problems, beliefs, and anything about someone who isn't taking part.
+3. **Surprises are private**, such as gifts and parties.
+4. **Clearly shared household facts are `family`**: pets, appointments for the household, shopping, the home.
+5. **If unsure, private.**
+
+The model returns `scope`, `sensitive`, `confidence` and a short `reason`. Code enforces the outcome: `sensitive` or low confidence always becomes `user`. Moving an existing private memory to `family` always needs the user.
+
+Every automatic save shows a chip in the chat, `Family` or `Private`, with one-tap change and undo. `previous_content` makes updates undoable. Undo cannot unsee: someone may have read it already. So the rules lean towards private.
+
+**Release gate:** automatic family saves stay off until a test set of at least 100 German and English examples passes with **no sensitive item marked `family`**. Until then, Lumi saves privately and suggests sharing. Run the test set again after every model or prompt change.
+
+## Retrieval
+
+1. **Keyword:** FTS5 with the trigram tokenizer.
+2. **Meaning:** cosine similarity over embeddings, computed in memory. Drop results below a minimum similarity **here**: the combined score in step 3 only reflects rank, so it cannot tell if anything is relevant.
+3. Combine both with reciprocal rank fusion, prefer recent on ties, and return up to 10. Returning none is fine.
+
+Both steps filter by access in SQL first: `scope = 'family' OR owner_user_id = ?`.
+
+**Index two columns:** the original text, and a lower-case copy with `ä→ae`, `ö→oe`, `ü→ue`, `ß→ss`. Use `tokenize='trigram remove_diacritics 1'`. Tested with Apple's SQLite 3.54:
+
+| Text | Found by |
+|---|---|
+| für | `für`, `fuer`, `fur` |
+| Müll | `muell`, `mull` |
+| Straße | `straße`, `strasse` |
+| Schwimmkurs | `kurs`. The default tokenizer fails |
+
+- Trigram needs at least three characters. Use `LIKE` for shorter searches in the Memories view.
+- For whole sentences, remove German and English stop words and words under three letters, then join the quoted rest with `OR`. Otherwise "ist" matches inside unrelated words.
+- Never pass raw user input to `MATCH`, because FTS5 has its own query syntax.
+
+Embeddings cover what keywords cannot: searching "cat food" should find "Katzenfutter".
+
+## Deleting and changing
+
+Deleting a memory removes the row, its tags, its index entry and its embedding. The extractor does not recreate it, because it reads each message only once.
+
+Saved context blocks must be scrubbed too, found through `message_memories`. Do this when a memory is **deleted, edited, or moved from family to private**. Otherwise other members' conversations keep showing the old text to the model.

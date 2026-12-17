@@ -1,0 +1,80 @@
+# Architecture
+
+```
+iOS / macOS app ──HTTPS + WSS──▶ Tailscale Serve (later: Caddy) ──▶ server (Bun) ──▶ SQLite
+                                                                      │
+                                         ┌────────────────────────────┼─────────────────┐
+                                         ▼                            ▼                 ▼
+                                   LLM server (MLX)          voice-worker (Python)   APNs, web search,
+                                   chat + embeddings         VAD, turn, STT, TTS     MCP servers
+```
+
+Everything left of APNs and web search stays on the host. Only the Bun server is reachable from the network. The LLM server and voice worker bind to `127.0.0.1`.
+
+## Components
+
+| Component | Owns | Does not own |
+|---|---|---|
+| `server/` Bun + TypeScript | Auth, users, conversations, prompts, tools, memory, reminders, push, voice orchestration | Model inference |
+| `voice-worker/` Python + uv | Audio in → speech events and text. Text in → audio | Conversation state, users, prompts, database |
+| LLM server | OpenAI-compatible chat and embeddings | Anything Lumi-specific |
+| `apple-app/` SwiftUI | UI, microphone, playback, echo cancellation, notifications | Business rules |
+
+The LLM server is a third-party process. Chat and embeddings have separate URLs in the config, because `mlx_lm.server` has no embeddings and would need a second process for them.
+
+## Repo layout
+
+```
+server/         src/, test/, migrations/, public/ (browser test page)
+voice-worker/   src/, tests/, pyproject.toml
+apple-app/      project.yml (XcodeGen), Lumi/, LumiWidgets/, LumiNotificationService/
+docs/
+```
+
+No shared-types package: [api.md](api.md) is the contract, and each side defines its own types.
+
+## Data model
+
+SQLite through `bun:sqlite`, WAL mode, one file. Times are UTC in milliseconds. Recurring reminders also store an IANA time zone.
+
+| Table | Key columns |
+|---|---|
+| `users` | `id`, `name`, `role` (`admin`, `member`), `locale`, `time_zone`, `voice` |
+| `devices` | `id`, `user_id`, `name`, `platform`, `token_hash`, `apns_token`, `apns_environment`, `push_to_start_token`, `push_key`, `last_seen_at` |
+| `live_activities` | `id`, `device_id`, `reminder_id`, `update_token`, `ends_at` |
+| `pairing_codes` | `code_hash`, `user_id`, `expires_at` |
+| `conversations` | `id`, `user_id`, `title`, `context_start_message_id`, `extracted_until_message_id`, `updated_at` |
+| `messages` | `id`, `client_message_id`, `conversation_id`, `response_id`, `role` (`user`, `assistant`, `tool`), `modality` (`text`, `voice`), `content`, `lang`, `context_block`, `tool_calls` JSON, `tool_call_id`, `untrusted`, `interrupted`, `created_at` |
+| `message_memories` | `message_id`, `memory_id`. Which memories a context block contains |
+| `memories` | `id`, `scope` (`family`, `user`), `owner_user_id`, `content`, `previous_content`, `lang`, `embedding` BLOB, `embedding_model`, `source_message_id`, `created_by` (`user`, `tool`, `extractor`), `updated_at` |
+| `memory_tags` | `memory_id`, `tag` |
+| `lists` | `id`, `scope`, `owner_user_id`, `name` |
+| `reminders` | `id`, `list_id`, `created_by_user_id`, `assignee_user_id`, `title`, `due_at`, `time_zone`, `recurrence`, `status`, `completed_at`, `notified_at` |
+| `push_queue` | `id`, `device_id`, `reminder_id`, `kind`, `attempts`, `send_after` |
+| `messages_fts`, `memories_fts` | FTS5, trigram tokenizer, original and normalized text |
+
+- Every tool round is stored as its own rows, so the prompt can be rebuilt exactly.
+- A family memory keeps `owner_user_id` as its author.
+- Shopping items are reminders without a due time, in a list.
+- `notified_at` is cleared whenever `due_at` changes, by a repeat or a snooze.
+- `context_block` holds the memories attached to that message. See [memory.md](memory.md#context).
+
+## Access rules
+
+1. Every query for user data takes the authenticated `user_id` and filters on it in SQL. Never filter after loading.
+2. A member sees their own conversations, their own private data, and all family data.
+3. Any member may edit or delete a family memory. Only its author can make it private, because it then becomes the author's private memory.
+4. An admin manages users and all devices, including revoking a lost phone. The app and API do not show other people's private data. Anyone who controls the Mac can still read the database file, and the family should know that.
+5. The authenticated user comes from the device token. The model never supplies a user ID to a tool.
+
+## Security
+
+- **First admin:** created on the Mac with `bun run admin:create`, which prints a pairing code.
+- **Pairing:** an admin creates a one-time code for a user, shown as a QR code containing the server URL and code. The device swaps it for a random token, stored in the Keychain. The server stores only a hash.
+- **Proxy-neutral:** identity comes only from Lumi's own token, never from Tailscale headers or the network location. That lets Caddy replace Tailscale later without auth changes.
+- **Failures are visible:** if a model process is down, the API returns a clear error. No silent fallback to another model.
+- **Logs** never contain message text, transcripts, memories or tokens by default.
+
+## Processes
+
+`launchd` starts the processes and restarts them when they exit. It does not notice a hang, and model servers can accept connections while their generation thread is dead ([mlx-lm #1909](https://github.com/ml-explore/mlx-lm/issues/1909)). So the Bun server generates one token as a check when the model is idle, and restarts a hanging job with `launchctl kickstart -k`. `GET /api/health` returns the last result and never triggers generation.
