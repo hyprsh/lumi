@@ -7,7 +7,7 @@ Mac mini M5 Pro, 64 GB, macOS 27.2.1, Xcode 27.3 with the iOS 27.3 simulator. Ch
 | Tool | State | Install |
 |---|---|---|
 | XcodeGen, `gh`, Tailscale app | Installed | |
-| Bun | **Missing** from PATH | `brew install oven-sh/bun/bun` |
+| Bun | **Missing** from PATH | `brew install oven-sh/bun/bun`, only for the first `bun install`. Then use the pinned `./node_modules/.bin/bun` |
 | uv | **Missing** | `brew install uv` |
 | Docker | **Missing**, needed for SearXNG | Installed with the web search issue |
 | macOS 27.3 | **Update needed** before running the Mac app here | System Settings |

@@ -11,7 +11,7 @@ Current decisions only. Change an entry in place when it changes.
 | 5 | **Heretic Gemma 4 26B-A4B** for every user | Owner's choice. Lumi therefore adds its own safeguards for writes and tools |
 | 6 | LLM server chosen by benchmark: `mlx_vlm.server` or `mlx_lm.server` | Same chat API, but different features and bugs, see [models.md](models.md#llm-server) |
 | 7 | Memories go **next to the newest user message**, not into the system prompt | Changing the system prompt discards the prompt cache for the whole conversation |
-| 8 | **No vector extension.** Embeddings are BLOBs, compared in TypeScript | A family has thousands of memories, not millions. Apple's SQLite cannot load extensions |
+| 8 | **No vector extension.** Embeddings are BLOBs, compared in TypeScript | A family has thousands of memories, not millions. Apple's SQLite cannot load extensions. Measured: 3 ms for 10,000 vectors |
 | 9 | FTS5 with the **trigram** tokenizer, over original and normalized text | The default tokenizer does not find "kurs" in "Schwimmkurs" |
 | 10 | The **model judges** family or private, within fixed rules | See [memory.md](memory.md#family-or-private) |
 | 11 | Reminders and lists **live in Lumi** | Full control over voice, sharing and Live Activities. Apple Reminders may follow through MCP |
@@ -22,6 +22,23 @@ Current decisions only. Change an entry in place when it changes.
 | 16 | "Memory" and "reminder" never mix in code or UI | Both are "Erinnerung" in German |
 | 17 | Memories live in **SQLite**, with a Markdown export | See below |
 | 18 | **GitHub Actions uploads to TestFlight** | [`hyprsh/slk`](https://github.com/hyprsh/slk/blob/main/.github/workflows/ios-testflight.yml) already does this. See [app.md](app.md#distribution) |
+
+## Bun canary, without AOT
+
+**One pinned Bun canary is the whole toolchain**, as in `slk`: install, format, lint, type check and test. Stable 1.4.5 has no `bun lint`. Pin the exact version in `package.json`, use `./node_modules/.bin/bun` everywhere, and update it on purpose, never automatically.
+
+**The server runs from source, not as an AOT executable.** `slk` ships one because it is an installable app with strict startup and memory limits. Lumi's server runs all day on one Mac. Measured here on 2026-12-17 with canary 20261216:
+
+| | Normal (JIT) | AOT |
+|---|---|---|
+| Vector search, 10,000 × 768 | 3.0 ms | 3.1 ms |
+| FTS5 trigram query | 0.8 ms | 0.8 ms |
+| WebSocket round trip, p95 | 0.05 ms | 0.05 ms |
+| Memory | 53 MB | 50 MB |
+
+Nearly all waiting time is in the models. AOT is [marked experimental](https://github.com/oven-sh/bun/blob/main/docs/compiler/aot.mdx), and a compiler bug could corrupt memory in a server that reads untrusted web pages. Reconsider it if Lumi should ship as a single file.
+
+Write hot loops as small functions. The same search took 36 ms with the loop written inline.
 
 ## Bun or Swift for the server
 
