@@ -24,7 +24,7 @@ The model supports 256K, but reading that much takes minutes on this host. How G
 
 ## Storage
 
-Memories are rows in SQLite, not files. Why: [decisions.md](decisions.md#memories-database-or-markdown). `bun run memories:export` writes a read-only Markdown copy, with each user's private memories in a separate file.
+Memories are rows in SQLite, not Markdown files: access rules belong in the query, and one misplaced line in a file would leak. `bun run memories:export` writes a read-only Markdown copy, with each user's private memories in a separate file.
 
 ## Writing
 
@@ -67,7 +67,7 @@ Every automatic save shows a chip in the chat, `Family` or `Private`, with one-t
 ## Retrieval
 
 1. **Keyword:** FTS5 with the trigram tokenizer.
-2. **Meaning:** cosine similarity over embeddings, computed in memory. Drop results below a minimum similarity **here**: the combined score in step 3 only reflects rank, so it cannot tell if anything is relevant.
+2. **Meaning:** cosine similarity over embeddings, computed in TypeScript. No vector extension: 10,000 vectors took 3 ms here. Keep the dot product in its own small function, because written inline it took 36 ms. Drop results below a minimum similarity **here**: the combined score in step 3 only reflects rank, so it cannot tell if anything is relevant.
 3. Combine both with reciprocal rank fusion, prefer recent on ties, and return up to 10. Returning none is fine.
 
 Both steps filter by access in SQL first: `scope = 'family' OR owner_user_id = ?`.

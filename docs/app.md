@@ -1,6 +1,6 @@
 # Apple app
 
-SwiftUI, one shared codebase for iOS 27.0 and macOS 27.3 or later. Swift 6 concurrency. The project is generated with XcodeGen from `project.yml`.
+SwiftUI, one shared codebase for iOS 27.0 and macOS 27.3 or later. ActivityKit is native on the Mac from 27.3, so both share the Live Activity code. Swift 6 concurrency. The project is generated with XcodeGen from `project.yml`.
 
 ![Mockup](assets/mockup.png)
 
@@ -35,6 +35,7 @@ Check with Reduce Transparency, Reduce Motion, Increase Contrast, Dynamic Type a
 - `URLSession` for HTTP and SSE (`bytes(for:)`), `URLSessionWebSocketTask` for voice.
 - The base URL comes from pairing and can be edited.
 - The device token is in the Keychain, available after first unlock and shared with the notification extension through an access group.
+- No offline reading for now. Decide after M2.
 - Reconnect with backoff. If the server can't be reached, say so and mention Tailscale.
 
 ## Localization

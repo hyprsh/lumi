@@ -12,6 +12,8 @@ Mac mini M5 Pro, 64 GB, macOS 27.2.1, Xcode 27.3 with the iOS 27.3 simulator. Ch
 | Docker | **Missing**, needed for SearXNG | Installed with the web search issue |
 | macOS 27.3 | **Update needed** before running the Mac app here | System Settings |
 
+The pinned Bun is a canary, because stable 1.4.5 has no `bun lint`. Update it on purpose, never automatically. Run the server from source, not as an AOT build: AOT is experimental and was no faster here.
+
 Let uv manage Python. The system has 3.15, which ML packages may not support yet. Pin 3.13.
 
 The `tailscale` command is not on PATH. Use `/Applications/Tailscale.app/Contents/MacOS/Tailscale`.

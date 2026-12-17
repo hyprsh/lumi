@@ -22,7 +22,7 @@ interface SearchProvider {
 }
 ```
 
-Enabled providers run **in parallel** with a timeout of about 2.5 s. Merge results by normalized URL with reciprocal rank fusion. If one provider fails, use the rest and log it. If all fail, tell the user the search failed.
+Enabled providers run **in parallel**, so one blocked provider does not break search, with a timeout of about 2.5 s. Merge results by normalized URL with reciprocal rank fusion. If one provider fails, use the rest and log it. If all fail, tell the user the search failed.
 
 | Provider | Pros | Cons |
 |---|---|---|

@@ -1,6 +1,6 @@
 # Reminders and lists
 
-Reminders live in Lumi. A list item is a reminder without a due time.
+Reminders live in Lumi, not in Apple Reminders, for full control over voice, sharing and Live Activities. A list item is a reminder without a due time.
 
 - **Scope** comes from the list, `family` or private. Everyone has a private default list, used when no list is named. The rules in [memory.md](memory.md#family-or-private) apply.
 - **Assigning** to someone else is only possible in family lists. Otherwise they'd be alerted about something they can't open.

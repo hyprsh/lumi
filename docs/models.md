@@ -13,13 +13,13 @@ Checked 2026-12-17. Vendor and community numbers below are not our measurements.
 | TTS | [kyutai/pocket-tts-without-voice-cloning](https://huggingface.co/kyutai/pocket-tts-without-voice-cloning), `german` and `english` | 100M parameters each | CC BY 4.0 | CPU |
 | Embeddings | [mlx-community/embeddinggemma-2-8bit](https://huggingface.co/mlx-community/embeddinggemma-2-8bit) | 1.3 GB | Apache 2.0 | GPU |
 
-Total is about 20 GB before caches, so memory is not the limit on this host. Bandwidth is.
+Total is about 20 GB before caches, so memory is not the limit on this host. Bandwidth is (307 GB/s), so plan for 4-bit models.
 
 ## LLM
 
 [Gemma 4 26B-A4B](https://huggingface.co/google/gemma-4-26B-A4B-it): mixture of experts, 256K context, text and image input, tool calling, optional thinking. Recommended sampling is `temperature 1.0, top_p 0.95, top_k 64`.
 
-**Heretic build:** made by [coder3101](https://huggingface.co/coder3101/gemma-4-26B-A4B-it-heretic). It refused 11 of 100 test prompts, against 100 of 100 for the original, with a KL divergence of 0.05. Treat it as having no reliable built-in safety. Lumi's own rules in [tools.md](tools.md#untrusted-content) matter more because of it.
+**Heretic build:** the owner's choice for every user. Made by [coder3101](https://huggingface.co/coder3101/gemma-4-26B-A4B-it-heretic). It refused 11 of 100 test prompts, against 100 of 100 for the original, with a KL divergence of 0.05. Treat it as having no reliable built-in safety. Lumi's own rules in [tools.md](tools.md#untrusted-content) matter more because of it.
 
 **Alternatives to compare**
 - `mlx-community/gemma-4-26B-A4B-it-qat-4bit`: the standard model, trained for 4-bit. Use it as the quality baseline.

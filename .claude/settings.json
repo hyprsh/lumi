@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(codex exec -s read-only *)",
+      "Bash(codex exec -s workspace-write *)",
+      "Bash(agy --mode plan --sandbox -p *)"
+    ]
+  }
+}

@@ -2,8 +2,7 @@
 
 | Read | For |
 |---|---|
-| [architecture.md](architecture.md) | Components, data flow, repo layout, data model, security |
-| [decisions.md](decisions.md) | What was decided, why, and what is still open |
+| [architecture.md](architecture.md) | Components, data flow, budgets, repo layout, data model, security |
 | [models.md](models.md) | Model and library choices, known bugs, sources |
 | [voice.md](voice.md) | Voice pipeline, barge-in, latency budget, Apple audio |
 | [memory.md](memory.md) | Context, extraction, family/private judging, retrieval |

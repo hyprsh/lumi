@@ -22,6 +22,22 @@ Everything left of APNs and web search stays on the host. Only the Bun server is
 
 The LLM server is a third-party process. Chat and embeddings have separate URLs in the config, because `mlx_lm.server` has no embeddings and would need a second process for them.
 
+- **Bun, not Swift, for the server:** fast to change while prompts, memory and latency are still experiments, and a model crash cannot take it down. The app depends only on [api.md](api.md), so this can change later.
+- **Python for the voice worker:** `mlx-audio` gets new models there first, and Pocket TTS has German only there.
+- **No CloudKit:** the server must read all data to search and remind, but CloudKit server keys only reach the [public database](https://developer.apple.com/library/archive/documentation/DataManagement/Conceptual/CloudKitWebServicesReference/SettingUpWebServices.html). It would also move family data out of the house.
+
+## Budgets
+
+Targets on the Mac mini until M0 confirms or corrects them. After that, missing one blocks a merge.
+
+| What | Budget |
+|---|---|
+| End of speech to first audio | 1.2 s median, 2 s p95 |
+| Interruption until Lumi is silent | 300 ms |
+| Memory search, 10,000 memories | 30 ms |
+| All models loaded, with caches | 40 GB |
+| `verify`, all checks | 60 s |
+
 ## Repo layout
 
 ```

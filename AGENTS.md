@@ -32,4 +32,26 @@ Prefer the simplest solution that works.
 ## Docs
 
 - Docs are living current truth — update them in place when behavior changes (git is the history). Keep them lean: no "as built" implementation walkthroughs, test file lists, or commit-by-commit build sizes.
-- Project docs start at `docs/README.md`. Read it and the docs for the area you touch before starting an issue. Record changed decisions in `docs/decisions.md`.
+- Project docs start at `docs/README.md`. Read it and the docs for the area you touch before starting an issue. There is no decision log: put a reason in one line next to the rule it explains.
+
+## Working on Issues
+
+One lead session picks issues in milestone order, briefs workers, checks their results and merges.
+
+| Role | Model |
+|---|---|
+| Lead, hardest parts | Claude Fable |
+| Builder | Claude Sonnet for clearly specified issues, Claude Opus or Codex Sol for hard ones |
+| Reviewer of every code change | A fresh Claude Opus. Reports only, never edits |
+| Second reviewer for privacy, login, web access and voice timing | Codex Astra, read-only |
+| App screens, German wording, second opinion on spikes | Gemini through `agy`, read-only |
+
+- **One builder at a time.** Two only if they touch different folders. Run benchmarks alone, because everything shares one GPU.
+- **Each issue:** own worktree → failing test → code → `verify` → review → fix → rebase → `verify` → one commit on `main` → push → close the issue with proof. No merge commits.
+- **Findings count only if they can be reproduced.**
+- **Progress lives in the issue and in Git**, so a new session can continue.
+- **Limits:** 2 review rounds and 3 failed attempts per issue. Then write down what was learned, label it `blocked` and take the next one. Pause a subscription when 20% of its weekly limit is left.
+- **Spikes** answer one question with a pass mark, in one session. Throw the code away and put the numbers in the docs.
+- **Budgets** are in `docs/architecture.md`.
+- **Ask the owner** about money, accounts and keys, deleting data, opening Lumi to the internet, voices, turning on automatic family sharing, and changes to what was agreed. Decide everything else. Stop after each milestone for a demo and their OK.
+- **Never give real family data to Codex or Gemini.** Use invented examples.
