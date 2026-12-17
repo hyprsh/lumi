@@ -45,6 +45,7 @@ server/         src/, test/, migrations/, public/ (browser test page)
 voice-worker/   src/, tests/, pyproject.toml
 apple-app/      project.yml (XcodeGen), Lumi/, LumiWidgets/, LumiNotificationService/
 docs/
+verify         all checks
 ```
 
 No shared-types package: [api.md](api.md) is the contract, and each side defines its own types.

@@ -1,0 +1,5 @@
+[fmt]
+printWidth = 120
+
+[test]
+root = "test"
