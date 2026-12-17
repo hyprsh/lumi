@@ -79,6 +79,17 @@ The speculative decoding speedup published for 26B-A4B (3.94×) is for four para
 
 **Alternatives:** Nemotron Unified 0.6B (25 European languages), Parakeet TDT 0.6B v3, Whisper Large v3 Turbo. Whisper is not a streaming model.
 
+### Apple SpeechTranscriber
+
+The [on-device transcriber](https://developer.apple.com/documentation/speech/speechtranscriber) built into macOS and iOS 26 or later. A candidate to measure against Nemotron. Checked 2026-12-18.
+
+- **For:** streaming, with tentative results that are corrected until final. Nothing to host and no model license: Apple downloads and updates the models. On the host it is available for `de-DE`, `de-AT`, `de-CH` and nine English locales. German needs a one-time download.
+- **No language detection:** one locale per transcriber. Lumi would run a German and an English transcriber on the same audio and choose by confidence, or use the user's language as a fixed setting. German with English words is the case to test.
+- **Swift only:** the Python worker can't call it. The host needs a small Swift helper that takes PCM and returns transcripts. It also runs on the iPhone, but VAD, Smart Turn and barge-in need the audio on the server anyway.
+- **Not pinned:** the model changes with OS updates, so results can change without a commit.
+- **Accuracy (community, English only):** 14.0 % word errors on earnings calls, between Whisper base.en (15.2) and small.en (12.8), measured by [Argmax](https://www.argmaxinc.com/blog/apple-and-argmax), a competitor. On one podcast, 5–10 % against about 1 % for Whisper Large v3 Turbo ([9to5Mac](https://9to5mac.com/2025/07/03/how-accurate-is-apples-new-transcription-ai-we-tested-it-against-whisper-and-parakeet/)). No German figures found.
+- **Unknown:** whether it competes with the LLM for the GPU, and how soon the final result arrives after speech ends. Measure both.
+
 ## Text to speech
 
 [Pocket TTS](https://github.com/kyutai-labs/pocket-tts) 4.0.1
