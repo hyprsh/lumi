@@ -15,7 +15,7 @@ Everything left of APNs and web search stays on the host. Only the Bun server is
 
 | Component | Owns | Does not own |
 |---|---|---|
-| `server/` Bun + TypeScript | Auth, users, conversations, prompts, tools, memory, reminders, push, voice orchestration | Model inference |
+| `server/` Bun + TypeScript | Auth, users, conversations, prompts, tools, memory, reminders, routines, push, voice orchestration | Model inference |
 | `voice-worker/` Python + uv | Audio in → speech events and text. Text in → audio | Conversation state, users, prompts, database |
 | LLM server | OpenAI-compatible chat and embeddings | Anything Lumi-specific |
 | `apple-app/` SwiftUI | UI, microphone, playback, echo cancellation, notifications | Business rules |
@@ -68,6 +68,8 @@ SQLite through `bun:sqlite`, WAL mode, one file. Times are UTC in milliseconds. 
 | `lists` | `id`, `scope`, `owner_user_id`, `name` |
 | `reminders` | `id`, `list_id`, `created_by_user_id`, `assignee_user_id`, `title`, `due_at`, `time_zone`, `recurrence`, `status`, `completed_at`, `notified_at` |
 | `push_queue` | `id`, `device_id`, `reminder_id`, `kind`, `attempts`, `send_after` |
+| `routines` | `id`, `scope`, `owner_user_id`, `title`, `instruction`, `recurrence`, `time_zone`, `next_run_at`, `status` (`active`, `paused`, `done`), `conversation_id`, `last_report` |
+| `routine_runs` | `id`, `routine_id`, `started_at`, `result` (`sent`, `silent`, `failed`), `message_id` |
 | `messages_fts`, `memories_fts` | FTS5, trigram tokenizer, original and normalized text |
 
 - Every tool round is stored as its own rows, so the prompt can be rebuilt exactly.

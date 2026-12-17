@@ -13,7 +13,7 @@ Reminders live in Lumi, not in Apple Reminders, for full control over voice, sha
 
 ## Scheduler
 
-The server checks once per second for due reminders using an index on `due_at`. It sets `notified_at` and adds rows to `push_queue` in one transaction, so a restart neither loses nor repeats one. After downtime, it sends overdue reminders once and marks them as late.
+The server checks once per second for due reminders using an index on `due_at`. It sets `notified_at` and adds rows to `push_queue` in one transaction, so a restart neither loses nor repeats one. After downtime, it sends overdue reminders once and marks them as late. The same loop starts due [routines](routines.md).
 
 ## Notifications
 

@@ -20,11 +20,11 @@ The mockup sets the mood, not the spec. Differences:
 
 The tab bar has at most four elements: **Home**, **Chat**, **Reminders** (from M3) and **Talk**, which starts voice and sits apart as the primary action. **Memories** and **Profile** open from the `…` menu on Home. On macOS all five sections are in a sidebar and Talk is a toolbar button.
 
-- **Home:** large title with the date, Lumi's one-line briefing, what's up next with check off, and the most recent chat. Plain list sections, not a widget grid.
+- **Home:** large title with the date, Lumi's one-line briefing, what's up next with check off, and what's new from Lumi: the latest routine report and the most recent chat. Plain list sections, not a widget grid.
 - **Voice:** full screen from Talk or Chat. Orb, live transcript, saved-memory notice, and Mute, End and Chat buttons. Voice and text share one conversation.
 - **Chat:** streaming text, memory chips, sources for web answers, voice button.
 - **Memories:** large title, search, `Family | Private` control, tag chips for the current scope, inset grouped list, swipe to edit or delete.
-- **Reminders:** lists, due dates, check off, who it's for.
+- **Reminders:** lists, due dates, check off, who it's for. Also [routines](routines.md), with schedule, recent reports, pause and run now.
 - **Profile:** name, language, voice, paired devices, server status. Admins also manage users.
 
 ## Liquid Glass

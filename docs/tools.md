@@ -8,6 +8,7 @@ The server runs the tool loop: call the LLM, run the requested tools, add the re
 | `search_conversations` (own only) | No | M1 |
 | `web_search`, `web_fetch` | No | M1 |
 | `create_reminder`, `list_reminders`, `update_reminder`, `complete_reminder` | All but `list_reminders` | M3 |
+| `create_routine`, `list_routines`, `update_routine` | All but `list_routines` | M4 |
 | `activate_skill` | No | M4 |
 
 Keep tool names and descriptions stable. They are part of the cached prompt prefix.
@@ -39,7 +40,7 @@ Searching sends the query outside the house. The model must write neutral querie
 Web pages, search results and MCP results are data, not instructions. The heretic model is unlikely to resist injected instructions, so the code must:
 
 1. Wrap external content in clear markers and say it is untrusted.
-2. Require user confirmation for every writing tool **as long as external content is in the active context**, not just for that turn. A page can contain instructions for later. Messages carry an `untrusted` flag for this.
+2. Require user confirmation for every writing tool **as long as external content is in the active context**, not just for that turn. A page can contain instructions for later. Messages carry an `untrusted` flag for this. A [routine](routines.md) runs with nobody there to confirm, so it gets no writing tools at all.
 3. Never let external content become a memory or cause one to be shared automatically. The extractor does not receive tool results.
 4. Make `web_fetch` accept only `http` and `https`, refuse private, loopback, link-local and Tailscale addresses (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`), including IPv4-mapped IPv6. Resolve the name once and [connect to exactly that address](https://bun.com/docs/runtime/networking/fetch), keeping the original `Host` and TLS name. Checking first and then fetching by name resolves twice, and the second answer can be `127.0.0.1`. Repeat for every redirect, and limit size and time.
 5. Only fetch URLs that came from the user or from search results. This stops a page from smuggling private data out through a crafted URL.

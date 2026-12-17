@@ -28,6 +28,8 @@ Contract between the app and the server. Draft until M1 is finished. Change this
 | `GET /api/memories/tags?scope=` | Tags with counts |
 | `GET, POST /api/lists`, `PATCH, DELETE /api/lists/:id` | M3 |
 | `GET, POST /api/reminders`, `PATCH, DELETE /api/reminders/:id` | M3 |
+| `GET, POST /api/routines`, `PATCH, DELETE /api/routines/:id` | M4. See [routines.md](routines.md) |
+| `GET /api/routines/:id/runs`, `POST /api/routines/:id/run` | Recent runs, and run now. M4 |
 | `PUT /api/devices/current/push` | APNs token and environment, push-to-start token, encryption key. M3 |
 | `PUT, DELETE /api/live-activities/:id` | Update token of one activity, or report that it ended. M3 |
 
