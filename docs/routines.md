@@ -2,7 +2,7 @@
 
 Planned for M4, after skills. A routine is a standing instruction that Lumi runs on her own and reports on: "Tell me every morning whether the store has the iPhone Duo in stock." A reminder alerts with a fixed text at a fixed time. A routine does work first and then decides what to say.
 
-- **Created in conversation**, by voice or text, with `create_routine`. Lumi repeats what she will do, when, and when she will speak up, and the user confirms. The app can edit, pause and delete it.
+- **Created in conversation**, by voice or text, with `create_routine`. Lumi repeats what she will do, when, and when she will speak up, and the user confirms. Lumi and the app can both edit, pause and delete it.
 - **Scope:** private by default and reported to its owner. A family routine reports to every member. The rules in [memory.md](memory.md#family-or-private) apply.
 - **Schedule:** the repeat rules of [reminders](reminders.md), plus hourly. Not more often, because everything shares one GPU.
 - **When to speak** is part of the instruction: on every run ("each morning"), or only when something is true or has changed ("when it's in stock"). If the user doesn't say, Lumi asks once while creating it.

@@ -4,14 +4,21 @@ The server runs the tool loop: call the LLM, run the requested tools, add the re
 
 | Tool | Writes | Milestone |
 |---|---|---|
-| `search_memory`, `save_memory`, `share_memory` | `save_memory`, `share_memory` | M1 |
+| `search_memory`, `save_memory`, `update_memory`, `delete_memory`, `share_memory` | All but `search_memory` | M1 |
 | `search_conversations` (own only) | No | M1 |
 | `web_search`, `web_fetch` | No | M1 |
-| `create_reminder`, `list_reminders`, `update_reminder`, `complete_reminder` | All but `list_reminders` | M3 |
-| `create_routine`, `list_routines`, `update_routine` | All but `list_routines` | M4 |
+| `create_reminder`, `list_reminders`, `update_reminder`, `complete_reminder`, `delete_reminder` | All but `list_reminders` | M3 |
+| `create_list`, `update_list`, `delete_list` | All. `list_reminders` also returns the lists | M3 |
+| `create_routine`, `list_routines`, `update_routine`, `delete_routine` | All but `list_routines` | M4 |
 | `activate_skill` | No | M4 |
 
 Keep tool names and descriptions stable. They are part of the cached prompt prefix.
+
+**Lumi can manage whatever she can create.** Anything a user can do to their own memories, reminders, lists and routines in the app, they can also ask for by text or voice: change, move, pause, finish, delete. "Delete the routine" must work. Users, devices and pairing stay in the app, so a misheard or injected request can't lock anyone out.
+
+**Deleting always asks first**, with a `confirm` that names exactly what goes, such as a list and the number of items in it. Speech recognition mishears, and a delete can't be taken back. A spoken yes is enough.
+
+That makes about 20 built-in tools. Check tool choice with the full set loaded before adding MCP tools.
 
 In voice mode, say something short before a slow tool ("Ich schaue kurz nach."), so there's no long silence.
 

@@ -32,6 +32,7 @@ Memories are rows in SQLite, not Markdown files: access rules belong in the quer
 |---|---|
 | `save_memory` tool | The user asks Lumi to remember something |
 | `share_memory` tool | The owner asks Lumi to share a private memory with the family, or to make it private again |
+| `update_memory`, `delete_memory` tools | The user asks Lumi to correct or forget something |
 | Extractor | In the background, after a conversation has been idle for about 60 s |
 | Memories view | The user adds, edits or deletes by hand |
 
