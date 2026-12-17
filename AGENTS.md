@@ -38,14 +38,16 @@ Prefer the simplest solution that works.
 
 One lead session picks issues in milestone order, briefs workers, checks their results and merges.
 
-| Role | Model |
-|---|---|
-| Lead, hardest parts | Claude Fable |
-| Builder | Claude Sonnet for clearly specified issues, Claude Opus or Codex Sol for hard ones |
-| Reviewer of every code change | A fresh Claude Opus. Reports only, never edits |
-| Second reviewer for privacy, login, web access and voice timing | Codex Astra, read-only |
-| App screens, German wording, second opinion on spikes | Gemini through `agy`, read-only |
+| Role | Model | Effort |
+|---|---|---|
+| Lead, hardest parts | Claude Fable | `high` |
+| Builder, clearly specified issues | Claude Sonnet | `medium` |
+| Builder, hard issues | Claude Opus or Codex Sol | `medium` |
+| Reviewer of every code change | A fresh Claude Opus. Reports only, never edits | `medium` |
+| Second reviewer for privacy, login, web access and voice timing | Codex Astra, read-only | `medium` |
+| App screens, German wording, second opinion on spikes | Gemini 4 Neon through `agy`, read-only | `high` (`--model gemini-4-neon-high`) |
 
+- **Set the effort explicitly**, because CLI defaults differ. The levels follow vendor guidance for Fable 5.2, Opus 5.5, Sonnet 5.5, GPT-6.2 Sol, GPT-6.3 Astra and Gemini 4 Neon. Check them again when a model changes.
 - **One builder at a time.** Two only if they touch different folders. Run benchmarks alone, because everything shares one GPU.
 - **Each issue:** own worktree → failing test → code → `verify` → review → fix → rebase → `verify` → one commit on `main` → push → close the issue with proof. No merge commits.
 - **Findings count only if they can be reproduced.**
