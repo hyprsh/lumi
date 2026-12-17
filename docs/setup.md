@@ -50,7 +50,7 @@ Secrets live in `server/.env`, which is never committed.
 |---|---|---|
 | Apple Developer account | M2 | Available. Signing identities are installed |
 | APNs key (`.p8`), key ID, team ID | M3 | Create under Certificates, Identifiers & Profiles |
-| Brave Search API key | M1 | From the existing account, see [tools.md](tools.md#web-search) |
+| Brave Search API key | M1 | Paid credits, see [tools.md](tools.md#web-search) |
 
 GitHub Actions secrets for TestFlight, from M2. GitHub never shows stored values, so they cannot be copied from `slk` and must be added again:
 

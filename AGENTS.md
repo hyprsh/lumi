@@ -55,3 +55,4 @@ One lead session picks issues in milestone order, briefs workers, checks their r
 - **Budgets** are in `docs/architecture.md`.
 - **Ask the owner** about money, accounts and keys, deleting data, opening Lumi to the internet, voices, turning on automatic family sharing, and changes to what was agreed. Decide everything else. Stop after each milestone for a demo and their OK.
 - **Never give real family data to Codex or Gemini.** Use invented examples.
+- **This repo is public.** No real family details, host names, addresses, recordings or account details in files, commits, issues or PRs.

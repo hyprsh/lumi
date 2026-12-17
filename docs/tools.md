@@ -27,7 +27,7 @@ Enabled providers run **in parallel**, so one blocked provider does not break se
 | Provider | Pros | Cons |
 |---|---|---|
 | [SearXNG](https://docs.searxng.org/dev/search_api.html), self-hosted | No account, combines many engines | Engines can block or break. JSON output is off by default: add `json` to `search.formats`, or it returns 403 |
-| [Brave Search API](https://api-dashboard.search.brave.com/documentation/pricing) | Stable, own index | Needs a key. The owner has an older account on the free plan: check in the dashboard if it still works and what its limits are. Otherwise buy credits, reported by third parties at about $5 per 1,000 searches |
+| [Brave Search API](https://api-dashboard.search.brave.com/documentation/pricing) | Stable, own index | Needs a key and paid credits, reported by third parties at about $5 per 1,000 searches |
 
 SearXNG runs in Docker on the host, from a Compose file in the repo. Publish its port only on localhost (`127.0.0.1:8888:8080`), because the [example in its docs](https://docs.searxng.org/admin/installation-docker.html) opens it to the network.
 

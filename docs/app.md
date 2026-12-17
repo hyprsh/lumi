@@ -56,7 +56,7 @@ German is informal ("du"). Interface language and conversation language are inde
 GitHub Actions builds and uploads to TestFlight for internal testing. Copy the approach from [`hyprsh/slk`](https://github.com/hyprsh/slk/blob/main/.github/workflows/ios-testflight.yml) and its [`ios/build.sh`](https://github.com/hyprsh/slk/blob/main/ios/build.sh):
 
 - Manual start, plus a run every two months, because TestFlight builds expire after 90 days.
-- The GitHub-hosted `xcode-27` runner. This repo is private, so macOS minutes count against the plan's quota.
+- The GitHub-hosted `xcode-27` runner. Free, because this repo is public.
 - A temporary keychain, deleted afterwards. The build number is the UTC time.
 - **Manual signing.** An App Manager key cannot use Apple's cloud signing, so each target needs its own App Store profile: app, widgets and notification service. Create profiles after enabling push and the shared Keychain group, or they lack those capabilities.
 - The macOS app needs its own archive and its own profiles.
