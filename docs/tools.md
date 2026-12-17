@@ -1,6 +1,6 @@
 # Tools
 
-The server runs the tool loop: call the LLM, run the requested tools, add the results, repeat. Limit it to 5 rounds per turn. Built-in tools are plain TypeScript functions. MCP is for external integrations.
+The server runs the tool loop: call the LLM, run the requested tools, add the results, repeat. Limit it to 5 rounds per turn. Built-in tools are plain TypeScript functions. MCP gives access to external systems. Skills explain how to do something with the tools that exist.
 
 | Tool | Writes | Milestone |
 |---|---|---|
@@ -8,6 +8,7 @@ The server runs the tool loop: call the LLM, run the requested tools, add the re
 | `search_conversations` (own only) | No | M1 |
 | `web_search`, `web_fetch` | No | M1 |
 | `create_reminder`, `list_reminders`, `update_reminder`, `complete_reminder` | All but `list_reminders` | M3 |
+| `activate_skill` | No | M4 |
 
 Keep tool names and descriptions stable. They are part of the cached prompt prefix.
 
@@ -43,6 +44,28 @@ Web pages, search results and MCP results are data, not instructions. The hereti
 4. Make `web_fetch` accept only `http` and `https`, refuse private, loopback, link-local and Tailscale addresses (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`), including IPv4-mapped IPv6. Resolve the name once and [connect to exactly that address](https://bun.com/docs/runtime/networking/fetch), keeping the original `Host` and TLS name. Checking first and then fetching by name resolves twice, and the second answer can be `127.0.0.1`. Repeat for every redirect, and limit size and time.
 5. Only fetch URLs that came from the user or from search results. This stops a page from smuggling private data out through a crafted URL.
 
+## Skills
+
+Planned for M4. Lumi reads the [Agent Skills](https://agentskills.io/specification) format: a folder with a `SKILL.md`, for example "how we plan the weekly shop".
+
+- **Source:** one folder set in the config. Only an admin installs skills, so their text counts as instructions, not as untrusted content. Don't scan `~/.agents/skills`, which belongs to coding agents on the same Mac.
+- **Catalog:** names and descriptions go in the system prompt, about 50–100 tokens each. Read the folder at startup only, so the cached prefix stays stable. Without skills, leave out both the catalog and the tool.
+- **Loading:** the model can't read files, so `activate_skill(name, file?)` returns the instructions, or one text file from inside that skill's folder.
+- **Size:** at most about 2,000 tokens per skill (*estimate*). The spec allows 5,000, but reading those uncached takes 3–4 s on this host.
+- **No extra rights:** scripts never run, `allowed-tools` is ignored, and the confirmation rules above stay in force.
+- **Not from MCP servers yet:** the [extension](https://modelcontextprotocol.io/extensions/skills/overview) is final, but SDK support is still being built, and a server's skills would be untrusted.
+
 ## MCP
 
 Planned for M4. Use [`@modelcontextprotocol/client`](https://github.com/modelcontextprotocol/typescript-sdk) v2. An admin configures servers in a file. Each tool is allow-listed and marked as read or write, and write tools need confirmation. Apple Reminders could be added this way later.
+
+**Load all allowed tools directly** while they are few. Searching for tools costs an extra model round, which voice feels. Read the tool lists at startup only, because a changed list breaks the cached prefix.
+
+**Switch to search when measured tool choice gets worse**, probably at around 20 tools (*estimate*). Keep the built-in tools loaded and add two fixed ones:
+
+| Tool | Does |
+|---|---|
+| `search_tools(query)` | Returns up to 5 matching MCP tools with their full schemas |
+| `call_tool(name, args)` | Runs one. The server checks `args` against the real schema and applies the real tool's allow-list and read or write mark |
+
+Never add found tools to the tool list: that changes the start of the prompt, and reading 16k tokens again takes 8–12 s. This is one of the two ways the [MCP client guide](https://modelcontextprotocol.io/docs/2026-07-28/develop/clients/client-best-practices) suggests for keeping the cache. Test first whether the model fills in `call_tool` arguments as reliably as normal ones.

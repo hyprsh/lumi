@@ -7,7 +7,7 @@
 | [voice.md](voice.md) | Voice pipeline, barge-in, latency budget, Apple audio |
 | [memory.md](memory.md) | Context, extraction, family/private judging, retrieval |
 | [reminders.md](reminders.md) | Reminders, lists, notifications, Live Activities |
-| [tools.md](tools.md) | Tool calling, web search, MCP, prompt-injection rules |
+| [tools.md](tools.md) | Tool calling, web search, skills, MCP, prompt-injection rules |
 | [api.md](api.md) | HTTP, SSE and WebSocket contract |
 | [app.md](app.md) | SwiftUI app, mockup notes, localization |
 | [setup.md](setup.md) | Host setup, network, Caddy, accounts |
