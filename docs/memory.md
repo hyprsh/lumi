@@ -73,7 +73,7 @@ Every automatic save shows a chip in the chat, `Family` or `Private`, with one-t
 
 Both steps filter by access in SQL first: `scope = 'family' OR owner_user_id = ?`.
 
-**Index two columns:** the original text, and a lower-case copy with `ä→ae`, `ö→oe`, `ü→ue`, `ß→ss`. Use `tokenize='trigram remove_diacritics 1'`. Tested with Apple's SQLite 3.54:
+**Index two columns:** the original text, and a lower-case copy with `ä→ae`, `ö→oe`, `ü→ue`, `ß→ss`. Use `tokenize='trigram remove_diacritics 1'`. Store and search text in Unicode NFC, because dictated or pasted umlauts can arrive as two characters. Tested with Apple's SQLite 3.54:
 
 | Text | Found by |
 |---|---|
@@ -82,9 +82,10 @@ Both steps filter by access in SQL first: `scope = 'family' OR owner_user_id = ?
 | Straße | `straße`, `strasse` |
 | Schwimmkurs | `kurs`. The default tokenizer fails |
 
-- Trigram needs at least three characters. Use `LIKE` for shorter searches in the Memories view.
-- For whole sentences, remove German and English stop words and words under three letters, then join the quoted rest with `OR`. Otherwise "ist" matches inside unrelated words.
+- Trigram needs at least three characters. Use `LIKE` for shorter input and for input without a word of three letters, such as "Ed K". `LIKE` ignores case for ASCII letters only.
+- For whole sentences, remove German and English stop words and words under three letters, then join the quoted rest with `OR`. Otherwise "ist" matches inside unrelated words. A single word is searched as typed.
 - Never pass raw user input to `MATCH`, because FTS5 has its own query syntax.
+- Known limit: FTS5 ranks with word counts over all rows, so someone else's private text can shift the order of your results. It never shows up in them.
 
 Embeddings cover what keywords cannot: searching "cat food" should find "Katzenfutter".
 
@@ -93,3 +94,5 @@ Embeddings cover what keywords cannot: searching "cat food" should find "Katzenf
 Deleting a memory removes the row, its tags, its index entry and its embedding. The extractor does not recreate it, because it reads each message only once.
 
 Saved context blocks must be scrubbed too, found through `message_memories`. Do this when a memory is **deleted, edited, or moved from family to private**. Otherwise other members' conversations keep showing the old text to the model.
+
+Sharing a private memory clears `previous_content`, so its earlier wording stays private.
