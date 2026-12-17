@@ -42,7 +42,7 @@ For things that must not be missed, [AlarmKit](https://developer.apple.com/docum
 | 1. Voice session: state, mute, end | App, locally |
 | 2. Upcoming reminder, from about 30 minutes before | Server, push-to-start |
 
-Build them in this order, on iOS first and then macOS. On the Mac they appear in the menu bar. A Mac can also show activities from a paired iPhone, so check that one reminder doesn't appear twice.
+Build them in this order, on iOS. In the later macOS app they appear in the menu bar. A Mac can also show activities from a paired iPhone, so check then that one reminder doesn't appear twice.
 
 Limits from [Apple](https://developer.apple.com/documentation/activitykit/displaying-live-data-with-live-activities):
 - Active for at most 8 hours, then up to 4 more on the Lock Screen. Don't use one for "tomorrow at 7:30".

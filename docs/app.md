@@ -1,6 +1,6 @@
 # Apple app
 
-SwiftUI, one shared codebase for iOS 27.0 and macOS 27.3 or later. ActivityKit is native on the Mac from 27.3, so both share the Live Activity code. Swift 6 concurrency. The project is generated with XcodeGen from `project.yml`.
+SwiftUI for iOS 27.0 or later. **The iPhone app comes first.** A macOS app from the same code follows after the family rollout, for macOS 27.3 or later: ActivityKit is native on the Mac from 27.3, so both can share the Live Activity code. Swift 6 concurrency. The project is generated with XcodeGen from `project.yml`.
 
 ![Mockup](assets/mockup.png)
 
@@ -18,7 +18,7 @@ The mockup sets the mood, not the spec. Differences:
 
 ## Structure
 
-The tab bar has at most four elements: **Home**, **Chat**, **Reminders** (from M3) and **Talk**, which starts voice and sits apart as the primary action. **Memories** and **Profile** open from the `…` menu on Home. On macOS all five sections are in a sidebar and Talk is a toolbar button.
+The tab bar has at most four elements: **Home**, **Chat**, **Reminders** (from M3) and **Talk**, which starts voice and sits apart as the primary action. **Memories** and **Profile** open from the `…` menu on Home. The later macOS app puts all five sections in a sidebar and makes Talk a toolbar button.
 
 - **Home:** large title with the date, Lumi's one-line briefing, what's up next with check off, and what's new from Lumi: the latest routine report and the most recent chat. Plain list sections, not a widget grid.
 - **Voice:** full screen from Talk or Chat. Orb, live transcript, saved-memory notice, and Mute, End and Chat buttons. Voice and text share one conversation.
@@ -62,6 +62,6 @@ GitHub Actions builds and uploads to TestFlight for internal testing. Copy the a
 - The GitHub-hosted `xcode-27` runner. Free, because this repo is public.
 - A temporary keychain, deleted afterwards. The build number is the UTC time.
 - **Manual signing.** An App Manager key cannot use Apple's cloud signing, so each target needs its own App Store profile: app, widgets and notification service. Create profiles after enabling push and the shared Keychain group, or they lack those capabilities.
-- The macOS app needs its own archive and its own profiles.
+- The later macOS app needs its own archive and its own profiles.
 
 Required repository secrets are in [setup.md](setup.md#accounts-and-secrets).

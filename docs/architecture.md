@@ -1,7 +1,7 @@
 # Architecture
 
 ```
-iOS / macOS app ──HTTPS + WSS──▶ Tailscale Serve (later: Caddy) ──▶ server (Bun) ──▶ SQLite
+iOS app ──────────HTTPS + WSS──▶ Tailscale Serve (later: Caddy) ──▶ server (Bun) ──▶ SQLite
                                                                       │
                                          ┌────────────────────────────┼─────────────────┐
                                          ▼                            ▼                 ▼

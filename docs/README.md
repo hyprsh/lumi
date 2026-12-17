@@ -26,6 +26,6 @@
 |---|---|---|
 | M0 Feasibility | Prove models, latency and German quality on the real host | Models chosen from measured results |
 | M1 Core server and voice | Text chat, memory, web search and voice, tested in a browser | Voice works with barge-in in both languages |
-| M2 Native app | iOS and macOS app in English | Chat, voice and memories work on real devices |
+| M2 Native app | iOS app in English | Chat, voice and memories work on real devices |
 | M3 Reminders | Reminders, lists, push, Live Activities | A spoken reminder alerts a locked iPhone |
 | M4 Family rollout | German interface, TestFlight, backups, optional Caddy | The family uses it daily |
