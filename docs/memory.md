@@ -31,6 +31,7 @@ Memories are rows in SQLite, not files. Why: [decisions.md](decisions.md#memorie
 | Path | When |
 |---|---|
 | `save_memory` tool | The user asks Lumi to remember something |
+| `share_memory` tool | The owner asks Lumi to share a private memory with the family, or to make it private again |
 | Extractor | In the background, after a conversation has been idle for about 60 s |
 | Memories view | The user adds, edits or deletes by hand |
 
@@ -50,7 +51,14 @@ The model judges, inside fixed rules:
 4. **Clearly shared household facts are `family`**: pets, appointments for the household, shopping, the home.
 5. **If unsure, private.**
 
-The model returns `scope`, `sensitive`, `confidence` and a short `reason`. Code enforces the outcome: `sensitive` or low confidence always becomes `user`. Moving an existing private memory to `family` always needs the user.
+The model returns `scope`, `sensitive`, `confidence` and a short `reason`. Code enforces the outcome: `sensitive` or low confidence always becomes `user`. Moving an existing private memory to `family` always needs its owner.
+
+**Sharing by saying so:** the owner can approve in text or voice, without opening the app.
+
+- "Share that with the family" or "Das darf die Familie wissen" shares the memory directly, and Lumi says what it shared.
+- Lumi may also ask: "Soll ich das mit der Familie teilen?" A yes shares it.
+- If the memory is marked `sensitive`, or it's unclear which one is meant, Lumi first reads out the exact text and waits for a yes. Code decides if the answer was a yes, not the model.
+- Only the owner can share. Someone else asking gets the same answer as if the memory didn't exist.
 
 Every automatic save shows a chip in the chat, `Family` or `Private`, with one-tap change and undo. `previous_content` makes updates undoable. Undo cannot unsee: someone may have read it already. So the rules lean towards private.
 
