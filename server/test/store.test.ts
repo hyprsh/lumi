@@ -1,0 +1,347 @@
+import { Database } from "bun:sqlite";
+import { cpSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { beforeEach, describe, expect, test } from "bun:test";
+import { openDatabase } from "../src/db.ts";
+import { buildSearchQuery } from "../src/search.ts";
+import {
+  ForbiddenError,
+  NotFoundError,
+  appendMessage,
+  createConversation,
+  createMemory,
+  createUser,
+  deleteMemory,
+  getConversation,
+  getMemory,
+  listConversations,
+  listMemories,
+  listMessages,
+  searchMemories,
+  searchMessages,
+  updateMemory,
+} from "../src/store.ts";
+
+let db: Database;
+let anna: number;
+let ben: number;
+
+beforeEach(() => {
+  db = openDatabase(":memory:");
+  const base = { role: "member", locale: "de", timeZone: "Europe/Berlin" } as const;
+  anna = createUser(db, { ...base, name: "Anna" }).id;
+  ben = createUser(db, { ...base, name: "Ben" }).id;
+});
+
+const memory = (userId: number, content: string, scope: "family" | "user" = "user") =>
+  createMemory(db, userId, { scope, content, createdBy: "user" });
+
+describe("migrations", () => {
+  test("run once and are idempotent on reopen", () => {
+    const path = join(mkdtempSync(join(tmpdir(), "lumi-")), "test.db");
+    const first = openDatabase(path);
+    const version = first.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version;
+    expect(version).toBeGreaterThanOrEqual(1);
+    first.exec("INSERT INTO users (name, role, locale, time_zone) VALUES ('Anna', 'admin', 'de', 'UTC')");
+    first.close();
+    const second = openDatabase(path);
+    expect(second.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version).toBe(version);
+    expect(second.query("SELECT id FROM users").all()).toHaveLength(1);
+    expect(second.query<{ foreign_keys: number }, []>("PRAGMA foreign_keys").get()?.foreign_keys).toBe(1);
+    expect(second.query<{ journal_mode: string }, []>("PRAGMA journal_mode").get()?.journal_mode).toBe("wal");
+    second.close();
+  });
+
+  test("duplicate migration versions throw", () => {
+    const dir = mkdtempSync(join(tmpdir(), "lumi-mig-"));
+    cpSync(new URL("../migrations/", import.meta.url), dir, { recursive: true });
+    writeFileSync(join(dir, "002_a.sql"), "CREATE TABLE a (x);");
+    writeFileSync(join(dir, "002_b.sql"), "CREATE TABLE b (x);");
+    expect(() => openDatabase(":memory:", new URL(`file://${dir}/`))).toThrow("Duplicate migration version 2");
+  });
+
+  test("migration file names must be three digits, an underscore and a name", () => {
+    for (const name of ["2_c.sql", "0x2_a.sql", "2.0_a.sql", "0002_a.sql"]) {
+      const dir = mkdtempSync(join(tmpdir(), "lumi-mig-"));
+      writeFileSync(join(dir, name), "CREATE TABLE a (x);");
+      expect(() => openDatabase(":memory:", new URL(`file://${dir}/`))).toThrow("Bad migration file name");
+    }
+  });
+
+  test("CHECK constraints reject unknown enum values", () => {
+    expect(() =>
+      db.exec("INSERT INTO users (name, role, locale, time_zone) VALUES ('X', 'root', 'de', 'UTC')"),
+    ).toThrow();
+  });
+});
+
+describe("conversations and messages never cross between users", () => {
+  test("conversations", () => {
+    const conversation = createConversation(db, anna, "Plan");
+    expect(getConversation(db, anna, conversation.id)?.title).toBe("Plan");
+    expect(getConversation(db, ben, conversation.id)).toBeUndefined();
+    expect(listConversations(db, ben)).toEqual([]);
+    expect(listConversations(db, anna)).toHaveLength(1);
+  });
+
+  test("messages: list, append and search", () => {
+    const conversation = createConversation(db, anna);
+    appendMessage(db, anna, conversation.id, { role: "user", content: "Der Schwimmkurs beginnt im Mai" });
+    appendMessage(db, anna, conversation.id, { role: "tool", content: "Schwimmkurs tool output" });
+    expect(listMessages(db, anna, conversation.id)).toHaveLength(2);
+    expect(listMessages(db, ben, conversation.id)).toEqual([]);
+    expect(() => appendMessage(db, ben, conversation.id, { role: "user", content: "hi" })).toThrow(NotFoundError);
+    expect(() => appendMessage(db, ben, 9999, { role: "user", content: "hi" })).toThrow(NotFoundError);
+    expect(listMessages(db, anna, conversation.id)).toHaveLength(2);
+
+    expect(searchMessages(db, anna, "kurs").map((m) => m.role)).toEqual(["user"]);
+    expect(searchMessages(db, ben, "kurs")).toEqual([]);
+    expect(searchMessages(db, ben, "Mai")).toEqual([]);
+    expect(searchMessages(db, anna, "Mai")).toHaveLength(1);
+  });
+
+  test("message index follows updates and deletes", () => {
+    const conversation = createConversation(db, anna);
+    const message = appendMessage(db, anna, conversation.id, { role: "user", content: "Katzenfutter kaufen" });
+    db.query("UPDATE messages SET content = 'Hundefutter kaufen' WHERE id = ?").run(message.id);
+    expect(searchMessages(db, anna, "Katzen")).toEqual([]);
+    expect(searchMessages(db, anna, "Hundefutter")).toHaveLength(1);
+    db.query("DELETE FROM messages WHERE id = ?").run(message.id);
+    expect(searchMessages(db, anna, "Hundefutter")).toEqual([]);
+  });
+});
+
+describe("memories", () => {
+  test("private memories never cross; family memories are shared", () => {
+    const secret = memory(anna, "Annas Geheimnis");
+    const shared = memory(anna, "Der Familienurlaub ist im Juli", "family");
+    expect(getMemory(db, ben, secret.id)).toBeUndefined();
+    expect(getMemory(db, ben, shared.id)?.content).toBe("Der Familienurlaub ist im Juli");
+    expect(listMemories(db, ben).map((m) => m.id)).toEqual([shared.id]);
+    expect(listMemories(db, anna)).toHaveLength(2);
+    expect(searchMemories(db, ben, "Geheimnis")).toEqual([]);
+    expect(searchMemories(db, anna, "Geheimnis")).toHaveLength(1);
+    expect(searchMemories(db, ben, "Familienurlaub")).toHaveLength(1);
+  });
+
+  test("user B cannot update or delete user A's private memory", () => {
+    const secret = memory(anna, "Annas Geheimnis");
+    expect(() => updateMemory(db, ben, secret.id, { content: "gehackt" })).toThrow(NotFoundError);
+    expect(() => updateMemory(db, ben, secret.id, { scope: "family" })).toThrow(NotFoundError);
+    expect(() => updateMemory(db, ben, secret.id, { tags: ["x"] })).toThrow(NotFoundError);
+    expect(deleteMemory(db, ben, secret.id)).toBe(false);
+    expect(getMemory(db, anna, secret.id)).toMatchObject({ content: "Annas Geheimnis", scope: "user", tags: [] });
+    expect(searchMemories(db, anna, "Geheimnis")).toHaveLength(1);
+  });
+
+  test("a missing memory and someone else's private memory fail the same way", () => {
+    const secret = memory(anna, "Annas Geheimnis");
+    const errors = [secret.id, 9999].map((id) => {
+      try {
+        updateMemory(db, ben, id, { content: "x" });
+      } catch (error) {
+        return error;
+      }
+    });
+    expect(errors[0]).toBeInstanceOf(NotFoundError);
+    expect(errors[1]).toBeInstanceOf(NotFoundError);
+    expect((errors[0] as Error).message).toBe((errors[1] as Error).message);
+  });
+
+  test("any member may edit or delete a family memory", () => {
+    const shared = memory(anna, "Müllabfuhr am Dienstag", "family");
+    const edited = updateMemory(db, ben, shared.id, { content: "Müllabfuhr am Mittwoch", tags: ["haus", "müll"] });
+    expect(edited).toMatchObject({ content: "Müllabfuhr am Mittwoch", previousContent: "Müllabfuhr am Dienstag" });
+    expect(edited.ownerUserId).toBe(anna);
+    expect(edited.tags).toEqual(["haus", "müll"]);
+    expect(deleteMemory(db, ben, shared.id)).toBe(true);
+    expect(getMemory(db, anna, shared.id)).toBeUndefined();
+  });
+
+  test("only the author can make a family memory private", () => {
+    const shared = memory(anna, "Familienrezept", "family");
+    expect(() => updateMemory(db, ben, shared.id, { scope: "user" })).toThrow(ForbiddenError);
+    expect(getMemory(db, ben, shared.id)?.scope).toBe("family");
+    const made = updateMemory(db, anna, shared.id, { scope: "user" });
+    expect(made.scope).toBe("user");
+    expect(getMemory(db, ben, shared.id)).toBeUndefined();
+    expect(searchMemories(db, ben, "Familienrezept")).toEqual([]);
+  });
+
+  test("a deleted memory is gone from search, tags and context links", () => {
+    const conversation = createConversation(db, anna);
+    const message = appendMessage(db, anna, conversation.id, { role: "assistant", content: "ok" });
+    const saved = createMemory(db, anna, {
+      scope: "user",
+      content: "Zahnarzt Termin",
+      createdBy: "tool",
+      tags: ["arzt"],
+    });
+    db.query("INSERT INTO message_memories (message_id, memory_id) VALUES (?, ?)").run(message.id, saved.id);
+    expect(searchMemories(db, anna, "Zahnarzt")).toHaveLength(1);
+    expect(deleteMemory(db, anna, saved.id)).toBe(true);
+    expect(searchMemories(db, anna, "Zahnarzt")).toEqual([]);
+    expect(db.query("SELECT * FROM memory_tags").all()).toEqual([]);
+    expect(db.query("SELECT * FROM message_memories").all()).toEqual([]);
+    expect(db.query("SELECT * FROM memories_fts").all()).toEqual([]);
+  });
+
+  test("an edited memory is searchable by its new text only", () => {
+    const saved = memory(anna, "Katzenfutter");
+    updateMemory(db, anna, saved.id, { content: "Hundefutter" });
+    expect(searchMemories(db, anna, "Katzen")).toEqual([]);
+    expect(searchMemories(db, anna, "Hundefutter")).toHaveLength(1);
+  });
+});
+
+describe("review fixes", () => {
+  test("sourceMessageId must be the caller's own message, missing and foreign alike", () => {
+    const conversation = createConversation(db, anna);
+    const message = appendMessage(db, anna, conversation.id, { role: "user", content: "geheim" });
+    const link = (id: number) => () =>
+      createMemory(db, ben, { scope: "user", content: "x", createdBy: "user", sourceMessageId: id });
+    expect(link(message.id)).toThrow(NotFoundError);
+    expect(link(9999)).toThrow(NotFoundError);
+    expect(
+      createMemory(db, anna, { scope: "user", content: "x", createdBy: "user", sourceMessageId: message.id }).id,
+    ).toBeGreaterThan(0);
+  });
+
+  test("sharing a private memory drops its previous content", () => {
+    const saved = memory(anna, "secret");
+    const shared = updateMemory(db, anna, saved.id, { scope: "family", content: "public" });
+    expect(shared.previousContent).toBeNull();
+    expect(getMemory(db, ben, saved.id)?.previousContent).toBeNull();
+    const again = memory(anna, "old");
+    updateMemory(db, anna, again.id, { content: "older" });
+    expect(updateMemory(db, anna, again.id, { scope: "family" }).previousContent).toBeNull();
+  });
+
+  test("stop-word sentences find nothing", () => {
+    memory(anna, "Pistazien kaufen");
+    expect(buildSearchQuery("Wo ist er?")).toEqual({ kind: "none" });
+    expect(buildSearchQuery("Und du?")).toEqual({ kind: "none" });
+    expect(searchMemories(db, anna, "Wo ist er?")).toEqual([]);
+  });
+
+  test("Unicode input and content are normalized to NFC", () => {
+    memory(anna, "Müll rausbringen");
+    expect(searchMemories(db, anna, "Müll".normalize("NFD"))).toHaveLength(1);
+    memory(anna, "Grüße".normalize("NFD"));
+    expect(searchMemories(db, anna, "gruesse")).toHaveLength(1);
+    const conversation = createConversation(db, anna);
+    appendMessage(db, anna, conversation.id, { role: "user", content: "Grüße".normalize("NFD") });
+    expect(searchMessages(db, anna, "gruesse")).toHaveLength(1);
+    const edited = memory(anna, "x1x");
+    updateMemory(db, anna, edited.id, { content: "Käse".normalize("NFD") });
+    expect(searchMemories(db, anna, "kaese")).toHaveLength(1);
+  });
+
+  test("capital ẞ is found by ss", () => {
+    memory(anna, "HAUPTSTRAẞE 5");
+    expect(searchMemories(db, anna, "strasse")).toHaveLength(1);
+  });
+
+  test("input with only short words falls back to LIKE", () => {
+    memory(anna, "Termin mit Ed K am Montag");
+    expect(buildSearchQuery("Ed K").kind).toBe("like");
+    expect(searchMemories(db, anna, "Ed K")).toHaveLength(1);
+    // SQLite rejects very long LIKE patterns, so long input without a searchable word finds nothing.
+    expect(buildSearchQuery("ab ".repeat(40)).kind).toBe("none");
+    expect(searchMemories(db, anna, "ab ".repeat(20000))).toEqual([]);
+  });
+
+  test("changing a message to a tool message removes it from the index", () => {
+    const conversation = createConversation(db, anna);
+    const message = appendMessage(db, anna, conversation.id, { role: "user", content: "Katzenfutter" });
+    db.query("UPDATE messages SET role = 'tool', content = 'Hundefutter' WHERE id = ?").run(message.id);
+    expect(searchMessages(db, anna, "Katzen")).toEqual([]);
+    expect(searchMessages(db, anna, "Hundefutter")).toEqual([]);
+    expect(db.query("SELECT * FROM messages_fts").all()).toEqual([]);
+  });
+
+  test("ids of deleted memories are not reused", () => {
+    const first = memory(anna, "eins");
+    deleteMemory(db, anna, first.id);
+    expect(memory(ben, "zwei").id).toBeGreaterThan(first.id);
+  });
+
+  test("a user who authored a memory cannot be deleted", () => {
+    memory(anna, "Familienrezept", "family");
+    expect(() => db.query("DELETE FROM users WHERE id = ?").run(anna)).toThrow();
+    expect(listMemories(db, ben)).toHaveLength(1);
+  });
+
+  test("two-character searches stay inside the user's own data", () => {
+    const conversation = createConversation(db, anna);
+    appendMessage(db, anna, conversation.id, { role: "user", content: "Mama kommt" });
+    memory(anna, "Mama Geburtstag");
+    memory(anna, "Mama Familie", "family");
+    expect(searchMessages(db, anna, "Ma")).toHaveLength(1);
+    expect(searchMessages(db, ben, "Ma")).toEqual([]);
+    expect(searchMemories(db, ben, "Ma").map((m) => m.content)).toEqual(["Mama Familie"]);
+    expect(searchMemories(db, anna, "Ma")).toHaveLength(2);
+  });
+});
+
+describe("German search", () => {
+  const found = (content: string, query: string) => {
+    const other = createUser(db, { name: "Cara", role: "member", locale: "de", timeZone: "UTC" }).id;
+    memory(other, content, "family");
+    return searchMemories(db, anna, query).some((m) => m.content === content);
+  };
+
+  test.each([
+    ["für", ["für", "fuer", "fur", "FÜR"]],
+    ["Müll", ["muell", "mull", "müll", "MÜLL"]],
+    ["Straße", ["straße", "strasse"]],
+    ["Schwimmkurs", ["kurs", "Schwimm"]],
+  ])("%s is found by its variants", (content, queries) => {
+    for (const query of queries) expect(found(content, query)).toBe(true);
+  });
+
+  test("whole sentences drop stop words and match any remaining word", () => {
+    memory(anna, "Der Schwimmkurs von Ben ist am Samstag");
+    memory(anna, "Pianist am Montag");
+    const results = searchMemories(db, anna, "Wann ist der Schwimmkurs von Ben?");
+    expect(results.map((m) => m.content)).toEqual(["Der Schwimmkurs von Ben ist am Samstag"]);
+    expect(buildSearchQuery("Wann ist der Schwimmkurs von Ben?")).toEqual({
+      kind: "match",
+      match: '"Schwimmkurs" OR "schwimmkurs" OR "Ben" OR "ben"',
+    });
+  });
+
+  test("FTS5 syntax in input is searched as plain words", () => {
+    memory(anna, "Brot und Butter");
+    for (const input of [
+      '"Brot',
+      "Bro*",
+      "Brot AND",
+      "(Brot)",
+      "-Brot",
+      "Brot OR NOT Butter",
+      "NEAR(Brot Butter)",
+      "col:Brot",
+      '""',
+      "***",
+      "a:b",
+    ]) {
+      expect(() => searchMemories(db, anna, input)).not.toThrow();
+      expect(() => searchMessages(db, anna, input)).not.toThrow();
+    }
+    expect(searchMemories(db, anna, '"Brot"')).toHaveLength(1);
+    expect(searchMemories(db, anna, "(Butter)")).toHaveLength(1);
+    expect(searchMemories(db, anna, "Brot AND Käse")).toHaveLength(1);
+    expect(searchMemories(db, anna, "Käse*")).toEqual([]);
+  });
+
+  test("input under three characters uses an escaped LIKE", () => {
+    memory(anna, "Ab 50% Rabatt");
+    memory(anna, "Sonstiges");
+    expect(searchMemories(db, anna, "50")).toHaveLength(1);
+    expect(searchMemories(db, anna, "%")).toHaveLength(1);
+    expect(searchMemories(db, anna, "_")).toEqual([]);
+    expect(searchMemories(db, anna, "")).toEqual([]);
+  });
+});
