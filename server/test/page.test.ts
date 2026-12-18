@@ -251,21 +251,8 @@ test("voices show as capitalised words", () => {
   expect(voiceName("caro_davy")).toBe("Caro Davy");
 });
 
-test("the voice menu has the twelve voices and shows an unknown stored voice as an extra option", () => {
-  expect(VOICES).toEqual([
-    "anna",
-    "azelma",
-    "caro_davy",
-    "cosette",
-    "eponine",
-    "estelle",
-    "eve",
-    "fantine",
-    "jane",
-    "lola",
-    "mary",
-    "vera",
-  ]);
+test("the voice menu has the three chosen voices and shows an unknown stored voice as an extra option", () => {
+  expect(VOICES).toEqual(["eve", "jane", "mary"]);
   expect(voiceOptions(null)).toEqual({ voices: VOICES, selected: "eve" });
   expect(voiceOptions("mary")).toEqual({ voices: VOICES, selected: "mary" });
   expect(voiceOptions("marius")).toEqual({ voices: [...VOICES, "marius"], selected: "marius" });

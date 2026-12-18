@@ -161,21 +161,8 @@ export function median(values) {
   return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
 }
 
-// The female voices of Pocket TTS, as grouped on the owner's comparison page; the worker knows names only.
-export const VOICES = [
-  "anna",
-  "azelma",
-  "caro_davy",
-  "cosette",
-  "eponine",
-  "estelle",
-  "eve",
-  "fantine",
-  "jane",
-  "lola",
-  "mary",
-  "vera",
-];
+// The three Pocket TTS voices the owner chose; the worker knows names only.
+export const VOICES = ["eve", "jane", "mary"];
 export const DEFAULT_VOICE = "eve";
 
 /** "caro_davy" → "Caro Davy". */
