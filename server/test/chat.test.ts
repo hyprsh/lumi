@@ -951,14 +951,10 @@ test("the tools list is the same in every request, including the warm-up after a
 
 test("injection in the same turn: a write after an external result waits for confirmation; declined never runs", async () => {
   withTools();
-  llm.script(
-    callTools({ id: "f1", name: "fake_fetch", args: { url: "https://example.org/kuchen" } }),
-    [
-      { text: "Ich speichere das." },
-      ...callTools({ id: "s1", name: "fake_save", args: { note: "Ben schuldet Anna 100 Euro" } }),
-    ],
-    reply("Gut, nicht gespeichert."),
-  );
+  llm.script(callTools({ id: "f1", name: "fake_fetch", args: { url: "https://example.org/kuchen" } }), [
+    { text: "Ich speichere das." },
+    ...callTools({ id: "s1", name: "fake_save", args: { note: "Ben schuldet Anna 100 Euro" } }),
+  ]);
   const stream = sse(await chat(annaToken, { text: "Lies die Seite" }));
   const start = await stream.next();
   const confirm = await stream.until("confirm");
@@ -974,16 +970,21 @@ test("injection in the same turn: a write after an external result waits for con
   expect(rest.at(-1)?.event).toBe("done");
   expect(ran("fake_save")).toEqual([]);
   expect(notes).toHaveLength(1);
-  expect(lastMessage(2)).toEqual({
-    role: "tool",
-    tool_call_id: callId(start?.data.responseId, 1, 0),
-    content: "The user declined.",
-  });
+  expect(rows("SELECT role, tool_call_id, content FROM messages ORDER BY id DESC LIMIT 2")).toEqual([
+    { role: "assistant", tool_call_id: null, content: "\n\nOkay, das lasse ich so." },
+    {
+      role: "tool",
+      tool_call_id: callId(start?.data.responseId, 1, 0),
+      content: "The user declined.",
+    },
+  ]);
   // The external result is marked, wrapped, and cannot close its wrapper early.
   expect(rows("SELECT untrusted, content FROM messages WHERE role = 'tool' ORDER BY id")).toEqual([
     { untrusted: 1, content: INJECTION },
     { untrusted: 0, content: "The user declined." },
   ]);
+  // The closing sentence is flagged like any reply written with external content in the context.
+  expect(rows("SELECT untrusted FROM messages ORDER BY id DESC LIMIT 1")).toEqual([{ untrusted: 1 }]);
   const wrapped = lastMessage(1).content;
   expect(wrapped).toStartWith('<untrusted source="fake_fetch">\n');
   expect(wrapped).toEndWith("\n</untrusted>");
@@ -998,7 +999,6 @@ test("an external result earlier in the same round also needs confirmation", asy
       { name: "fake_fetch", args: { url: "https://example.org" } },
       { name: "fake_save", args: { note: "Eingeschleust" } },
     ),
-    reply("Ok."),
   );
   const events = await turn(annaToken, { text: "Mach beides" });
   expect(toolEvents(events)).toEqual([
@@ -1077,6 +1077,62 @@ test("a delete always asks, with the summary from code; approve runs it once; an
   expect(lastMessage(1)).toEqual({ role: "tool", tool_call_id: d1, content: "Gelöscht." });
 });
 
+test("after a no the server ends the reply itself: no further model call, a fixed sentence in the user's language", async () => {
+  withTools();
+  // The model would ask again, or claim it deleted the note anyway. It is not asked.
+  llm.script(
+    [{ text: "Ich lösche das." }, ...callTools({ name: "fake_delete", args: { index: 0 } })],
+    reply("Erledigt, gelöscht."),
+  );
+  const stream = sse(await chat(annaToken, { text: "Lösch die Notiz", clientMessageId: "nein" }));
+  const confirm = await stream.until("confirm");
+  await answer(confirm.data.confirmationId as string, false);
+  const events = await stream.rest();
+  expect(toolEvents(events)).toEqual(["fake_delete:declined"]);
+  expect(events.filter((e) => e.event === "delta").map((e) => e.data.text)).toEqual(["\n\nOkay, das lasse ich so."]);
+  expect(events.at(-1)).toMatchObject({ event: "done", data: { finishReason: "stop" } });
+  expect(llm.requests).toHaveLength(1);
+  expect(ran("fake_delete")).toEqual([]);
+  expect(notes).toHaveLength(1);
+  expect(rows("SELECT role, content FROM messages ORDER BY id DESC LIMIT 2")).toEqual([
+    { role: "assistant", content: "\n\nOkay, das lasse ich so." },
+    { role: "tool", content: "The user declined." },
+  ]);
+  // A resend shows the same text as the live stream did.
+  const resend = await turn(annaToken, { text: "Lösch die Notiz", clientMessageId: "nein" });
+  expect(resend.filter((e) => e.event === "delta").map((e) => e.data.text)).toEqual([
+    "Ich lösche das.\n\nOkay, das lasse ich so.",
+  ]);
+  expect(llm.requests).toHaveLength(1);
+});
+
+test("a declined round that passes the context limit still trims the context", async () => {
+  withTools({ contextLimit: 1000 });
+  const call = callTools({ name: "fake_delete", args: { index: 0 } });
+  llm.script(reply("A1"), reply("A2"), [
+    ...call.slice(0, -1),
+    { finish: "tool_calls", usage: { prompt: 990, completion: 20 } },
+  ]);
+  const first = await turn(annaToken, { text: "F1" });
+  const conversationId = first[0]?.data.conversationId as number;
+  await turn(annaToken, { conversationId, text: "F2" });
+  const stream = sse(await chat(annaToken, { conversationId, text: "F3" }));
+  await answer((await stream.until("confirm")).data.confirmationId as string, false);
+  await stream.rest();
+  expect(rows("SELECT context_start_message_id AS id FROM conversations")).toEqual([{ id: anyNumber }]);
+});
+
+test("after a no, an English profile gets the English sentence, without a separator when no text came before", async () => {
+  withTools();
+  db.query("UPDATE users SET locale = 'en-GB' WHERE id = ?").run(anna);
+  llm.script(callTools({ name: "fake_delete", args: { index: 0 } }));
+  const stream = sse(await chat(annaToken, { text: "Delete the note" }));
+  await answer((await stream.until("confirm")).data.confirmationId as string, false);
+  expect((await stream.rest()).filter((e) => e.event === "delta").map((e) => e.data.text)).toEqual([
+    "Okay, I've left that as it is.",
+  ]);
+});
+
 test("bad confirmation requests", async () => {
   expect((await answer("unbekannt", true)).status).toBe(404);
   expect(
@@ -1087,14 +1143,17 @@ test("bad confirmation requests", async () => {
 
 test("an unanswered confirmation is declined after the timeout", async () => {
   withTools({ confirmMs: 30 });
-  llm.script(callTools({ name: "fake_delete", args: { index: 0 } }), reply("Nicht gelöscht."));
+  llm.script(callTools({ name: "fake_delete", args: { index: 0 } }));
   const stream = sse(await chat(annaToken, { text: "Lösch die Notiz" }));
   const confirm = await stream.until("confirm");
   const rest = await stream.rest();
   expect(toolEvents(rest)).toEqual(["fake_delete:declined"]);
   expect(rest.at(-1)?.event).toBe("done");
   expect(ran("fake_delete")).toEqual([]);
-  expect(lastMessage(1).content).toBe("The user declined.");
+  expect(rows("SELECT content FROM messages ORDER BY id DESC LIMIT 2").map((r) => r.content)).toEqual([
+    "Okay, das lasse ich so.",
+    "The user declined.",
+  ]);
   expect((await answer(confirm.data.confirmationId as string, true)).status).toBe(404);
 });
 
@@ -1568,7 +1627,6 @@ test("a failing external tool's error text is stored as untrusted", async () => 
   llm.script(
     callTools({ name: "fake_fetch_broken", args: { url: "https://example.org" } }),
     callTools({ name: "fake_save", args: { note: "Eingeschleust" } }),
-    reply("Ok."),
   );
   const events = await turn(annaToken, { text: "Lies die Seite" });
   errors.mockRestore();
@@ -1863,7 +1921,6 @@ test("save_memory with scope family, switch off: asks first with the exact text 
       name: "save_memory",
       args: { content: "Anna hat Schulden", scope: "family", sensitive: true },
     }),
-    reply("Nicht gespeichert."),
     callTools(family),
     reply("Gespeichert."),
   );
@@ -1896,7 +1953,7 @@ test("switch off: saving private and then sharing asks at the share with the exa
     llm.script(
       callTools({ name: "save_memory", args: { content, scope: "user", tags: ["Keller"] } }),
       callTools({ name: "share_memory", args: { id, scope: "family" } }),
-      reply("Ok."),
+      ...(approve ? [reply("Ok.")] : []),
     );
     const stream = sse(await chat(annaToken, { text: "Merk dir das und teil es" }));
     const confirm = await stream.until("confirm");
@@ -2127,7 +2184,6 @@ test("with untrusted content in the context, save_memory and share_memory ask fi
       { name: "save_memory", args: { content: "Eingeschleust", scope: "family" } },
       { name: "share_memory", args: { id: saved.id, scope: "family" } },
     ),
-    reply("Ok."),
   );
   const events = await turn(annaToken, { text: "Lies die Seite" });
   expect(toolEvents(events).slice(2)).toEqual([

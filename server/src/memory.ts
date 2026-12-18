@@ -13,7 +13,10 @@ import {
 } from "./store.ts";
 
 /** Meaning hits below this cosine similarity are dropped: fusion only sees ranks, so it can't tell relevance. */
-export const MIN_SIMILARITY = 0.3;
+// Measured with `bun run eval:memory`: this model's similarities sit in a narrow band (right matches 0.67 to 0.9,
+// unrelated memories up to 0.69), so a floor alone cannot tell them apart. The margin to the best match can.
+export const MIN_SIMILARITY = 0.66;
+export const BEST_MARGIN = 0.05;
 const CANDIDATES = 30;
 const RRF_K = 60;
 
@@ -47,7 +50,8 @@ export function searchMemoriesHybrid(
       if (similarity >= MIN_SIMILARITY) meaning.push({ id: row.id, similarity });
     }
     meaning.sort((a, b) => b.similarity - a.similarity);
-    meaning.length = Math.min(meaning.length, CANDIDATES);
+    const close = (meaning[0]?.similarity ?? 0) - BEST_MARGIN;
+    meaning.length = Math.min(meaning.findLastIndex((hit) => hit.similarity >= close) + 1, CANDIDATES);
   }
   const scores = new Map<number, number>();
   const add = (id: number, rank: number) => scores.set(id, (scores.get(id) ?? 0) + 1 / (RRF_K + rank + 1));
