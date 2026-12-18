@@ -10,7 +10,9 @@ export function normalize(text: string): string {
   return text.toLowerCase().replaceAll("ä", "ae").replaceAll("ö", "oe").replaceAll("ü", "ue").replaceAll("ß", "ss");
 }
 
-export type SearchQuery = { kind: "match"; match: string } | { kind: "like"; pattern: string } | { kind: "none" };
+/** `terms`: the quoted words of `match`, in order. */
+export type SearchQuery =
+  { kind: "match"; match: string; terms: string[] } | { kind: "like"; pattern: string } | { kind: "none" };
 
 /** Turns user input into a safe FTS5 query (words only, quoted), or a LIKE pattern for input under three characters. */
 export function buildSearchQuery(input: string): SearchQuery {
@@ -29,5 +31,5 @@ export function buildSearchQuery(input: string): SearchQuery {
   if (words.length === 0) return { kind: "none" };
   // Each word is searched as typed (the tokenizer drops diacritics) and in normalized form (fuer → für).
   const terms = new Set(words.flatMap((word) => [word, normalize(word)]));
-  return { kind: "match", match: [...terms].map((term) => `"${term}"`).join(" OR ") };
+  return { kind: "match", match: [...terms].map((term) => `"${term}"`).join(" OR "), terms: [...terms] };
 }

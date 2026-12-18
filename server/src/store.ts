@@ -549,7 +549,7 @@ export function listMemories(db: Database, userId: number, filter: MemoryFilter 
     params.push(filter.swissTags ? swiss(tag) : tag);
   }
   let from = "memories m";
-  let order = "m.updated_at DESC, m.id DESC";
+  let scores: Map<number, number> | undefined;
   if (filter.q !== undefined) {
     const query = buildSearchQuery(filter.q);
     if (query.kind === "none") return [];
@@ -560,16 +560,108 @@ export function listMemories(db: Database, userId: number, filter: MemoryFilter 
       from = "memories_fts JOIN memories m ON m.id = memories_fts.rowid";
       where.push("memories_fts MATCH ?");
       params.push(query.match);
-      order = "memories_fts.rank, m.updated_at DESC";
+      scores = keywordScores(db, userId, query.match, query.terms);
     }
   }
-  params.push(filter.limit ?? -1);
-  return db
-    .query<MemoryRow, (string | number)[]>(
-      `SELECT ${MEMORY_COLUMNS} FROM ${from} WHERE ${where.join(" AND ")} ORDER BY ${order} LIMIT ?`,
-    )
+  const order = `FROM ${from} WHERE ${where.join(" AND ")} ORDER BY m.updated_at DESC, m.id DESC`;
+  if (!scores) {
+    return db
+      .query<MemoryRow, (string | number)[]>(`SELECT ${MEMORY_COLUMNS} ${order} LIMIT ?`)
+      .all(...params, filter.limit ?? -1)
+      .map(toMemory);
+  }
+  // Ranked here, so the limit comes after the sort; only the memories that stay are read whole.
+  const score = (id: number) => scores.get(id) ?? 0;
+  const ranked = db
+    .query<{ id: number }, (string | number)[]>(`SELECT m.id ${order}`)
     .all(...params)
-    .map(toMemory);
+    .map((row) => row.id)
+    .sort((a, b) => score(b) - score(a));
+  const ids = filter.limit === undefined || filter.limit < 0 ? ranked : ranked.slice(0, filter.limit);
+  const byId = new Map(getMemories(db, userId, ids).map((memory) => [memory.id, memory]));
+  return ids.flatMap((id) => byId.get(id) ?? []);
+}
+
+const foldedChars = new Map<string, string>();
+
+/**
+ * A text as the trigram tokenizer with `remove_diacritics 1` sees it: case folded (upper then lower, so "ſ" is "s" as
+ * there), accents removed from ASCII letters only. A few rare letters fold otherwise in SQLite's tables ("İ", "ǡ",
+ * letters newer than them); that changes a count, never which memories match.
+ */
+function fold(text: string): string {
+  return text.replace(/[A-Z]|[^\0-\x7F]/gu, (char) => {
+    let folded = foldedChars.get(char);
+    if (folded === undefined) {
+      const upper = char.toUpperCase();
+      const lower = [...upper].length === 1 ? upper.toLowerCase() : char.toLowerCase();
+      folded = [...lower].length === 1 ? lower : char;
+      const parts = folded.normalize("NFD");
+      if (/^[a-z]\p{M}+$/u.test(parts)) folded = parts.charAt(0);
+      foldedChars.set(char, folded);
+    }
+    return folded;
+  });
+}
+
+function occurrences(text: string, phrase: string): number {
+  let count = 0;
+  for (let at = text.indexOf(phrase); at !== -1; at = text.indexOf(phrase, at + 1)) count++;
+  return count;
+}
+
+/** Trigrams of a text, as the index counts them. */
+const trigrams = (text: string) => Math.max([...text].length - 2, 0);
+
+/**
+ * FTS5's `bm25` (k1 1.2, b 0.75, both columns weighted 1) of the visible memories that match `match` (made of
+ * `terms`), by id, higher is better. Its counts are taken over the visible memories only: the built-in one counts every
+ * row of the index, so another user's private memories would change the order (issue 127).
+ */
+export function keywordScores(db: Database, userId: number, match: string, terms: string[]): Map<number, number> {
+  const k1 = 1.2;
+  const b = 0.75;
+  const phrases = terms.map(fold);
+  const rows = db
+    .query<{ id: number; content: string; normalized: string }, [string, number]>(
+      `SELECT m.id, f.content, f.normalized FROM memories_fts f JOIN memories m ON m.id = f.rowid
+       WHERE memories_fts MATCH ? AND ${MEMORY_VISIBLE}`,
+    )
+    .all(match, userId);
+  if (rows.length === 0) return new Map();
+  const visible = db
+    .query<{ count: number; tokens: number }, [number]>(
+      `SELECT count(*) AS count, total(max(length(f.content) - 2, 0) + max(length(f.normalized) - 2, 0)) AS tokens
+       FROM memories m JOIN memories_fts f ON f.rowid = m.id WHERE ${MEMORY_VISIBLE}`,
+    )
+    .get(userId);
+  if (!visible) throw new Error("Count returned no row");
+  const averageLength = visible.tokens / visible.count;
+  const counted = rows.map((row) => {
+    // Both columns in one text: a phrase has only letters and digits, so it cannot match across the line break.
+    const text = fold(`${row.content}\n${row.normalized}`);
+    return {
+      id: row.id,
+      length: trigrams(row.content) + trigrams(row.normalized),
+      frequencies: phrases.map((phrase) => occurrences(text, phrase)),
+    };
+  });
+  const idf = phrases.map((_, i) => {
+    const hits = counted.filter((row) => (row.frequencies[i] ?? 0) > 0).length;
+    const value = Math.log((visible.count - hits + 0.5) / (hits + 0.5));
+    return value <= 0 ? 1e-6 : value;
+  });
+  return new Map(
+    counted.map((row) => {
+      let score = 0;
+      for (const [i, frequency] of row.frequencies.entries()) {
+        // In the order of SQLite's own sum, so the scores round the same.
+        score +=
+          (idf[i] ?? 0) * ((frequency * (k1 + 1)) / (frequency + k1 * (1 - b + (b * row.length) / averageLength)));
+      }
+      return [row.id, score];
+    }),
+  );
 }
 
 /** Tags of the visible memories (or of one scope) with their counts, most used first. */

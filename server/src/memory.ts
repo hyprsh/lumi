@@ -1,6 +1,6 @@
 // Memory search by keyword, meaning and time, and the queue that embeds memories. See docs/memory.md#retrieval.
 import type { Database } from "bun:sqlite";
-import { DAY, localDay, namedDates, questionRanges, type DayRange } from "./dates.ts";
+import { DAY, QUESTION_LENGTH, localDay, namedDates, questionRanges, type DayRange } from "./dates.ts";
 import { EmbedError, embed, type EmbedConfig } from "./embed.ts";
 import {
   datedMemories,
@@ -148,6 +148,14 @@ function askedTag(db: Database, userId: number, query: string): { tag: string; m
   const [only] = asked;
   return asked.size === 1 && only ? { tag: only[0], me: only[1] } : undefined;
 }
+
+/**
+ * The part of a chat message its memories are searched with: the first 1,000 characters hold the question (a pasted
+ * text may follow), and ranking the keyword hits costs a pass over every match per word. A word the cut left half is
+ * dropped, since half a word finds other memories.
+ */
+export const questionOf = (text: string) =>
+  text.length > QUESTION_LENGTH ? text.slice(0, QUESTION_LENGTH + 1).replace(/[\p{L}\p{N}]+$/u, "") : text;
 
 /**
  * The best visible memories for `query`: keyword hits and meaning hits combined with reciprocal rank fusion, newer

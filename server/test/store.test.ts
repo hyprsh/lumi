@@ -19,6 +19,7 @@ import {
   getConversation,
   getMemory,
   getUser,
+  keywordScores,
   listConversations,
   listMemories,
   linkUrls,
@@ -467,6 +468,7 @@ describe("German search", () => {
     expect(buildSearchQuery("Wann ist der Schwimmkurs von Ben?")).toEqual({
       kind: "match",
       match: '"Schwimmkurs" OR "schwimmkurs" OR "Ben" OR "ben"',
+      terms: ["Schwimmkurs", "schwimmkurs", "Ben", "ben"],
     });
   });
 
@@ -501,6 +503,162 @@ describe("German search", () => {
     expect(searchMemories(db, anna, "%")).toHaveLength(1);
     expect(searchMemories(db, anna, "_")).toEqual([]);
     expect(searchMemories(db, anna, "")).toEqual([]);
+  });
+});
+
+describe("keyword ranking", () => {
+  let now = 1000;
+  const saved = (userId: number, content: string, scope: "family" | "user" = "user", tags: string[] = []) =>
+    createMemory(db, userId, { scope, content, createdBy: "user", tags }, (now += 1000)).id;
+  const order = (query: string) => searchMemories(db, anna, query).map((m) => m.id);
+
+  // Issue 127: FTS5's bm25 counted every row of the index, so Ben's private "pear" made "pear" more common for Anna.
+  test("another user's private memory does not change the order", () => {
+    const lime = saved(anna, "lime", "user", ["ben"]);
+    const pear = saved(anna, "pear", "user", ["ben"]);
+    const before = order("lime pear ben");
+    expect(before).toEqual([pear, lime]);
+    saved(ben, "pear");
+    expect(order("lime pear ben")).toEqual(before);
+    expect(listMemories(db, anna, { q: "lime pear ben", limit: 30 }).map((m) => m.id)).toEqual(before);
+  });
+
+  test("a family memory of another user may change the order, because the user sees it", () => {
+    const lime = saved(anna, "lime", "user", ["ben"]);
+    const pear = saved(anna, "pear", "user", ["ben"]);
+    const shared = saved(ben, "pear", "family");
+    expect(order("lime pear ben")).toEqual([lime, shared, pear]);
+    deleteMemory(db, ben, shared);
+    expect(order("lime pear ben")).toEqual([pear, lime]);
+  });
+
+  test("another user's private memory, updated or deleted, does not change the order", () => {
+    const lime = saved(anna, "lime");
+    const pear = saved(anna, "pear");
+    const other = saved(ben, "apple");
+    updateMemory(db, ben, other, { content: "pear" });
+    expect(order("lime pear")).toEqual([pear, lime]);
+    const shared = saved(ben, "pear", "family");
+    updateMemory(db, ben, shared, { scope: "user" });
+    expect(order("lime pear")).toEqual([pear, lime]);
+    deleteMemory(db, ben, other);
+    deleteMemory(db, ben, shared);
+    expect(order("lime pear")).toEqual([pear, lime]);
+    // One row of Ben's: private, shared, private again, deleted. Anna sees it only while it is shared.
+    const moving = saved(ben, "pear");
+    expect(order("lime pear")).toEqual([pear, lime]);
+    updateMemory(db, ben, moving, { scope: "family" });
+    expect(order("lime pear")).toEqual([lime, moving, pear]);
+    updateMemory(db, ben, moving, { scope: "user" });
+    expect(order("lime pear")).toEqual([pear, lime]);
+    deleteMemory(db, ben, moving);
+    expect(order("lime pear")).toEqual([pear, lime]);
+  });
+
+  const annaRows = [
+    "lime pear",
+    "pear pear pear and a long tail of other words here",
+    "lime",
+    "pear",
+    "plum",
+    "fig",
+    "kiwi lime lime",
+    "pear tree in the garden of the old house near the river bank",
+  ];
+  const queries = ["pear", "lime", "lime pear", "pear tree", "kiwi lime"];
+
+  // Enough rows that the IDFs are off their floor, so row count, hit counts and average length all matter.
+  test("many long or short private rows of another user with the words change nothing", () => {
+    for (const content of annaRows) saved(anna, content);
+    const before = queries.map(order);
+    for (let i = 0; i < 20; i++) saved(ben, i % 2 ? "pear" : `lime ${"x".repeat(400)}`);
+    expect(queries.map(order)).toEqual(before);
+  });
+
+  test("for a single user the order is FTS5's bm25 order", () => {
+    for (const content of annaRows) saved(anna, content);
+    for (const query of queries) {
+      const built = buildSearchQuery(query);
+      if (built.kind !== "match") throw new Error(`not a match query: ${query}`);
+      const fts = db
+        .query<{ id: number }, [string]>(
+          "SELECT m.id FROM memories_fts JOIN memories m ON m.id = memories_fts.rowid WHERE memories_fts MATCH ? ORDER BY memories_fts.rank, m.updated_at DESC",
+        )
+        .all(built.match)
+        .map((row) => row.id);
+      expect(order(query)).toEqual(fts);
+    }
+  });
+
+  test("the limit keeps the best, not the newest", () => {
+    const best = saved(anna, "pear pear pear");
+    saved(anna, "pear and many other words in a long line");
+    saved(anna, "a pear among words");
+    expect(listMemories(db, anna, { q: "pear", limit: 1 }).map((m) => m.id)).toEqual([best]);
+  });
+
+  test("a ranked search without a limit, or with the SQL convention -1, returns every match", () => {
+    for (const text of ["pear", "pear tree", "a pear"]) saved(anna, text);
+    expect(listMemories(db, anna, { q: "pear" })).toHaveLength(3);
+    expect(listMemories(db, anna, { q: "pear", limit: -1 })).toHaveLength(3);
+  });
+
+  test("one user: each score is FTS5's bm25", () => {
+    const rows = [
+      "lime pear",
+      "pear pear pear and a long tail of other words here",
+      "lime",
+      "pear",
+      "plum",
+      "fig",
+      "kiwi lime lime",
+      "pear tree in the garden of the old house near the river bank",
+      "Müsli für die Kinder, Müsli ist alle",
+      "Muesli von Oma",
+      "aaaaaa",
+      "pear ar x pe",
+      "Café crème",
+    ];
+    for (const content of rows) saved(anna, content);
+    for (const q of ["pear", "lime pear", "kiwi lime", "Müsli", "muesli", "aaaa", "pear tree", "Café"]) {
+      const built = buildSearchQuery(q);
+      if (built.kind !== "match") throw new Error(q);
+      const fts = db
+        .query<{ id: number; score: number }, [string]>(
+          "SELECT rowid AS id, -bm25(memories_fts) AS score FROM memories_fts WHERE memories_fts MATCH ?",
+        )
+        .all(built.match);
+      const scores = keywordScores(db, anna, built.match, built.terms);
+      expect(fts.length, q).toBeGreaterThan(0);
+      for (const row of fts) expect(scores.get(row.id) ?? Number.NaN, q).toBeCloseTo(row.score, 9);
+    }
+  });
+
+  test("ß and ss, umlauts, a hyphenated word and a quoted phrase rank as before", () => {
+    const ids = new Map(
+      [
+        "Die Straße am Bahnhof ist gesperrt, Umleitung über die Hauptstrasse",
+        "Strassenfest in der Schulstraße am Samstag",
+        "Ben übt Klavier",
+        "Müsli für die Kinder kaufen, Müsli ist alle",
+        "Muesli Rezept von Oma mit Äpfeln",
+        "Das E-Bike muss zum Service, E-Bike-Akku lädt schlecht",
+        "Bike Tour im Juni",
+        "Grüner Tee für Oma",
+        "Füße und Fuesse",
+      ].map((content, i) => [saved(anna, content), "abcdefghi"[i]]),
+    );
+    saved(ben, "Straße Strasse Müsli Muesli Bike Akku Oma Tee Füße");
+    const letters = (query: string) => order(query).map((id) => ids.get(id));
+    expect(letters("Straße")).toEqual(["b", "a"]);
+    expect(letters("strasse")).toEqual(["b", "a"]);
+    expect(letters("Müsli")).toEqual(["d", "e"]);
+    expect(letters("muesli")).toEqual(["e", "d"]);
+    expect(letters("E-Bike")).toEqual(["g", "f"]);
+    expect(letters('"E-Bike Akku"')).toEqual(["f", "g"]);
+    expect(letters("Oma Tee")).toEqual(["h", "e"]);
+    expect(letters("Füße")).toEqual(["i"]);
+    expect(letters("zzz")).toEqual([]);
   });
 });
 
