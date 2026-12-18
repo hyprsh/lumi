@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { afterAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { createPairingCode, pairDevice } from "../src/auth.ts";
 import { openDatabase } from "../src/db.ts";
 import type { Options } from "../src/routes.ts";
@@ -778,6 +778,16 @@ const fakeTools: Tool[] = [
     },
   }),
   defineTool({
+    name: "fake_write_fail",
+    description: "A write that always fails.",
+    parameters: z.object({}),
+    writes: true,
+    summary: () => "Schreiben",
+    run: () => {
+      throw new Error("Festplatte voll");
+    },
+  }),
+  defineTool({
     name: "fake_slow",
     description: "Waits.",
     parameters: z.object({}),
@@ -1213,7 +1223,7 @@ test("an unanswered confirmation is declined after the timeout", async () => {
   expect(ran("fake_delete")).toEqual([]);
   expect(rows("SELECT content FROM messages ORDER BY id DESC LIMIT 2").map((r) => r.content)).toEqual([
     "Okay, dann lasse ich das.",
-    "The user declined.",
+    "No answer. Nothing was done.",
   ]);
   expect((await answer(confirm.data.confirmationId as string, true)).status).toBe(404);
 });
@@ -1997,18 +2007,214 @@ test("save_memory with scope family, switch off: asks first with the exact text 
   });
   await answer(confirm.data.confirmationId as string, false);
   const events = await stream.rest();
-  expect(toolEvents(events)).toEqual(["save_memory:declined", "save_memory:running", "save_memory:done"]);
-  // The sensitive one asked nothing and stayed private.
-  expect(rows("SELECT content, scope, sensitive FROM memories")).toEqual([
+  // The no saved the family text privately (see the tests below); the sensitive one asked nothing.
+  expect(toolEvents(events)).toEqual(["save_memory:done", "save_memory:running", "save_memory:done"]);
+  expect(rows("SELECT content, scope, sensitive FROM memories ORDER BY id")).toEqual([
+    { content: long, scope: "user", sensitive: 0 },
     { content: "Anna hat Schulden", scope: "user", sensitive: 1 },
   ]);
 
   const second = sse(await chat(annaToken, { text: "Doch, für die Familie" }));
   await answer((await second.until("confirm")).data.confirmationId as string, true);
   await second.rest();
-  expect(rows("SELECT content, scope FROM memories WHERE content = ?", long)).toEqual([
+  expect(rows("SELECT content, scope FROM memories WHERE content = ? ORDER BY id", long)).toEqual([
+    { content: long, scope: "user" },
     { content: long, scope: "family" },
   ]);
+});
+
+const FAMILY_SAVE = {
+  name: "save_memory",
+  args: { content: "Der Ersatzschlüssel liegt beim Nachbarn", scope: "family", tags: ["Schlüssel"] },
+};
+
+test("a no to a family save saves it privately: one memory, no suggestion, a memory event, the sentence, an honest result", async () => {
+  llm.script(callTools(FAMILY_SAVE), reply("Gespeichert für alle."));
+  const stream = sse(await chat(annaToken, { text: "Merk dir das", clientMessageId: "privat" }));
+  await answer((await stream.until("confirm")).data.confirmationId as string, false);
+  const events = await stream.rest();
+  expect(toolEvents(events)).toEqual(["save_memory:done"]);
+  expect(llm.requests).toHaveLength(1);
+  const memory = rows("SELECT * FROM memories")[0];
+  expect(rows("SELECT id FROM memories")).toHaveLength(1);
+  expect(memory).toMatchObject({
+    scope: "user",
+    owner_user_id: anna,
+    content: "Der Ersatzschlüssel liegt beim Nachbarn",
+    suggested_scope: null,
+    created_by: "tool",
+    source_message_id: rows("SELECT id FROM messages WHERE role = 'user'")[0]?.id,
+  });
+  expect(rows("SELECT tag FROM memory_tags WHERE memory_id = ?", memory?.id as number)).toEqual([{ tag: "schlüssel" }]);
+  expect(memoryEvents(events)).toEqual([
+    expect.objectContaining({
+      action: "saved",
+      memory: expect.objectContaining({ scope: "user", mine: true, suggestedScope: null }) as Row,
+    }) as Row,
+  ]);
+  expect(events.filter((e) => e.event === "delta").map((e) => e.data.text)).toEqual([
+    "Okay, ich habe es nur für dich gespeichert.",
+  ]);
+  expect(storedToolResults()).toEqual([
+    `The user declined to share it with the family. Saved memory #${memory?.id as number} with scope user.`,
+  ]);
+  await until(() => rows("SELECT id FROM memories WHERE embedding IS NULL").length === 0);
+});
+
+test("a no to a family save in English: the English sentence", async () => {
+  db.query("UPDATE users SET locale = 'en-GB' WHERE id = ?").run(anna);
+  llm.script(callTools(FAMILY_SAVE));
+  const stream = sse(await chat(annaToken, { text: "Remember this" }));
+  await answer((await stream.until("confirm")).data.confirmationId as string, false);
+  expect((await stream.rest()).filter((e) => e.event === "delta").map((e) => e.data.text)).toEqual([
+    "Okay, I saved it just for you.",
+  ]);
+  expect(rows("SELECT scope FROM memories")).toEqual([{ scope: "user" }]);
+});
+
+test("a yes to a family save still saves for the family", async () => {
+  llm.script(callTools(FAMILY_SAVE), reply("Gespeichert."));
+  const stream = sse(await chat(annaToken, { text: "Merk dir das" }));
+  await answer((await stream.until("confirm")).data.confirmationId as string, true);
+  await stream.rest();
+  expect(rows("SELECT scope FROM memories")).toEqual([{ scope: "family" }]);
+});
+
+test("a timeout and a cancel on a family save save nothing", async () => {
+  withTools({ tools: [...defaultTools, ...fakeTools], confirmMs: 30 });
+  llm.script(callTools(FAMILY_SAVE));
+  const events = await turn(annaToken, { text: "Merk dir das" });
+  expect(toolEvents(events)).toEqual(["save_memory:waiting", "save_memory:declined"]);
+  expect(rows("SELECT id FROM memories")).toEqual([]);
+
+  withTools({ tools: [...defaultTools, ...fakeTools], confirmMs: 60_000 });
+  llm.script(callTools(FAMILY_SAVE));
+  const stream = sse(await chat(annaToken, { text: "Noch einmal" }));
+  const start = await stream.until("start");
+  await stream.until("confirm");
+  await call(`/api/responses/${start.data.responseId}/cancel`, { method: "POST", token: annaToken });
+  await stream.rest();
+  expect(rows("SELECT id FROM memories")).toEqual([]);
+});
+
+test("with web content in the context, a no to a family save saves nothing", async () => {
+  withTools({ tools: [...defaultTools, ...fakeTools] });
+  llm.script(callTools({ name: "fake_fetch", args: { url: "https://example.org" } }), callTools(FAMILY_SAVE));
+  const stream = sse(await chat(annaToken, { text: "Lies die Seite" }));
+  await answer((await stream.until("confirm")).data.confirmationId as string, false);
+  const events = await stream.rest();
+  expect(toolEvents(events)).toContain("save_memory:declined");
+  expect(events.filter((e) => e.event === "delta").map((e) => e.data.text)).toEqual(["Okay, dann lasse ich das."]);
+  expect(rows("SELECT id FROM memories")).toEqual([]);
+});
+
+/** Answers every question of the reply, in order. */
+async function answerAll(stream: ReturnType<typeof sse>, approves: boolean[]) {
+  for (const approve of approves) await answer((await stream.until("confirm")).data.confirmationId as string, approve);
+  return stream.rest();
+}
+const closingText = (events: { event: string; data: Record<string, unknown> }[]) =>
+  events.filter((e) => e.event === "delta").map((e) => e.data.text);
+const WRITE_FAIL = { name: "fake_write_fail", args: {} };
+const DELETE_NOTE = { name: "fake_delete", args: { index: 0 } };
+
+describe("a round with several outcomes closes with one sentence per outcome", () => {
+  beforeEach(() => {
+    withTools({ tools: [...defaultTools, ...fakeTools] });
+  });
+
+  test("a failed write and a private save", async () => {
+    llm.script(callTools(WRITE_FAIL, FAMILY_SAVE));
+    const errors = spyOn(console, "error").mockImplementation(() => {});
+    const events = await answerAll(sse(await chat(annaToken, { text: "Zwei Dinge" })), [false]);
+    errors.mockRestore();
+    expect(closingText(events)).toEqual(["Das hat leider nicht geklappt. Ich habe es nur für dich gespeichert."]);
+    expect(rows("SELECT scope FROM memories")).toEqual([{ scope: "user" }]);
+  });
+
+  for (const [order, calls, approves] of [
+    ["delete, then save", [DELETE_NOTE, FAMILY_SAVE], [false, false]],
+    ["save, then delete", [FAMILY_SAVE, DELETE_NOTE], [false, false]],
+  ] as const) {
+    test(`a declined delete and a private save: ${order}`, async () => {
+      llm.script(callTools(...calls));
+      const events = await answerAll(sse(await chat(annaToken, { text: "Zwei Dinge" })), [...approves]);
+      expect(closingText(events)).toEqual(["Okay, dann lasse ich das. Ich habe es nur für dich gespeichert."]);
+      expect(notes).toHaveLength(1);
+      expect(rows("SELECT scope FROM memories")).toEqual([{ scope: "user" }]);
+    });
+  }
+
+  test("English: declined, then private", async () => {
+    db.query("UPDATE users SET locale = 'en-GB' WHERE id = ?").run(anna);
+    llm.script(callTools(DELETE_NOTE, FAMILY_SAVE));
+    const events = await answerAll(sse(await chat(annaToken, { text: "Two things" })), [false, false]);
+    expect(closingText(events)).toEqual(["Okay, I'll leave it. I saved it just for you."]);
+  });
+
+  test("a private save and a call that succeeded normally: only the private sentence", async () => {
+    llm.script(callTools(FAMILY_SAVE, { name: "fake_save", args: { note: "Neue Notiz" } }));
+    const events = await answerAll(sse(await chat(annaToken, { text: "Zwei Dinge" })), [false]);
+    expect(closingText(events)).toEqual(["Okay, ich habe es nur für dich gespeichert."]);
+    expect(notes.map((n) => n.note)).toEqual(["Milch kaufen", "Neue Notiz"]);
+  });
+
+  test("a yes to a delete after a private save: the sentence is only about the save", async () => {
+    llm.script(callTools(FAMILY_SAVE, DELETE_NOTE));
+    const events = await answerAll(sse(await chat(annaToken, { text: "Zwei Dinge" })), [false, true]);
+    expect(closingText(events)).toEqual(["Okay, ich habe es nur für dich gespeichert."]);
+    expect(notes).toEqual([]);
+  });
+});
+
+test("a no from another user is 404 and saves nothing; the owner's no still works", async () => {
+  llm.script(callTools(FAMILY_SAVE));
+  const stream = sse(await chat(annaToken, { text: "Merk dir das" }));
+  const id = (await stream.until("confirm")).data.confirmationId as string;
+  expect((await answer(id, false, benToken)).status).toBe(404);
+  expect(rows("SELECT id FROM memories")).toEqual([]);
+  expect((await answer(id, false)).status).toBe(204);
+  await stream.rest();
+  expect(rows("SELECT owner_user_id FROM memories")).toEqual([{ owner_user_id: anna }]);
+});
+
+test("a late no after the timeout is 404 and saves nothing", async () => {
+  withTools({ tools: [...defaultTools, ...fakeTools], confirmMs: 30 });
+  llm.script(callTools(FAMILY_SAVE));
+  const stream = sse(await chat(annaToken, { text: "Merk dir das" }));
+  const id = (await stream.until("confirm")).data.confirmationId as string;
+  await stream.rest();
+  expect((await answer(id, false)).status).toBe(404);
+  expect(rows("SELECT id FROM memories")).toEqual([]);
+  expect(storedToolResults()).toEqual(["No answer. Nothing was done."]);
+});
+
+test("deleting the conversation while a question waits saves nothing", async () => {
+  llm.script(callTools(FAMILY_SAVE));
+  const stream = sse(await chat(annaToken, { text: "Merk dir das" }));
+  const start = await stream.until("start");
+  const id = (await stream.until("confirm")).data.confirmationId as string;
+  expect(
+    (await call(`/api/conversations/${start.data.conversationId}`, { method: "DELETE", token: annaToken })).status,
+  ).toBe(204);
+  await stream.rest();
+  expect((await answer(id, false)).status).toBe(404);
+  expect(rows("SELECT id FROM memories")).toEqual([]);
+});
+
+test("a no to share_memory and to deleting a memory changes nothing", async () => {
+  const own = remember(anna, "Annas Notiz");
+  llm.script(callTools({ name: "share_memory", args: { id: own.id, scope: "family" } }));
+  const share = sse(await chat(annaToken, { text: "Teil das" }));
+  await answer((await share.until("confirm")).data.confirmationId as string, false);
+  expect(toolEvents(await share.rest())).toEqual(["share_memory:declined"]);
+  expect(memoryRow(own.id)?.scope).toBe("user");
+
+  llm.script(callTools({ name: "delete_memory", args: { id: own.id } }));
+  const del = sse(await chat(annaToken, { text: "Lösch das" }));
+  await answer((await del.until("confirm")).data.confirmationId as string, false);
+  expect(toolEvents(await del.rest())).toEqual(["delete_memory:declined"]);
+  expect(rows("SELECT id FROM memories")).toHaveLength(1);
 });
 
 test("switch off: saving private and then sharing asks at the share with the exact text; a yes shares, a no does not", async () => {

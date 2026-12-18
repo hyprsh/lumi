@@ -730,8 +730,14 @@ const YES = phrases(
   "yes, yeah, yep, yup, sure, please do, do it, go ahead, yes please",
 );
 const NO = phrases(
-  "nein, nee, nö, lieber nicht, lass das, lass es, stopp, stop, abbrechen, nicht, auf keinen fall, nein danke",
-  "no, nope, don't, dont, do not, cancel, never mind, no thanks",
+  "nein, nee, nö, lieber nicht, nein danke, nicht für die familie, nur für mich",
+  "no, nope, no thanks, not for the family, just for me",
+);
+// "Do nothing", not a no to this one question: a family save is then not kept privately either.
+const CANCEL = phrases(
+  "lass es, lass das, nicht, nicht speichern, bloss nicht, bloß nicht, auf keinen fall, auf gar keinen fall",
+  "stopp, stop, abbrechen, vergiss es, lass gut sein",
+  "don't, dont, do not, don't save it, dont save it, cancel, never mind, nevermind, forget it",
 );
 // Allowed next to a real phrase, but not an answer on their own.
 const POLITE = phrases("bitte, danke, please, thanks, thank you");
@@ -741,7 +747,7 @@ const MAX_ANSWER_WORDS = 8;
 function consistsOf(words: string[], kind: Set<string>, filler: Set<string>): boolean {
   const covers = (from: number, real: boolean): boolean => {
     if (from === words.length) return real;
-    for (let to = Math.min(words.length, from + 3); to > from; to--) {
+    for (let to = Math.min(words.length, from + 4); to > from; to--) {
       const phrase = words.slice(from, to).join(" ");
       const isKind = kind.has(phrase);
       if ((isKind || filler.has(phrase)) && covers(to, real || isKind)) return true;
@@ -753,8 +759,8 @@ function consistsOf(words: string[], kind: Set<string>, filler: Set<string>): bo
 
 const YES_FILLER = new Set([...POLITE, "mach"]);
 
-/** The answer to a confirmation: only a clear yes or no counts, anything else is "other". */
-export function yesOrNo(text: string): "yes" | "no" | "other" {
+/** The answer to a confirmation: only a clear yes, no or cancel counts, anything else is "other". */
+export function yesOrNo(text: string): "yes" | "no" | "cancel" | "other" {
   if (text.includes("?") || text.length > 200) return "other";
   const words = text
     .toLowerCase()
@@ -764,6 +770,9 @@ export function yesOrNo(text: string): "yes" | "no" | "other" {
     .filter(Boolean);
   if (words.length > MAX_ANSWER_WORDS) return "other";
   const yes = consistsOf(words, YES, YES_FILLER);
+  const cancel = consistsOf(words, CANCEL, new Set([...POLITE, ...NO]));
+  if (yes && cancel) return "other";
+  if (cancel) return "cancel";
   const no = consistsOf(words, NO, POLITE);
   return yes === no ? "other" : yes ? "yes" : "no";
 }

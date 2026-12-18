@@ -61,6 +61,11 @@ export type Tool<S extends z.ZodObject = z.ZodObject> = {
   summary?: (args: z.infer<S>, ctx: ToolContext) => string;
   /** The confirmation as a short spoken question, for voice. Every tool that can ask has one. */
   question?: (args: z.infer<S>, ctx: ToolContext, lang: "de" | "en") => string;
+  /**
+   * Runs instead of the call after an explicit no to its question, unless that question came from untrusted content.
+   * The result is stored as the call's result.
+   */
+  declined?: (ctx: ToolContext, args: z.infer<S>) => ToolOutput;
   /** The result for the model. `untrusted: true` marks it as content from outside, like an `external` tool's. */
   run: (ctx: ToolContext, args: z.infer<S>) => ToolOutput | Promise<ToolOutput>;
 };
@@ -174,26 +179,38 @@ export const saveMemory = defineTool({
     scope === "family" && !sensitive
       ? ask(lang, "Soll ich für die Familie speichern", "Should I save for the family", content)
       : ask(lang, "Soll ich mir merken", "Should I remember", content),
-  run: (ctx, { content, scope, tags, sensitive }) => {
-    const memory = createMemory(
-      ctx.db,
-      ctx.user.id,
-      {
-        content,
-        // Sensitive memories are always private; only the owner can share them later.
-        scope: sensitive ? "user" : scope,
-        tags: normalizeTags(tags ?? []),
-        sensitive,
-        createdBy: "tool",
-        sourceMessageId: ctx.userMessageId,
-      },
-      ctx.clock(),
-    );
-    ctx.memories.wake();
-    memoryEvent(ctx, memory, "saved");
-    return `Saved memory #${memory.id} with scope ${memory.scope}.`;
-  },
+  // A no to the family question means "not for the family", not "do not remember": saved for the user alone.
+  declined: (ctx, args) => `The user declined to share it with the family. ${save(ctx, { ...args, scope: "user" })}`,
+  run: (ctx, args) => save(ctx, args),
 });
+
+function save(
+  ctx: ToolContext,
+  {
+    content,
+    scope,
+    tags,
+    sensitive,
+  }: { content: string; scope: Memory["scope"]; tags?: string[]; sensitive?: boolean },
+) {
+  const memory = createMemory(
+    ctx.db,
+    ctx.user.id,
+    {
+      content,
+      // Sensitive memories are always private; only the owner can share them later.
+      scope: sensitive ? "user" : scope,
+      tags: normalizeTags(tags ?? []),
+      sensitive,
+      createdBy: "tool",
+      sourceMessageId: ctx.userMessageId,
+    },
+    ctx.clock(),
+  );
+  ctx.memories.wake();
+  memoryEvent(ctx, memory, "saved");
+  return `Saved memory #${memory.id} with scope ${memory.scope}.`;
+}
 
 export const updateMemoryTool = defineTool({
   name: "update_memory",
