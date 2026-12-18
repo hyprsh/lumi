@@ -63,7 +63,7 @@ struct MainView: View {
             if ChatsDemo.isOn { state.section = .chats }
             if let demo = ChatDemo.current {
                 state.section = .chats
-                state.chatsPath = [.conversation(id: 7, title: "Spare key", running: demo.running)]
+                state.chatsPath = [.conversation(id: 7, title: demo.title, running: demo.running)]
             }
         #endif
         _state = State(initialValue: state)
