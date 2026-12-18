@@ -13,6 +13,7 @@ import {
   getMemory,
   getUserMessage,
   memoriesShownIn,
+  recordMemoryChange,
   searchMessages,
   updateMemory,
   type Memory,
@@ -22,6 +23,7 @@ import { allowedWords, privateWords, protectedWords } from "./private-words.ts";
 import { FetchError, fetchPage, type FetchOptions } from "./web-fetch.ts";
 import { spell } from "./swiss.ts";
 import { searchWeb, type SearchProvider } from "./web-search.ts";
+import { LINE_BREAK, cut, visible } from "./text.ts";
 
 /** Built by the server from the authenticated user. The model never supplies a user. */
 export type ToolContext = {
@@ -133,7 +135,45 @@ const NOT_FOUND = "Memory not found.";
 const CLIP = 120;
 const CONTEXT_HITS = 8;
 
-const clip = (text: string) => ([...text].length > CLIP ? `${[...text].slice(0, CLIP - 1).join("")}…` : text);
+/**
+ * The written confirmations, in the user's language (German for de-*, else English): plain sentences without ids that
+ * start with the action, the text in the language's quotation marks. Text the family will see is shown in full with its
+ * tags; only text that stays private is clipped.
+ */
+const SUMMARIES = {
+  de: {
+    quote: (text: string) => `„${oneLine(text)}“`,
+    tags: (tags: string[]) => (tags.length > 0 ? ` (Schlagwörter: ${tags.join(", ")})` : ""),
+    saveFamily: (text: string) => `Für die Familie speichern: ${text}`,
+    savePrivate: (text: string) => `Nur für dich speichern: ${text}`,
+    update: (before: string, after: string) => `Ändern: ${before} wird ${after}`,
+    delete: (text: string) => `Löschen: ${text}`,
+    share: (text: string) => `Mit der Familie teilen: ${text}`,
+    makePrivate: (text: string) => `Auf privat stellen: ${text}`,
+    search: (query: string) => `Mit privaten Angaben im Web suchen: ${query}`,
+    notFound: "Das ist nicht mehr gespeichert.",
+  },
+  en: {
+    quote: (text: string) => `“${oneLine(text)}”`,
+    tags: (tags: string[]) => (tags.length > 0 ? ` (tags: ${tags.join(", ")})` : ""),
+    saveFamily: (text: string) => `Save for the family: ${text}`,
+    savePrivate: (text: string) => `Save just for you: ${text}`,
+    update: (before: string, after: string) => `Change: ${before} becomes ${after}`,
+    delete: (text: string) => `Delete: ${text}`,
+    share: (text: string) => `Share with the family: ${text}`,
+    makePrivate: (text: string) => `Make private: ${text}`,
+    search: (query: string) => `Search the web with private details: ${query}`,
+    notFound: "This is no longer saved.",
+  },
+};
+const summaries = (user: User) => SUMMARIES[user.locale.toLowerCase().startsWith("de") ? "de" : "en"];
+/** Shown text on one line, so it can't read like a second action; the write itself is unchanged. */
+const oneLine = (text: string) => visible(text.replace(LINE_BREAK, " ↵ "));
+/** Tags as the store keeps them and the user sees them: normalized, in the user's spelling, each once. */
+const shownTags = (user: User, tags: string[]) => [
+  ...new Set(normalizeTags(tags).map((tag) => visible(spell(user, tag)))),
+];
+const clip = (text: string) => cut(text, CLIP);
 /** A spoken question about a memory text, without the text's own final punctuation. */
 const ask = (lang: "de" | "en", de: string, en: string, text?: string) => {
   const what = text?.replace(/[\s.!?…]+$/u, "");
@@ -149,11 +189,20 @@ function written(ctx: ToolContext, content: string, before?: string) {
   return resolveDates(content, { now, timeZone: ctx.user.timeZone, locale: ctx.user.locale, before });
 }
 const memoryId = z.number().int().positive().describe("The memory's id");
-const memoryEvent = (ctx: ToolContext, memory: Memory | { id: number }, action: string) =>
+/** Sends the `memory` event. An update or share is recorded for the turn's message; a save records itself. */
+const memoryEvent = (
+  ctx: ToolContext,
+  memory: Memory | { id: number },
+  action: "saved" | "updated" | "shared" | "deleted",
+) => {
+  if ("content" in memory && (action === "updated" || action === "shared")) {
+    recordMemoryChange(ctx.db, ctx.userMessageId, memory, action);
+  }
   ctx.publish("memory", {
     memory: "content" in memory ? memoryJson(memory, ctx.user) : memory,
     action,
   });
+};
 /** Content, tags and scope of the visible memory, for the `state` hook. */
 const memoryState = ({ id }: { id: number }, ctx: ToolContext) => {
   const memory = getMemory(ctx.db, ctx.user.id, id);
@@ -199,9 +248,9 @@ export const saveMemory = defineTool({
   safeWithoutAsking: ({ scope, sensitive }) => scope === "user" || (sensitive ?? false),
   summary: ({ content, scope, tags, sensitive }, ctx) => {
     const text = written(ctx, content);
-    if (sensitive || scope === "user") return `Save memory (user): "${clip(text)}"`;
-    const shown = normalizeTags(tags ?? []);
-    return `Save memory (family): "${text}"${shown.length > 0 ? ` (tags: ${shown.join(", ")})` : ""}`;
+    const say = summaries(ctx.user);
+    if (sensitive || scope === "user") return say.savePrivate(say.quote(clip(text)));
+    return say.saveFamily(say.quote(text)) + say.tags(shownTags(ctx.user, tags ?? []));
   },
   question: ({ content, scope, sensitive }, ctx, lang) =>
     scope === "family" && !sensitive
@@ -250,14 +299,15 @@ export const updateMemoryTool = defineTool({
   safeWithoutAsking: ({ id }, ctx) => owned(ctx, id)?.scope === "user",
   state: memoryState,
   summary: ({ id, content: said }, ctx) => {
+    const say = summaries(ctx.user);
     const memory = getMemory(ctx.db, ctx.user.id, id);
-    if (!memory) return NOT_FOUND;
+    if (!memory) return say.notFound;
     const content = written(ctx, said, memory.content);
-    if (memory.scope === "family" && !ctx.autoFamily) {
-      const tags = memory.tags.length > 0 ? ` (tags: ${memory.tags.join(", ")})` : "";
-      return `Update memory #${id}: "${clip(memory.content)}" → "${content}"${tags}`;
-    }
-    return `Update memory #${id}: "${clip(memory.content)}" → "${clip(content)}"`;
+    const before = say.quote(clip(memory.content));
+    // New family text is confirmed in full, also with automatic family saves on (then web content asked).
+    if (memory.scope === "family")
+      return say.update(before, say.quote(content)) + say.tags(shownTags(ctx.user, memory.tags));
+    return say.update(before, say.quote(clip(content)));
   },
   question: ({ id, content }, ctx, lang) =>
     ask(
@@ -290,8 +340,9 @@ export const deleteMemoryTool = defineTool({
   deletes: true,
   state: memoryState,
   summary: ({ id }, ctx) => {
+    const say = summaries(ctx.user);
     const memory = getMemory(ctx.db, ctx.user.id, id);
-    return memory ? `Delete memory #${id}: "${clip(memory.content)}"` : NOT_FOUND;
+    return memory ? say.delete(say.quote(clip(memory.content))) : say.notFound;
   },
   question: ({ id }, ctx, lang) =>
     ask(lang, "Soll ich das löschen", "Should I delete this", getMemory(ctx.db, ctx.user.id, id)?.content),
@@ -315,12 +366,12 @@ export const shareMemory = defineTool({
   confirm: ({ id, scope }, ctx) => scope === "family" && (!ctx.autoFamily || (owned(ctx, id)?.sensitive ?? false)),
   state: memoryState,
   summary: ({ id, scope }, ctx) => {
+    const say = summaries(ctx.user);
     const memory = owned(ctx, id);
-    const what = scope === "family" ? "with the family" : "private";
-    if (!memory) return NOT_FOUND;
+    if (!memory) return say.notFound;
     // Sharing shows the tags to the family too.
-    const tags = memory.tags.length > 0 ? ` (tags: ${memory.tags.join(", ")})` : "";
-    return `Share memory #${id} ${what}: "${memory.content}"${tags}`;
+    const text = say.quote(memory.content) + say.tags(shownTags(ctx.user, memory.tags));
+    return scope === "family" ? say.share(text) : say.makePrivate(text);
   },
   question: ({ id, scope }, ctx, lang) =>
     scope === "family"
@@ -369,7 +420,7 @@ export const webSearchTool = ({ providers, timeoutMs }: { providers: SearchProvi
     external: true,
     // The prompt asks for neutral queries too, but that alone failed when an unrelated prompt sentence changed (#57).
     confirm: ({ query }, ctx) => privateQueryWords(ctx, query).length > 0,
-    summary: ({ query }) => `Search the web with private details: "${query}"`,
+    summary: ({ query }, ctx) => summaries(ctx.user).search(summaries(ctx.user).quote(query)),
     // Others may be in the room, so the spoken question names neither the query nor the words.
     question: (_args, _ctx, lang) =>
       lang === "de"

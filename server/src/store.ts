@@ -23,6 +23,8 @@ export type User = {
   voice: string | null;
 };
 export type Conversation = { id: number; userId: number; title: string | null; updatedAt: number };
+/** A conversation in the list, with the raw start of its newest user or assistant message that has text. */
+export type ConversationItem = Conversation & { preview: string };
 export type Message = {
   id: number;
   conversationId: number;
@@ -123,12 +125,23 @@ export function getConversation(db: Database, userId: number, id: number): Conve
   );
 }
 
-export function listConversations(db: Database, userId: number): Conversation[] {
+/**
+ * Characters of the newest message read for the preview: enough for 120 after Markdown is removed. It must stay: the
+ * pair matching of `plainLine` is quadratic on long unmatched input.
+ */
+const PREVIEW_SOURCE = 1000;
+
+/** The user's conversations, newest first, in one query. */
+export function listConversations(db: Database, userId: number): ConversationItem[] {
   return db
-    .query<Conversation, [number]>(
-      "SELECT id, user_id AS userId, title, updated_at AS updatedAt FROM conversations WHERE user_id = ? ORDER BY updated_at DESC, id DESC",
+    .query<ConversationItem, [number, number]>(
+      `SELECT c.id, c.user_id AS userId, c.title, c.updated_at AS updatedAt,
+         coalesce((SELECT substr(m.content, 1, ?) FROM messages m
+           WHERE m.conversation_id = c.id AND m.role IN ('user', 'assistant') AND trim(m.content) != ''
+           ORDER BY m.id DESC LIMIT 1), '') AS preview
+       FROM conversations c WHERE c.user_id = ? ORDER BY c.updated_at DESC, c.id DESC`,
     )
-    .all(userId);
+    .all(PREVIEW_SOURCE, userId);
 }
 
 /** Throws NotFoundError if the conversation is not the user's. */
@@ -379,6 +392,12 @@ export function hasUntrustedContext(db: Database, userId: number, conversationId
   );
 }
 
+/** Stores the `sources` events a tool call sent, with its result. */
+export function storeSources(db: Database, messageId: number, sources: unknown[]) {
+  if (sources.length === 0) return;
+  db.query("INSERT INTO message_sources (message_id, sources) VALUES (?, ?)").run(messageId, JSON.stringify(sources));
+}
+
 /** Stores the URLs a tool result makes readable for `web_fetch`. */
 export function linkUrls(db: Database, messageId: number, urls: string[]) {
   for (const url of new Set(urls)) {
@@ -491,6 +510,7 @@ export function createMemory(db: Database, userId: number, memory: NewMemory, no
     setTags(db, row.id, (memory.tags ?? []).map(written));
     const created = getMemory(db, userId, row.id);
     if (!created) throw new Error("Created memory is not readable");
+    if (memory.sourceMessageId !== undefined) recordMemoryChange(db, memory.sourceMessageId, created, "saved");
     return created;
   })();
 }
@@ -562,21 +582,86 @@ export function memoryTags(db: Database, userId: number, scope?: Memory["scope"]
     .all(userId, scope ?? null, scope ?? null);
 }
 
-/** Visible memories saved from these messages, by message id. */
-export function memoriesFromMessages(
+export type MemoryChange = Memory & { action: "saved" | "updated" | "shared"; changedSince: boolean };
+
+/**
+ * Records what a user message did to a memory last, with the memory's `updatedAt` after the change and the
+ * `previousContent` its event showed. A memory created or updated with a source message records itself; the memory
+ * tools record their updates and shares.
+ */
+export function recordMemoryChange(
   db: Database,
-  userId: number,
-  messageIds: number[],
-): Map<number, Pick<Memory, "id" | "scope" | "content">[]> {
-  const byMessage = new Map<number, Pick<Memory, "id" | "scope" | "content">[]>();
+  messageId: number,
+  memory: Pick<Memory, "id" | "updatedAt" | "previousContent">,
+  action: MemoryChange["action"],
+) {
+  db.query(
+    `INSERT INTO memory_changes (message_id, memory_id, action, updated_at, previous_content) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT (message_id, memory_id) DO UPDATE SET action = excluded.action, updated_at = excluded.updated_at,
+       previous_content = excluded.previous_content`,
+  ).run(messageId, memory.id, action, memory.updatedAt, memory.previousContent);
+}
+
+/**
+ * What these messages of the user did to memories the user can still see, by message id, each with the
+ * `previousContent` its event showed. `changedSince` is true if the memory changed again after that, by anyone.
+ */
+export function memoryChanges(db: Database, userId: number, messageIds: number[]): Map<number, MemoryChange[]> {
+  const byMessage = new Map<number, MemoryChange[]>();
+  if (messageIds.length === 0) return byMessage;
+  type Row = MemoryRow & {
+    messageId: number;
+    action: MemoryChange["action"];
+    changedSince: number;
+    shownPrevious: string | null;
+  };
+  const rows = db
+    .query<Row, number[]>(
+      `SELECT ${MEMORY_COLUMNS}, x.message_id AS messageId, x.action, m.updated_at != x.updated_at AS changedSince,
+         x.previous_content AS shownPrevious
+       FROM memory_changes x JOIN memories m ON m.id = x.memory_id
+       JOIN messages msg ON msg.id = x.message_id JOIN conversations c ON c.id = msg.conversation_id AND c.user_id = ?
+       WHERE x.message_id IN (${messageIds.map(() => "?").join(", ")}) AND ${MEMORY_VISIBLE} ORDER BY m.id`,
+    )
+    .all(userId, ...messageIds, userId);
+  for (const { messageId, action, changedSince, shownPrevious, ...row } of rows) {
+    // An entry changed since offers no earlier text: an Undo with the current version would pass its guard.
+    const changed = changedSince === 1;
+    const change = { ...toMemory(row), previousContent: changed ? null : shownPrevious, action, changedSince: changed };
+    byMessage.set(messageId, [...(byMessage.get(messageId) ?? []), change]);
+  }
+  return byMessage;
+}
+
+/**
+ * The `sources` events of the turns of these assistant messages of the user, in order, by message id. A turn runs from
+ * a user message to the next one, so a reply generated again after a failure keeps the sources of the stored rounds.
+ * They go to the turn's last assistant message with text; its other messages get none. Each lookup walks the
+ * conversation's index from the message to the turn's ends, so a page costs the same in a long conversation.
+ */
+export function replySources(db: Database, userId: number, messageIds: number[]): Map<number, unknown[]> {
+  const byMessage = new Map<number, unknown[]>();
   if (messageIds.length === 0) return byMessage;
   const rows = db
-    .query<{ id: number; scope: Memory["scope"]; content: string; messageId: number }, number[]>(
-      `SELECT m.id, m.scope, m.content, m.source_message_id AS messageId FROM memories m
-       WHERE m.source_message_id IN (${messageIds.map(() => "?").join(", ")}) AND ${MEMORY_VISIBLE} ORDER BY m.id`,
+    .query<{ id: number; sources: string }, number[]>(
+      `SELECT b.id, (SELECT json_group_array(json(s.sources) ORDER BY t.id) FROM messages t
+           JOIN message_sources s ON s.message_id = t.id
+           WHERE t.conversation_id = b.conversationId AND t.id > b.turnStart AND t.id < b.turnEnd
+         ) AS sources
+       FROM (
+         SELECT m.id, m.conversation_id AS conversationId,
+           coalesce((SELECT u.id FROM messages u WHERE u.conversation_id = m.conversation_id AND u.role = 'user'
+             AND u.id < m.id ORDER BY u.id DESC LIMIT 1), 0) AS turnStart,
+           coalesce((SELECT u.id FROM messages u WHERE u.conversation_id = m.conversation_id AND u.role = 'user'
+             AND u.id > m.id ORDER BY u.id LIMIT 1), 9223372036854775807) AS turnEnd
+         FROM messages m JOIN conversations c ON c.id = m.conversation_id AND c.user_id = ?
+         WHERE m.id IN (${messageIds.map(() => "?").join(", ")}) AND m.role = 'assistant'
+       ) b
+       WHERE NOT EXISTS (SELECT 1 FROM messages n WHERE n.conversation_id = b.conversationId AND n.id > b.id
+         AND n.id < b.turnEnd AND n.role = 'assistant' AND n.content != '')`,
     )
-    .all(...messageIds, userId);
-  for (const { messageId, ...memory } of rows) byMessage.set(messageId, [...(byMessage.get(messageId) ?? []), memory]);
+    .all(userId, ...messageIds);
+  for (const { id, sources } of rows) byMessage.set(id, (JSON.parse(sources) as unknown[][]).flat());
   return byMessage;
 }
 
@@ -624,9 +709,10 @@ export function updateMemory(
     // A given suggestion wins; otherwise new text drops the old one, which was for the old text. Family has none.
     const kept = edited ? null : current.suggestedScope;
     const suggested = scope === "family" ? null : changes.suggestedScope === undefined ? kept : changes.suggestedScope;
+    // The version always moves forward, also when the clock repeats: `ifUpdatedAt` and `changedSince` rely on it.
     db.query(
       `UPDATE memories SET content = ?, scope = ?, previous_content = ?, sensitive = ?, suggested_scope = ?,
-         updated_at = ?,
+         updated_at = max(?, updated_at + 1),
          embedding = CASE WHEN ? THEN NULL ELSE embedding END,
          embedding_model = CASE WHEN ? THEN NULL ELSE embedding_model END
        WHERE id = ? AND (scope = 'family' OR owner_user_id = ?)`,
@@ -637,6 +723,11 @@ export function updateMemory(
     }
     const updated = getMemory(db, userId, id);
     if (!updated) throw new Error("Updated memory is not readable");
+    if (changes.sourceMessageId !== undefined) {
+      // Like the tool's event: an update that changed no text offers no earlier text.
+      const shown = { ...updated, previousContent: edited ? updated.previousContent : null };
+      recordMemoryChange(db, changes.sourceMessageId, shown, "updated");
+    }
     return updated;
   })();
 }

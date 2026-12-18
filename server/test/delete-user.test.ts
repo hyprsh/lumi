@@ -17,6 +17,7 @@ import {
   deleteMemory,
   linkMemories,
   linkUrls,
+  storeSources,
   listMemories,
   markShown,
 } from "../src/store.ts";
@@ -131,6 +132,7 @@ function benData() {
   linkMemories(db, message.id, [secret.id, family.id]);
   const result = appendMessage(db, ben, conversation, { role: "tool", content: "Treffer", toolCallId: "call_1" });
   linkUrls(db, result.id, ["https://example.test/lakritz"]);
+  storeSources(db, result.id, [{ items: [{ title: "Lakritz", url: "https://example.test/lakritz" }] }]);
   db.query("UPDATE conversations SET context_start_message_id = ?, extracted_until_message_id = ? WHERE id = ?").run(
     message.id,
     message.id,
@@ -185,8 +187,10 @@ test("deleting a user leaves no row that points at them, their memories, convers
     "conversations",
     "devices",
     "memories",
+    "memory_changes",
     "memory_tags",
     "message_memories",
+    "message_sources",
     "message_urls",
     "messages",
     "pairing_codes",
@@ -455,8 +459,9 @@ test("005 opens a database made with 004 and keeps its memories, links, index an
     tags: ["tee"],
     suggestedScope: "family",
     createdBy: "extractor",
-    sourceMessageId: message.id,
   });
+  // Set by hand: today's createMemory also writes memory_changes, which 004 does not have.
+  old.query("UPDATE memories SET source_message_id = ? WHERE id = ?").run(message.id, tea.id);
   const family = createMemory(old, oldAnna, {
     scope: "family",
     content: "Der Müll geht am Montag raus",
@@ -478,7 +483,7 @@ test("005 opens a database made with 004 and keeps its memories, links, index an
   old.close();
 
   const current = openDatabase(path);
-  expect(current.query<{ v: number }, []>("SELECT user_version AS v FROM pragma_user_version").get()?.v).toBe(5);
+  expect(current.query<{ v: number }, []>("SELECT user_version AS v FROM pragma_user_version").get()?.v).toBe(6);
   expect(snapshot(current)).toEqual(before);
   expect(current.query("PRAGMA foreign_key_check").all()).toEqual([]);
   // The index triggers came back: old rows are found, a new and an edited one too.

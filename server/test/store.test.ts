@@ -23,6 +23,8 @@ import {
   listMemories,
   linkUrls,
   listMessages,
+  memoryChanges,
+  type MemoryChange,
   searchMemories,
   searchMessages,
   updateMemory,
@@ -167,6 +169,45 @@ describe("migrations", () => {
     expect(confirm?.({ query: "Orchidee pflegen", lang: "de" }, ctx)).toBe(true);
     expect(confirm?.({ query: "Tinnitus Hilfe", lang: "de" }, ctx)).toBe(true);
     expect(confirm?.({ query: "Bens Geheimnis", lang: "de" }, ctx)).toBe(false);
+    current.close();
+  });
+
+  test("006 records each existing memory as saved by its source message, and never as safe to undo", () => {
+    const dir = mkdtempSync(join(tmpdir(), "lumi-mig-"));
+    for (const name of [
+      "001_init.sql",
+      "002_suggested_scope.sql",
+      "003_message_urls.sql",
+      "004_conversation_memories.sql",
+      "005_memory_without_author.sql",
+    ]) {
+      cpSync(new URL(`../migrations/${name}`, import.meta.url), join(dir, name));
+    }
+    const path = join(dir, "test.db");
+    const old = openDatabase(path, new URL(`file://${dir}/`));
+    const annaId = createUser(old, { name: "Anna", role: "admin", locale: "de-DE", timeZone: "UTC" }).id;
+    const conversation = createConversation(old, annaId, "Alt", 1).id;
+    const message = appendMessage(old, annaId, conversation, { role: "user", content: "Hallo", contextBlock: "" }, 1);
+    // Invented. Inserted by hand: today's createMemory also writes memory_changes, which 005 does not have.
+    const insert = old.query<{ id: number }, [string, number, string, number | null, number]>(
+      `INSERT INTO memories (scope, owner_user_id, content, source_message_id, created_by, updated_at)
+       VALUES (?, ?, ?, ?, 'tool', ?) RETURNING id`,
+    );
+    // Saved from Anna's message into the family, then edited by another member: nothing records that edit.
+    const tea = insert.get("family", annaId, "Anna mag Tee", message.id, 42)?.id;
+    old
+      .query("UPDATE memories SET content = 'Anna mag grünen Tee', previous_content = 'Anna mag Tee' WHERE id = ?")
+      .run(tea ?? 0);
+    insert.get("user", annaId, "Anna mag Kaffee", null, 43);
+    old.close();
+    const current = openDatabase(path);
+    expect(current.query("SELECT message_id, memory_id, action, updated_at FROM memory_changes").all()).toEqual([
+      { message_id: message.id, memory_id: tea, action: "saved", updated_at: 0 },
+    ]);
+    // So the reopened chat shows the entry as changed since, and the app offers no Undo.
+    expect(memoryChanges(current, annaId, [message.id]).get(message.id)).toEqual([
+      expect.objectContaining({ id: tea, action: "saved", changedSince: true, previousContent: null }) as MemoryChange,
+    ]);
     current.close();
   });
 

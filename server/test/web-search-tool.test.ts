@@ -271,7 +271,7 @@ test("a result that tries to close the marker or fake an entry stays inside the 
 
 // Words from sensitive memories. Names and texts are invented.
 
-const asking = (query: string) => `Search the web with private details: "${query}"`;
+const asking = (query: string) => `Mit privaten Angaben im Web suchen: „${query}“`;
 const burnout = (owner = () => anna, extra: { sensitive?: boolean; tags?: string[] } = {}) =>
   createMemory(db, owner(), {
     scope: "user",

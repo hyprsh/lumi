@@ -204,7 +204,7 @@ async function openConversation(id) {
   $("messages").replaceChildren();
   for (const message of messages) {
     const item = addMessage(message.role, message.content, message);
-    for (const memory of message.memories) item.append(memoryChip({ memory, action: "saved" }));
+    for (const memory of message.memories) item.append(memoryChip({ memory, action: memory.action }));
   }
   await loadConversations();
   return messages;

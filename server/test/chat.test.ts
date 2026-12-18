@@ -4,12 +4,26 @@ import { createPairingCode, pairDevice } from "../src/auth.ts";
 import { openDatabase } from "../src/db.ts";
 import type { Options } from "../src/routes.ts";
 import { startServer } from "../src/server.ts";
-import { createMemory, createUser, updateMemory, deleteMemory, removeAuthor } from "../src/store.ts";
+import {
+  appendMessage,
+  createConversation,
+  createMemory,
+  createUser,
+  listMessagePage,
+  replySources,
+  updateMemory,
+  deleteMemory,
+  removeAuthor,
+} from "../src/store.ts";
 import { renderMessages } from "../src/prompt.ts";
+import { normalizeTags } from "../src/memory.ts";
+import { plainLine, titleOf } from "../src/text.ts";
 import {
   defaultTools,
   defineTool,
+  saveMemory,
   searchConversations,
+  webSearchTool,
   updateMemoryTool,
   type Tool,
   type ToolContext,
@@ -100,6 +114,8 @@ type Data = {
   decline: string;
   memory: Row;
   action: string;
+  query: string;
+  items: Row[];
 };
 type Event = { event: string; data: Partial<Data> };
 
@@ -663,7 +679,13 @@ test("conversations: own list newest first, create, and other users' are invisib
   const created = await call("/api/conversations", { method: "POST", token: annaToken, json: { title: "Urlaub" } });
   expect(created.status).toBe(201);
   const urlaub = (await created.json()) as Row;
-  expect(urlaub).toEqual({ id: anyNumber, title: "Urlaub", updatedAt: new Date(clock).toISOString() });
+  expect(urlaub).toEqual({
+    id: anyNumber,
+    title: "Urlaub",
+    updatedAt: new Date(clock).toISOString(),
+    running: null,
+    preview: "",
+  });
   clock += MINUTE;
   const untitled = (await (
     await call("/api/conversations", { method: "POST", token: annaToken, json: {} })
@@ -2037,7 +2059,7 @@ test("save_memory with scope family, switch off: asks first with the exact text 
   const confirm = await stream.until("confirm");
   expect(confirm.data).toMatchObject({
     tool: "save_memory",
-    summary: `Save memory (family): "${long}" (tags: haus, müll)`,
+    summary: `Für die Familie speichern: „${long}“ (Schlagwörter: haus, müll)`,
     // What the app's buttons say: this no keeps the memory, privately.
     decline: "keep_private",
   });
@@ -2067,7 +2089,7 @@ test("save_memory and update_memory add the date as of the user's message, also 
   const stream = sse(await chat(annaToken, { text: "Merk dir das für die Familie" }));
   const confirm = await stream.until("confirm");
   const resolved = "Der Schornsteinfeger kommt morgen (16.01.2027)";
-  expect(confirm.data).toMatchObject({ summary: `Save memory (family): "${resolved}"` });
+  expect(confirm.data).toMatchObject({ summary: `Für die Familie speichern: „${resolved}“` });
   clock += 2 * 60_000;
   await answer(confirm.data.confirmationId as string, true);
   const events = await stream.rest();
@@ -2334,7 +2356,7 @@ test("switch off: saving private and then sharing asks at the share with the exa
     const confirm = await stream.until("confirm");
     expect(confirm.data).toMatchObject({
       tool: "share_memory",
-      summary: `Share memory #${id} with the family: "${content}" (tags: keller)`,
+      summary: `Mit der Familie teilen: „${content}“ (Schlagwörter: keller)`,
     });
     expect(memoryRow(id)?.scope).toBe("user");
     await answer(confirm.data.confirmationId as string, approve);
@@ -2359,7 +2381,7 @@ test("switch off: update_memory on a family memory asks and shows the full new t
   expect(memoryRow(own.id)?.content).toBe("Anna mag grünen Tee");
   expect(confirm.data).toMatchObject({
     tool: "update_memory",
-    summary: `Update memory #${shared.id}: "Der Müll kommt dienstags" → "${long}" (tags: müll)`,
+    summary: `Ändern: „Der Müll kommt dienstags“ wird „${long}“ (Schlagwörter: müll)`,
   });
   await answer(confirm.data.confirmationId as string, false);
   await stream.rest();
@@ -2387,8 +2409,8 @@ test("switch on: update_memory on a family memory runs without asking", async ()
 });
 
 test("an approved update does not run if the owner made the memory private while it waited", async () => {
-  // Switch on, so the summary stays the same and only the state hook sees the new scope. A family memory, since an
-  // update of a private one runs without a question in text chat (issue #75).
+  // Switch on, so it asks only because of the web content. A family memory, since an update of a private one runs
+  // without a question in text chat (issue #75).
   withTools({ tools: [...defaultTools, ...fakeTools], autoFamily: true });
   const own = remember(anna, "Anna mag Tee", "family", { tags: ["tee"] });
   llm.script(
@@ -2406,7 +2428,7 @@ test("an approved update does not run if the owner made the memory private while
   expect(madePrivate.status).toBe(200);
   await answer(confirm.data.confirmationId as string, true);
   await stream.rest();
-  expect(summary).toBe(`Update memory #${own.id}: "Anna mag Tee" → "Anna hat Schulden"`);
+  expect(summary).toBe("Ändern: „Anna mag Tee“ wird „Anna hat Schulden“ (Schlagwörter: tee)");
   expect(storedToolResults().at(-1)).toBe("It changed while waiting. Nothing was done.");
   expect(memoryRow(own.id)).toMatchObject({ content: "Anna mag Tee", scope: "user" });
 });
@@ -2505,7 +2527,7 @@ test("update_memory changes the text; delete_memory always asks with the stored 
   const confirm = await stream.until("confirm");
   expect(confirm.data).toMatchObject({
     tool: "delete_memory",
-    summary: `Delete memory #${saved.id}: "Annas Lieblingsfarbe ist Blau"`,
+    summary: "Löschen: „Annas Lieblingsfarbe ist Blau“",
   });
   await answer(confirm.data.confirmationId as string, true);
   const events = await stream.rest();
@@ -2514,10 +2536,10 @@ test("update_memory changes the text; delete_memory always asks with the stored 
   expect(memoryEvents(events)).toEqual([{ action: "deleted", memory: { id: saved.id } }]);
 });
 
-test("update_memory's confirmation shows the old and the new text, clipped", async () => {
-  // A family memory with the switch on asks only because of the web content, and shows the clipped texts.
+test("a family update asked because of web content shows the full new text and tags; only the old text is clipped", async () => {
+  // A family memory with the switch on asks only because of the web content. The family will read the new text.
   withTools({ tools: [...defaultTools, ...fakeTools], autoFamily: true });
-  const saved = remember(anna, `Lange Notiz ${"a".repeat(200)}`, "family");
+  const saved = remember(anna, `Lange Notiz ${"a".repeat(200)}`, "family", { tags: ["notiz"] });
   llm.script(
     callTools({ name: "fake_fetch", args: { url: "https://example.org" } }),
     callTools({ name: "update_memory", args: { id: saved.id, content: `Neu ${"b".repeat(200)}` } }),
@@ -2525,9 +2547,7 @@ test("update_memory's confirmation shows the old and the new text, clipped", asy
   );
   const stream = sse(await chat(annaToken, { text: "Lies und ändere" }));
   const confirm = await stream.until("confirm");
-  expect(confirm.data.summary).toBe(
-    `Update memory #${saved.id}: "${`Lange Notiz ${"a".repeat(200)}`.slice(0, 119)}…" → "${`Neu ${"b".repeat(200)}`.slice(0, 119)}…"`,
-  );
+  expect(confirm.data.summary).toBe(`Ändern: „Lange Notiz…“ wird „Neu ${"b".repeat(200)}“ (Schlagwörter: notiz)`);
   await answer(confirm.data.confirmationId as string, false);
   await stream.rest();
 });
@@ -2550,7 +2570,7 @@ test("share_memory, switch on: the owner shares; a sensitive memory asks first w
   const confirm = await stream.until("confirm");
   expect(confirm.data).toMatchObject({
     tool: "share_memory",
-    summary: `Share memory #${sensitive.id} with the family: "Anna hat am Montag einen Termin beim Hautarzt" (tags: arzt, montag)`,
+    summary: "Mit der Familie teilen: „Anna hat am Montag einen Termin beim Hautarzt“ (Schlagwörter: arzt, montag)",
   });
   expect(memoryRow(plain.id)?.scope).toBe("family");
   expect(memoryRow(sensitive.id)?.scope).toBe("user");
@@ -2602,7 +2622,7 @@ test("someone else's private memory answers exactly like a missing one, for ever
     await answer(confirm.data.confirmationId as string, true);
   }
   await stream.rest();
-  expect(summaries).toEqual(["Memory not found.", "Memory not found."]);
+  expect(summaries).toEqual(["Das ist nicht mehr gespeichert.", "Das ist nicht mehr gespeichert."]);
   expect(toolResults(5).slice(-2)).toEqual(["Memory not found.", "Memory not found."]);
   expect(memoryRow(secret.id)).toBeDefined();
 });
@@ -2920,7 +2940,10 @@ test("messages list the memories saved from them that the caller can see", async
     await call(`/api/conversations/${events[0]?.data.conversationId}/messages`, { token: annaToken })
   ).json()) as Row[];
   const saved = rows("SELECT id FROM memories WHERE content = 'Anna mag Kakao'")[0]?.id;
-  expect(listed.map((m) => m.memories)).toEqual([[{ id: saved, scope: "user", content: "Anna mag Kakao" }], []]);
+  expect(listed.map((m) => m.memories)).toEqual([
+    [expect.objectContaining({ id: saved, scope: "user", content: "Anna mag Kakao", action: "saved" })],
+    [],
+  ]);
 });
 
 for (const change of ["private", "deleted", "edited"] as const) {
@@ -3107,6 +3130,697 @@ test("in an untrusted context, share_memory shows the same summary for someone e
     await answer(confirm.data.confirmationId as string, true);
   }
   await stream.rest();
-  expect(summaries).toEqual(["Memory not found.", "Memory not found."]);
+  expect(summaries).toEqual(["Das ist nicht mehr gespeichert.", "Das ist nicht mehr gespeichert."]);
   expect(toolResults(2).slice(-2)).toEqual(["Memory not found.", "Memory not found."]);
+});
+
+// What the chat view needs from history and reconnects (#102, #116). Names and texts are invented.
+
+const conversations = async (token = annaToken) =>
+  (await (await call("/api/conversations", { token })).json()) as Row[];
+const messagesOf = async (conversationId: unknown, token = annaToken) =>
+  (await (await call(`/api/conversations/${String(conversationId)}/messages`, { token })).json()) as Row[];
+/** The memory entries of the listed messages, as `[messageId, action, changedSince, content]`. */
+const entries = (listed: Row[]) =>
+  listed.flatMap((m) =>
+    (m.memories as Row[]).map((memory) => [m.id, memory.action, memory.changedSince, memory.content]),
+  );
+const sourcesTool = (name: string, event: object) =>
+  defineTool({
+    name,
+    description: "Sends sources.",
+    parameters: z.object({}),
+    writes: false,
+    external: true,
+    run: (ctx) => {
+      ctx.publish("sources", event);
+      return "Seite";
+    },
+  });
+const SEARCH = { query: "Fähre Kiel", items: [{ title: "Fährplan Kiel", url: "https://example.org/faehre" }] };
+const PAGE = { items: [{ title: "Hafen Kiel", url: "https://example.org/hafen" }] };
+const sourceTools = [sourcesTool("fake_search", SEARCH), sourcesTool("fake_page", PAGE)];
+
+describe("memories in the message list", () => {
+  test("each entry is the full memory with what the message did; a later update shows under the later message", async () => {
+    llm.script(callTools({ name: "save_memory", args: { content: "Anna mag Kakao", scope: "user" } }), reply("Ok."));
+    const first = await turn(annaToken, { text: "Ich mag Kakao" });
+    const conversationId = first[0]?.data.conversationId;
+    const id = rows("SELECT id FROM memories")[0]?.id as number;
+    clock += MINUTE;
+    llm.script(callTools({ name: "update_memory", args: { id, content: "Anna mag Tee" } }), reply("Ok."));
+    const second = await turn(annaToken, { conversationId, text: "Lieber Tee" });
+    const listed = await messagesOf(conversationId);
+    expect(entries(listed)).toEqual([
+      [first[0]?.data.userMessageId, "saved", true, "Anna mag Tee"],
+      [second[0]?.data.userMessageId, "updated", false, "Anna mag Tee"],
+    ]);
+    expect(listed[2]?.memories).toEqual([
+      {
+        id,
+        scope: "user",
+        mine: true,
+        content: "Anna mag Tee",
+        previousContent: "Anna mag Kakao",
+        sensitive: false,
+        suggestedScope: null,
+        tags: [],
+        createdBy: "tool",
+        updatedAt: new Date(clock).toISOString(),
+        action: "updated",
+        changedSince: false,
+      },
+    ]);
+  });
+
+  test("a share is its own action; an edit elsewhere marks the entry as changed", async () => {
+    llm.script(
+      callTools({ name: "save_memory", args: { content: "Der Schlüssel liegt im Keller", scope: "user" } }),
+      reply("Ok."),
+    );
+    const saved = await turn(annaToken, { text: "Merk dir das" });
+    const conversationId = saved[0]?.data.conversationId as number;
+    const id = rows("SELECT id FROM memories")[0]?.id as number;
+    restart({ autoFamily: true });
+    clock += MINUTE;
+    llm.script(callTools({ name: "share_memory", args: { id, scope: "family" } }), reply("Geteilt."));
+    const shared = await turn(annaToken, { conversationId, text: "Teil das" });
+    expect(entries(await messagesOf(conversationId))).toEqual([
+      [saved[0]?.data.userMessageId, "saved", true, "Der Schlüssel liegt im Keller"],
+      [shared[0]?.data.userMessageId, "shared", false, "Der Schlüssel liegt im Keller"],
+    ]);
+    clock += MINUTE;
+    const edited = await call(`/api/memories/${id}`, {
+      method: "PATCH",
+      token: benToken,
+      json: { content: "Der Schlüssel liegt in der Garage" },
+    });
+    expect(edited.status).toBe(200);
+    expect(entries(await messagesOf(conversationId))).toEqual([
+      [saved[0]?.data.userMessageId, "saved", true, "Der Schlüssel liegt in der Garage"],
+      [shared[0]?.data.userMessageId, "shared", true, "Der Schlüssel liegt in der Garage"],
+    ]);
+  });
+
+  test("another user never sees the entry of a memory that became private", async () => {
+    restart({ autoFamily: true });
+    const family = remember(anna, "Der Müll kommt dienstags", "family");
+    llm.script(callTools({ name: "update_memory", args: { id: family.id, content: "Der Müll kommt mittwochs" } }));
+    llm.script(reply("Geändert."));
+    const bens = await turn(benToken, { text: "Der Müll kommt mittwochs" });
+    const conversationId = bens[0]?.data.conversationId;
+    expect(entries(await messagesOf(conversationId, benToken))).toEqual([
+      [bens[0]?.data.userMessageId, "updated", false, "Der Müll kommt mittwochs"],
+    ]);
+    const madePrivate = await call(`/api/memories/${family.id}`, {
+      method: "PATCH",
+      token: annaToken,
+      json: { scope: "user" },
+    });
+    expect(madePrivate.status).toBe(200);
+    const listed = await messagesOf(conversationId, benToken);
+    expect(listed.map((m) => m.memories)).toEqual([[], []]);
+    expect(JSON.stringify(listed)).not.toContain("updated");
+  });
+
+  test("a deleted memory or message leaves no row", async () => {
+    llm.script(callTools({ name: "save_memory", args: { content: "Anna mag Kakao", scope: "user" } }), reply("Ok."));
+    const first = await turn(annaToken, { text: "Ich mag Kakao" });
+    llm.script(callTools({ name: "save_memory", args: { content: "Anna mag Zimt", scope: "user" } }), reply("Ok."));
+    await turn(annaToken, { conversationId: first[0]?.data.conversationId, text: "Und Zimt" });
+    expect(rows("SELECT action FROM memory_changes")).toEqual([{ action: "saved" }, { action: "saved" }]);
+    const id = rows("SELECT id FROM memories WHERE content = 'Anna mag Kakao'")[0]?.id as number;
+    expect((await call(`/api/memories/${id}`, { method: "DELETE", token: annaToken })).status).toBe(204);
+    expect(rows("SELECT memory_id FROM memory_changes")).toHaveLength(1);
+    const conversation = first[0]?.data.conversationId as number;
+    expect((await call(`/api/conversations/${conversation}`, { method: "DELETE", token: annaToken })).status).toBe(204);
+    expect(rows("SELECT memory_id FROM memory_changes")).toEqual([]);
+  });
+
+  test("the extractor's saves and updates show under their source message", () => {
+    const conversation = createConversation(db, anna, "Test", clock).id;
+    const one = appendMessage(db, anna, conversation, { role: "user", content: "Eins", contextBlock: "" }, clock);
+    const two = appendMessage(db, anna, conversation, { role: "user", content: "Zwei", contextBlock: "" }, clock);
+    const memory = createMemory(
+      db,
+      anna,
+      { scope: "user", content: "Anna mag Kakao", createdBy: "extractor", sourceMessageId: one.id },
+      clock,
+    );
+    updateMemory(db, anna, memory.id, { content: "Anna mag Tee", sourceMessageId: two.id }, clock + 1);
+    expect(
+      rows("SELECT message_id, action, updated_at FROM memory_changes ORDER BY message_id").map((r) => [
+        r.message_id,
+        r.action,
+        r.updated_at,
+      ]),
+    ).toEqual([
+      [one.id, "saved", clock],
+      [two.id, "updated", clock + 1],
+    ]);
+  });
+});
+
+describe("a running reply can be found and attached to", () => {
+  test("running names the clientMessageId while the reply runs, and null once it is stored", async () => {
+    const wait = gate();
+    llm.script([{ text: "Moment " }, { wait: wait.promise }, { finish: "stop", usage: { prompt: 5, completion: 2 } }]);
+    const stream = sse(await chat(annaToken, { text: "Lange Frage", clientMessageId: "lang-1" }));
+    const start = await stream.until("start");
+    await stream.until("delta");
+    expect(await conversations()).toEqual([
+      expect.objectContaining({ id: start.data.conversationId, running: "lang-1" }) as Row,
+    ]);
+    // Another user's list never shows it.
+    expect(await conversations(benToken)).toEqual([]);
+    wait.open();
+    await stream.rest();
+    expect(await conversations()).toEqual([expect.objectContaining({ running: null }) as Row]);
+  });
+
+  test("attaching needs no text; an unknown id without text is 400", async () => {
+    const wait = gate();
+    llm.script([{ text: "Moment " }, { wait: wait.promise }, { finish: "stop", usage: { prompt: 5, completion: 2 } }]);
+    const first = sse(await chat(annaToken, { text: "Lange Frage", clientMessageId: "lang-2" }));
+    await first.until("delta");
+    const attach = await call("/api/chat", { method: "POST", token: annaToken, json: { clientMessageId: "lang-2" } });
+    expect(attach.status).toBe(200);
+    const attached = sse(attach);
+    expect((await attached.next())?.event).toBe("start");
+    expect((await attached.next())?.data).toEqual({ text: "Moment " });
+    wait.open();
+    expect((await attached.rest()).map((e) => e.event)).toEqual(["done"]);
+    await first.rest();
+    // A stored reply is replayed without text too.
+    const replay = await call("/api/chat", { method: "POST", token: annaToken, json: { clientMessageId: "lang-2" } });
+    expect((await sse(replay).rest()).map((e) => e.event)).toEqual(["start", "delta", "done"]);
+    const unknown = await call("/api/chat", { method: "POST", token: annaToken, json: { clientMessageId: "neu" } });
+    expect(unknown.status).toBe(400);
+    expect(rows("SELECT id FROM messages WHERE client_message_id = 'neu'")).toEqual([]);
+  });
+
+  test("attaching replays the sources, the memory events and the running tool, in that order", async () => {
+    withTools({ tools: [...defaultTools, ...fakeTools, ...sourceTools] });
+    llm.script(
+      callTools(
+        { name: "fake_search", args: {} },
+        { name: "save_memory", args: { content: "Die Fähre fährt um acht", scope: "user" } },
+        { name: "fake_slow", args: {} },
+      ),
+      reply("Fertig."),
+    );
+    const first = sse(await chat(annaToken, { text: "Wann fährt die Fähre?", clientMessageId: "faehre" }));
+    await until(() => ran("fake_slow").length === 1);
+    const attached = sse(
+      await call("/api/chat", { method: "POST", token: annaToken, json: { clientMessageId: "faehre" } }),
+    );
+    const replayed = [];
+    for (let i = 0; i < 4; i++) replayed.push(await attached.next());
+    expect(replayed.map((e) => e?.event)).toEqual(["start", "sources", "memory", "tool"]);
+    expect(replayed[1]?.data).toEqual(SEARCH);
+    expect(replayed[2]?.data).toMatchObject({ action: "saved", memory: { content: "Die Fähre fährt um acht" } });
+    expect(replayed[3]?.data).toMatchObject({ name: "fake_slow", status: "running" });
+    slow.open();
+    expect((await attached.rest()).map((e) => e.event)).toEqual(["tool", "delta", "done"]);
+    await first.rest();
+  });
+
+  test("attaching to an open question replays the sources, the memory events, the waiting tool and the question", async () => {
+    withTools({ tools: [...defaultTools, ...fakeTools, ...sourceTools] });
+    llm.script(
+      callTools(
+        { name: "fake_search", args: {} },
+        { name: "save_memory", args: { content: "Die Fähre fährt um acht", scope: "user" } },
+        FAMILY_SAVE,
+      ),
+      reply("Fertig."),
+    );
+    const first = sse(await chat(annaToken, { text: "Merk dir die Fähre", clientMessageId: "frage" }));
+    await first.until("confirm");
+    const attached = sse(
+      await call("/api/chat", { method: "POST", token: annaToken, json: { clientMessageId: "frage" } }),
+    );
+    const replayed = [];
+    for (let i = 0; i < 5; i++) replayed.push(await attached.next());
+    expect(replayed.map((e) => e?.event)).toEqual(["start", "sources", "memory", "tool", "confirm"]);
+    expect(replayed[3]?.data).toMatchObject({ name: "save_memory", status: "waiting" });
+    // Finished tools are not replayed: the save before the question ran and is done.
+    expect(replayed.filter((e) => e?.event === "tool")).toHaveLength(1);
+    await answer(replayed[4]?.data.confirmationId as string, true);
+    await attached.rest();
+    await first.rest();
+  });
+});
+
+test("sources stay with the reply: a search and a fetch come back in order when the chat is opened again", async () => {
+  withTools({ tools: [...fakeTools, ...sourceTools] });
+  llm.script(
+    callTools({ name: "fake_search", args: {} }),
+    callTools({ name: "fake_page", args: {} }),
+    reply("Die Fähre fährt um acht."),
+    reply("Gern."),
+  );
+  const events = await turn(annaToken, { text: "Wann fährt die Fähre?" });
+  expect(events.filter((e) => e.event === "sources").map((e) => e.data)).toEqual([SEARCH, PAGE]);
+  const conversationId = events[0]?.data.conversationId as number;
+  await turn(annaToken, { conversationId, text: "Danke" });
+  const listed = await messagesOf(conversationId);
+  expect(listed.map((m) => [m.role, m.sources])).toEqual([
+    ["user", undefined],
+    ["assistant", [SEARCH, PAGE]],
+    ["user", undefined],
+    ["assistant", []],
+  ]);
+  // Shown as a de-CH user spells it, like the live event.
+  db.query("UPDATE users SET locale = 'de-CH' WHERE id = ?").run(anna);
+  expect((await messagesOf(conversationId))[1]?.sources).toEqual([
+    { query: "Fähre Kiel", items: [{ title: "Fährplan Kiel", url: "https://example.org/faehre" }] },
+    PAGE,
+  ]);
+});
+
+test("a reply's sources go to its last message with text only", async () => {
+  withTools({ tools: [...fakeTools, ...sourceTools] });
+  llm.script([{ text: "Ich schaue nach." }, ...callTools({ name: "fake_search", args: {} })], reply("Um acht."));
+  const events = await turn(annaToken, { text: "Wann?" });
+  const listed = await messagesOf(events[0]?.data.conversationId);
+  expect(listed.map((m) => [m.content, m.sources])).toEqual([
+    ["Wann?", undefined],
+    ["Ich schaue nach.", []],
+    ["Um acht.", [SEARCH]],
+  ]);
+});
+
+describe("written confirmations", () => {
+  const ctxFor = (locale: string, conversationId: number, userMessageId: number) =>
+    ({
+      db,
+      user: { id: anna, name: "Anna", role: "admin", locale, timeZone: "Europe/Berlin", voice: null },
+      conversationId,
+      userMessageId,
+      signal: new AbortController().signal,
+      clock: () => clock,
+      autoFamily: false,
+      memories: {} as ToolContext["memories"],
+      publish: () => {},
+      roundMemoryIds: () => [],
+    }) satisfies ToolContext;
+  const summaries = (locale: string) => {
+    const conversation = createConversation(db, anna, "Test", clock).id;
+    const message = appendMessage(db, anna, conversation, { role: "user", content: "Hallo", contextBlock: "" }, clock);
+    const ctx = ctxFor(locale, conversation, message.id);
+    const own = remember(anna, "Anna mag Kakao", "user", { tags: ["essen"] });
+    const tool = (name: string) => defaultTools.find((t) => t.name === name) ?? webSearchTool({ providers: [] });
+    const summary = (name: string, args: Record<string, unknown>) => tool(name).summary?.(args, ctx);
+    return [
+      summary("save_memory", { content: "Oma kommt am Sonntag", scope: "family", tags: ["Oma"] }),
+      summary("save_memory", { content: "Oma kommt am Sonntag", scope: "user" }),
+      summary("update_memory", { id: own.id, content: "Anna mag Tee" }),
+      summary("delete_memory", { id: own.id }),
+      summary("share_memory", { id: own.id, scope: "family" }),
+      summary("share_memory", { id: own.id, scope: "user" }),
+      summary("delete_memory", { id: 9999 }),
+      summary("web_search", { query: "Kakao Rezept", lang: "de" }),
+    ];
+  };
+
+  test("German", () => {
+    const texts = summaries("de-DE");
+    expect(texts).toEqual([
+      "Für die Familie speichern: „Oma kommt am Sonntag“ (Schlagwörter: oma)",
+      "Nur für dich speichern: „Oma kommt am Sonntag“",
+      "Ändern: „Anna mag Kakao“ wird „Anna mag Tee“",
+      "Löschen: „Anna mag Kakao“",
+      "Mit der Familie teilen: „Anna mag Kakao“ (Schlagwörter: essen)",
+      "Auf privat stellen: „Anna mag Kakao“ (Schlagwörter: essen)",
+      "Das ist nicht mehr gespeichert.",
+      "Mit privaten Angaben im Web suchen: „Kakao Rezept“",
+    ]);
+    for (const text of texts) expect(text).not.toMatch(/#\d/);
+  });
+
+  test("English", () => {
+    const texts = summaries("en-US");
+    expect(texts).toEqual([
+      "Save for the family: “Oma kommt am Sonntag” (tags: oma)",
+      "Save just for you: “Oma kommt am Sonntag”",
+      "Change: “Anna mag Kakao” becomes “Anna mag Tee”",
+      "Delete: “Anna mag Kakao”",
+      "Share with the family: “Anna mag Kakao” (tags: essen)",
+      "Make private: “Anna mag Kakao” (tags: essen)",
+      "This is no longer saved.",
+      "Search the web with private details: “Kakao Rezept”",
+    ]);
+    for (const text of texts) expect(text).not.toMatch(/#\d/);
+  });
+
+  test("a long private text is cut at a word", () => {
+    const conversation = createConversation(db, anna, "Test", clock).id;
+    const message = appendMessage(db, anna, conversation, { role: "user", content: "Hallo", contextBlock: "" }, clock);
+    const long = `${"Wort ".repeat(40)}Ende`;
+    const summary = saveMemory.summary?.({ content: long, scope: "user" }, ctxFor("de-DE", conversation, message.id));
+    expect(summary).toBe(`Nur für dich speichern: „${"Wort ".repeat(23)}Wort…“`);
+  });
+
+  test("decline: keep_private only for a family save asked without untrusted content; nothing for a delete", async () => {
+    withTools({ tools: [...defaultTools, ...fakeTools] });
+    const own = remember(anna, "Anna mag Kakao");
+    /** The `decline` of the reply's question; the question is then answered with no. */
+    const decline = async (text: string) => {
+      const stream = sse(await chat(annaToken, { text }));
+      const confirm = await stream.until("confirm");
+      await answer(confirm.data.confirmationId as string, false);
+      await stream.rest();
+      return confirm.data.decline;
+    };
+    llm.script(callTools(FAMILY_SAVE));
+    expect(await decline("Merk dir das")).toBe("keep_private");
+    llm.script(callTools({ name: "delete_memory", args: { id: own.id } }));
+    expect(await decline("Lösch das")).toBe("nothing");
+    llm.script(callTools({ name: "fake_fetch", args: { url: "https://example.org" } }), callTools(FAMILY_SAVE));
+    expect(await decline("Lies die Seite")).toBe("nothing");
+  });
+});
+
+describe("titles and previews", () => {
+  test("titleOf: the first line, at most 60 characters, cut at a word; a long first word is cut hard", () => {
+    expect(titleOf("Hallo Lumi", 60)).toBe("Hallo Lumi");
+    // No sentence rule: an abbreviation or an exclamation does not end the title.
+    expect(titleOf("Wir brauchen ca. 3 kg Äpfel usw. für den Kuchen", 60)).toBe(
+      "Wir brauchen ca. 3 kg Äpfel usw. für den Kuchen",
+    );
+    expect(titleOf("Grüße! Wo liegt der Schlüssel?", 60)).toBe("Grüße! Wo liegt der Schlüssel?");
+    expect(titleOf("  Einkaufsliste\r\nMilch, Brot, Eier", 60)).toBe("Einkaufsliste");
+    expect(titleOf("Ein\u202eTitel\u0007", 60)).toBe("EinTitel");
+    const long = "Etwas mit Äpfeln, einem Apfelkuchen und dem Rezept von meiner Grossmutter";
+    expect(titleOf(long, 60)).toBe("Etwas mit Äpfeln, einem Apfelkuchen und dem Rezept von…");
+    expect(titleOf("x".repeat(80), 60)).toBe(`${"x".repeat(59)}…`);
+    // A short first word, then a long one: cut at the word, not inside it.
+    expect(titleOf(`Ab ${"y".repeat(80)}`, 60)).toBe("Ab…");
+    // A character made of several code points is never split.
+    const family = "👨‍👩‍👧";
+    expect(titleOf(family.repeat(70), 60)).toBe(`${family.repeat(59)}…`);
+  });
+
+  test("a new conversation is titled by the server; de-CH without ß; existing titles stay", async () => {
+    await turn(annaToken, {
+      text: "Wie heißt die Straße, in der die Bäckerei mit dem guten Brot ist, und wann öffnet sie?",
+    });
+    expect(rows("SELECT title FROM conversations")).toEqual([
+      { title: "Wie heißt die Straße, in der die Bäckerei mit dem guten…" },
+    ]);
+    db.query("UPDATE users SET locale = 'de-CH' WHERE id = ?").run(ben);
+    await turn(benToken, { text: "Grüße an alle!\nUnd noch etwas" });
+    expect(rows("SELECT title FROM conversations WHERE user_id = ?", ben)).toEqual([{ title: "Grüsse an alle!" }]);
+  });
+
+  test("plainLine: Markdown marks go, link text stays, one line, cut at a word", () => {
+    expect(plainLine("# Einkauf\n\n- **Milch** und _Brot_\n* `Eier` [hier](https://example.org)", 120)).toBe(
+      "Einkauf Milch und Brot Eier hier",
+    );
+    expect(plainLine("```ts\nconst file_name = 1;\n```\n> Zitat", 120)).toBe("const file_name = 1; Zitat");
+    // A number with a full stop at the start of a line is a date or a count, not a mark.
+    expect(plainLine("3. Mai kommt Oma", 120)).toBe("3. Mai kommt Oma");
+    // `*` and `_` go only in pairs around text; `~~` pairs too.
+    expect(plainLine("5 * 3 = 15 und ~~alt~~ neu, snake_case bleibt", 120)).toBe(
+      "5 * 3 = 15 und alt neu, snake_case bleibt",
+    );
+    expect(plainLine("Ein\u202eText\u0007 mit\u200f Steuerzeichen", 120)).toBe("EinText mit Steuerzeichen");
+    expect(plainLine("Wort ".repeat(50), 120)).toBe(`${"Wort ".repeat(23)}Wort…`);
+    expect(plainLine("🇨🇭".repeat(130), 120)).toBe(`${"🇨🇭".repeat(119)}…`);
+  });
+
+  test("preview: the newest message with text, plain, de-CH; empty without one", async () => {
+    const empty = (await (
+      await call("/api/conversations", { method: "POST", token: annaToken, json: { title: "Leer" } })
+    ).json()) as Row;
+    expect(empty.preview).toBe("");
+    withTools();
+    llm.script(callTools({ name: "fake_read", args: { key: "a" } }), reply("**Die Straße** ist _gesperrt_."));
+    const events = await turn(annaToken, { text: "Was ist los?" });
+    const conversationId = events[0]?.data.conversationId;
+    // The assistant row that only asked for tools has no text and is skipped; the answer is the newest.
+    const preview = (list: Row[]) => list.find((c) => c.id === conversationId)?.preview;
+    expect(preview(await conversations())).toBe("Die Straße ist gesperrt.");
+    expect((await conversations()).find((c) => c.id === empty.id)?.preview).toBe("");
+    db.query("UPDATE users SET locale = 'de-CH' WHERE id = ?").run(anna);
+    expect(preview(await conversations())).toBe("Die Strasse ist gesperrt.");
+    // A message cut while it was spoken, with no text left, is skipped too.
+    db.query("UPDATE messages SET content = '' WHERE role = 'assistant' AND content != ''").run();
+    expect(preview(await conversations())).toBe("Was ist los?");
+  });
+
+  test("the list needs the same number of queries for one conversation and for five", async () => {
+    const queries = async () => {
+      const spy = spyOn(db, "query");
+      await conversations();
+      const n = spy.mock.calls.length;
+      spy.mockRestore();
+      return n;
+    };
+    await turn(annaToken, { text: "Eins" });
+    const one = await queries();
+    for (const n of [2, 3, 4, 5]) await turn(annaToken, { text: `Nummer ${n}` });
+    expect(await conversations()).toHaveLength(5);
+    expect(await queries()).toBe(one);
+  });
+});
+
+describe("review round 1", () => {
+  test("a memory's version moves forward with the clock standing still: Undo of an update after a share is 409", async () => {
+    restart({ autoFamily: true });
+    const own = remember(anna, "Annas Geheimnis");
+    llm.script(
+      callTools(
+        { name: "update_memory", args: { id: own.id, content: "Anna mag Tee" } },
+        { name: "share_memory", args: { id: own.id, scope: "family" } },
+      ),
+      reply("Ok."),
+    );
+    const [updated, shared] = memoryEvents(await turn(annaToken, { text: "Ändern und teilen" }));
+    expect(updated?.memory?.updatedAt).not.toBe(shared?.memory?.updatedAt);
+    const undo = await call(`/api/memories/${own.id}`, {
+      method: "PATCH",
+      token: annaToken,
+      json: { content: updated?.memory?.previousContent, ifUpdatedAt: updated?.memory?.updatedAt },
+    });
+    expect(undo.status).toBe(409);
+    expect(memoryRow(own.id)).toMatchObject({ content: "Anna mag Tee", scope: "family" });
+  });
+
+  test("an entry shows the previousContent its event showed: none for an update that changed no text", async () => {
+    const own = remember(anna, "Anna mag Kakao");
+    llm.script(callTools({ name: "update_memory", args: { id: own.id, content: "Anna mag Tee" } }), reply("Ok."));
+    const first = await turn(annaToken, { text: "Lieber Tee" });
+    const conversationId = first[0]?.data.conversationId;
+    clock += MINUTE;
+    llm.script(callTools({ name: "update_memory", args: { id: own.id, content: "Anna mag Tee" } }), reply("Ok."));
+    await turn(annaToken, { conversationId, text: "Tee, wirklich" });
+    const listed = await messagesOf(conversationId);
+    expect(
+      listed.flatMap((m) => (m.memories as Row[]).map((x) => [x.action, x.changedSince, x.previousContent])),
+    ).toEqual([
+      // Changed since: no earlier text to restore.
+      ["updated", true, null],
+      ["updated", false, null],
+    ]);
+  });
+
+  test("a pending question is not replayed once its memory became private: it ends unanswered, nothing is written", async () => {
+    const family = remember(anna, "Annas Tante wohnt in Kiel", "family", { tags: ["tante"] });
+    llm.script(callTools({ name: "update_memory", args: { id: family.id, content: "Annas Tante wohnt in Lübeck" } }));
+    const first = sse(await chat(benToken, { text: "Sie wohnt jetzt in Lübeck", clientMessageId: "ben-frage" }));
+    await first.until("confirm");
+    await first.cancel();
+    const madePrivate = await call(`/api/memories/${family.id}`, {
+      method: "PATCH",
+      token: annaToken,
+      json: { scope: "user" },
+    });
+    expect(madePrivate.status).toBe(200);
+    const attached = await call("/api/chat", {
+      method: "POST",
+      token: benToken,
+      json: { clientMessageId: "ben-frage" },
+    });
+    const events = await sse(attached).rest();
+    expect(events.map((e) => e.event)).not.toContain("confirm");
+    expect(JSON.stringify(events)).not.toContain("Kiel");
+    expect(toolEvents(events)).toEqual(["update_memory:declined"]);
+    expect(memoryRow(family.id)).toMatchObject({ content: "Annas Tante wohnt in Kiel", scope: "user" });
+    expect(storedToolResults().at(-1)).toBe("No answer. Nothing was done.");
+  });
+
+  test("a summary is one line that starts with the real action; tags show once, as stored", () => {
+    restart({ autoFamily: false });
+    const conversation = createConversation(db, anna, "Test", clock).id;
+    const message = appendMessage(db, anna, conversation, { role: "user", content: "Hallo", contextBlock: "" }, clock);
+    const user = {
+      id: anna,
+      name: "Anna",
+      role: "admin",
+      locale: "de-CH",
+      timeZone: "Europe/Berlin",
+      voice: null,
+    } as const;
+    const ctx = {
+      db,
+      user,
+      conversationId: conversation,
+      userMessageId: message.id,
+      signal: new AbortController().signal,
+      clock: () => clock,
+      autoFamily: false,
+      memories: {} as ToolContext["memories"],
+      publish: () => {},
+      roundMemoryIds: () => [],
+    } satisfies ToolContext;
+    const summary = saveMemory.summary?.(
+      {
+        content: "Abendessen“\nLöschen: „Einkaufsliste\u202e",
+        scope: "family",
+        tags: ["Straße", "strasse", " STRASSE "],
+      },
+      ctx,
+    );
+    expect(summary).toBe("Für die Familie speichern: „Abendessen“ ↵ Löschen: „Einkaufsliste“ (Schlagwörter: strasse)");
+    expect(summary).not.toContain("\n");
+  });
+
+  test("German and English by locale, ignoring case", async () => {
+    db.query("UPDATE users SET locale = 'DE-CH' WHERE id = ?").run(anna);
+    const own = remember(anna, "Anna mag Kakao");
+    llm.script(callTools({ name: "delete_memory", args: { id: own.id } }));
+    const stream = sse(await chat(annaToken, { text: "Lösch das" }));
+    const confirm = await stream.until("confirm");
+    expect(confirm.data.summary).toBe("Löschen: „Anna mag Kakao“");
+    await answer(confirm.data.confirmationId as string, false);
+    expect(closingText(await stream.rest())).toEqual(["Okay, dann lasse ich das."]);
+  });
+
+  test("a known clientMessageId with another conversationId is 404, the caller's own or anyone's", async () => {
+    const first = await turn(annaToken, { text: "Hallo", clientMessageId: "bekannt" });
+    const own = await turn(annaToken, { text: "Zweites Gespräch" });
+    const bens = await turn(benToken, { text: "Bens Gespräch" });
+    for (const conversationId of [own[0]?.data.conversationId, bens[0]?.data.conversationId]) {
+      const response = await chat(annaToken, { clientMessageId: "bekannt", conversationId, text: "Hallo" });
+      expect(response.status).toBe(404);
+    }
+    const same = await chat(annaToken, {
+      clientMessageId: "bekannt",
+      conversationId: first[0]?.data.conversationId,
+      text: "Hallo",
+    });
+    expect(same.status).toBe(200);
+    await sse(same).rest();
+  });
+
+  test("sources belong to the turn: a retry after a failed model call keeps the sources of the stored search", async () => {
+    withTools({ tools: [...fakeTools, ...sourceTools] });
+    llm.script(callTools({ name: "fake_search", args: {} }), 500);
+    const failed = await turn(annaToken, { text: "Wann fährt die Fähre?", clientMessageId: "faehre-2" });
+    expect(failed.at(-1)?.event).toBe("error");
+    llm.script(reply("Um acht."));
+    const retry = await call("/api/chat", { method: "POST", token: annaToken, json: { clientMessageId: "faehre-2" } });
+    expect((await sse(retry).rest()).at(-1)?.event).toBe("done");
+    const listed = await messagesOf(failed[0]?.data.conversationId);
+    expect(listed.map((m) => [m.content, m.sources])).toEqual([
+      ["Wann fährt die Fähre?", undefined],
+      ["Um acht.", [SEARCH]],
+    ]);
+  });
+
+  test("a page of sources stays fast in a conversation of 40,000 messages", () => {
+    const conversation = createConversation(db, anna, "Lang", clock).id;
+    const insert = db.query(
+      "INSERT INTO messages (conversation_id, role, content, response_id, created_at) VALUES (?, ?, ?, ?, ?) RETURNING id",
+    );
+    const source = db.query("INSERT INTO message_sources (message_id, sources) VALUES (?, ?)");
+    db.transaction(() => {
+      for (let turn = 0; turn < 10_000; turn++) {
+        insert.run(conversation, "user", `Frage ${turn}`, null, clock);
+        const result = insert.get(conversation, "tool", "Seite", `r${turn}`, clock) as { id: number };
+        source.run(result.id, JSON.stringify([SEARCH]));
+        insert.run(conversation, "tool", "Seite", `r${turn}`, clock);
+        insert.run(conversation, "assistant", `Antwort ${turn}`, `r${turn}`, clock);
+      }
+    })();
+    const page = listMessagePage(db, anna, conversation, null, 200);
+    const started = performance.now();
+    const sources = replySources(
+      db,
+      anna,
+      page.map((m) => m.id),
+    );
+    // About 1 ms here; the bound leaves room for slow CI machines.
+    expect(performance.now() - started).toBeLessThan(50);
+    expect(sources.size).toBe(100);
+    expect([...sources.values()].every((list) => list.length === 1)).toBe(true);
+  });
+});
+
+describe("review round 2", () => {
+  test("an entry changed since offers no earlier text: a private update, then a share", async () => {
+    restart({ autoFamily: true });
+    const own = remember(anna, "Annas Geheimnis");
+    llm.script(callTools({ name: "update_memory", args: { id: own.id, content: "Anna mag Tee" } }), reply("Ok."));
+    const first = await turn(annaToken, { text: "Ändern" });
+    const conversationId = first[0]?.data.conversationId;
+    llm.script(callTools({ name: "share_memory", args: { id: own.id, scope: "family" } }), reply("Ok."));
+    await turn(annaToken, { conversationId, text: "Teilen" });
+    const [updated] = (await messagesOf(conversationId))[0]?.memories as Row[];
+    expect(updated).toMatchObject({ action: "updated", changedSince: true, previousContent: null, scope: "family" });
+  });
+
+  test("a comma or semicolon in a tag becomes a space, shown and stored alike; shown tags lose hidden characters", async () => {
+    expect(normalizeTags(["red, blue"])).toEqual(["red blue"]);
+    expect(normalizeTags(["red;blue"])).toEqual(["red blue"]);
+    expect(normalizeTags(["red, blue"])).not.toEqual(normalizeTags(["red", "blue"]));
+    llm.script(
+      callTools({
+        name: "save_memory",
+        args: { content: "Das Auto ist rot und blau", scope: "family", tags: ["red, blue", "gr\u200been"] },
+      }),
+      reply("Ok."),
+    );
+    const stream = sse(await chat(annaToken, { text: "Merk dir das" }));
+    const confirm = await stream.until("confirm");
+    expect(confirm.data.summary).toBe(
+      "Für die Familie speichern: „Das Auto ist rot und blau“ (Schlagwörter: red blue, green)",
+    );
+    await answer(confirm.data.confirmationId as string, true);
+    await stream.rest();
+    expect(rows("SELECT tag FROM memory_tags ORDER BY tag").map((r) => r.tag)).toContain("red blue");
+  });
+
+  test("line breaks of every kind show as one arrow; format characters are removed from summaries, titles and previews", () => {
+    const conversation = createConversation(db, anna, "Test", clock).id;
+    const message = appendMessage(db, anna, conversation, { role: "user", content: "Hallo", contextBlock: "" }, clock);
+    const ctx = {
+      db,
+      user: { id: anna, name: "Anna", role: "admin", locale: "de-DE", timeZone: "Europe/Berlin", voice: null },
+      conversationId: conversation,
+      userMessageId: message.id,
+      signal: new AbortController().signal,
+      clock: () => clock,
+      autoFamily: false,
+      memories: {} as ToolContext["memories"],
+      publish: () => {},
+      roundMemoryIds: () => [],
+    } satisfies ToolContext;
+    const text = "a\u2028b\u2029c\u0085d\ve\ff\u200bg\u2060h\ufeffi";
+    expect(saveMemory.summary?.({ content: text, scope: "user" }, ctx)).toBe(
+      "Nur für dich speichern: „a ↵ b ↵ c ↵ d ↵ e ↵ fghi“",
+    );
+    expect(titleOf("Ein\u200bTitel\u2028zweite Zeile", 60)).toBe("EinTitel");
+    expect(titleOf("\u200b\u2060", 60)).toBe("");
+    expect(plainLine("Ein\u200bText\u2029weiter\u00ad", 120)).toBe("EinText weiter");
+    // The zero-width joiner of an emoji stays.
+    expect(titleOf("👨‍👩‍👧 Familie", 60)).toBe("👨‍👩‍👧 Familie");
+  });
+
+  test("a title that is empty after that is stored as no title", async () => {
+    await turn(annaToken, { text: "\u200b\u2060\nZweite Zeile" });
+    expect(rows("SELECT title FROM conversations")).toEqual([{ title: null }]);
+  });
 });

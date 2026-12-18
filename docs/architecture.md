@@ -65,6 +65,8 @@ SQLite through `bun:sqlite`, WAL mode, one file. Times are UTC in milliseconds. 
 | `message_memories` | `message_id`, `memory_id`. Which memories a context block or a stored `search_memory` result shows |
 | `conversation_memories` | `conversation_id`, `memory_id`, `shown` (each different text and tags shown, one per line). Which memories a conversation showed; kept through edits and retags, so `web_search` keeps asking before it sends their words |
 | `message_urls` | `message_id`, `url`. The result URLs of a stored `web_search`, which `web_fetch` may read |
+| `message_sources` | `message_id`, `sources` JSON. The `sources` events of a stored web search or fetch result, shown again with the reply |
+| `memory_changes` | `message_id`, `memory_id`, `action` (`saved`, `updated`, `shared`), `updated_at`, `previous_content`. What a user message did to a memory last, the memory's `updated_at` after it and the earlier text its event showed, so the chat shows the chip under that message and knows if it changed since. Rows from before it existed have `updated_at` 0: they always count as changed |
 | `memories` | `id`, `scope` (`family`, `user`), `owner_user_id`, `content`, `previous_content`, `sensitive`, `suggested_scope` (`family` or null: the extractor suggests sharing it), `lang`, `embedding` BLOB, `embedding_model`, `source_message_id`, `created_by` (`user`, `tool`, `extractor`), `updated_at` |
 | `memory_tags` | `memory_id`, `tag` |
 | `lists` | `id`, `scope`, `owner_user_id`, `name` |

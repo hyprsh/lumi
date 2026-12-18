@@ -86,7 +86,13 @@ cd apple-app && APPLE_TEAM_ID=<team> xcodegen generate     # for a phone; the te
 - The device token and the base URL are one Keychain item, available after first unlock, never restored to another device, and shared with the notification extension through the access group `<team>.sh.hypr.lumi.shared`.
 - No offline reading for now. Decide after M2.
 - **Chat stream:** the app keeps one `ConversationModel` per chat for the session (`ConversationModels`), so a chat left while its reply runs shows the same reply and open question when it is opened again; deleting the chat or unpairing stops it. Opening a chat again attaches to a running reply and, when no turn runs, loads the newest page, which replaces the list if another device added to it. The model applies the events of `POST /api/chat` in order; unknown events and memory actions are skipped, so a newer server does not break the app. A stream that ends without `done` keeps what came and offers Show Answer, and the app attaches again to a running or lost reply when it comes back to the foreground (a failed one waits for Try Again): both repeat the `clientMessageId`, which the server answers by attaching or replaying. A send that fails before `start` puts the text back into the field and keeps its `clientMessageId` for the same text, because the server may have stored it. Messages load 50 at a time, older pages when the top is reached.
-- **Not in the API yet:** sources and confirmations are not stored, so they show only in the session that streamed them; attaching repeats the text and an open question but not earlier `tool`, `memory` and `sources` events, so after a relaunch a running reply cannot be found again (the app keeps nothing on disk).
+- **The server has it, the app still has to adopt it** ([api.md](api.md)):
+  - `changedSince` on each memory of the messages route: if history chips get Undo, only while `changedSince` is false.
+  - `running` in the conversation list: after a relaunch, attach to that `clientMessageId` without `text`.
+  - `sources` on assistant messages of the messages route: the links of a reply when the chat is opened again.
+  - `decline` on `confirm`: the no button says "Keep Private" for `keep_private`.
+  - `preview` in the conversation list: the line of the last message (issue 116).
+  - Answered questions stay live-only: a chat opened again shows what they did as memory chips, not the card.
 - Reconnect with backoff. If the server can't be reached, say so and mention Tailscale.
 
 ## Localization

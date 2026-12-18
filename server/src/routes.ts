@@ -23,6 +23,7 @@ import { createExtractor, type ExtractorOptions } from "./extract.ts";
 import { createMemories, memoryJson, normalizeTags, tagsJson, type MemoryOptions } from "./memory.ts";
 import { isSwiss, spell } from "./swiss.ts";
 import { staticFile } from "./static.ts";
+import { plainLine } from "./text.ts";
 import { defaultTools, webSearchTool } from "./tools.ts";
 import type { Health } from "./health.ts";
 import { createVoice, type VoiceData, type VoiceOptions } from "./voice.ts";
@@ -39,8 +40,9 @@ import {
   listConversations,
   listMemories,
   listMessagePage,
-  memoriesFromMessages,
+  memoryChanges,
   memoryTags,
+  replySources,
   searchMessages,
   updateMemory,
   type Conversation,
@@ -54,6 +56,7 @@ const COOKIE_NAME = "lumi_token";
 const COOKIE_MAX_AGE = 365 * 24 * 60 * 60;
 const MAX_TEXT_LENGTH = 100_000;
 const SEARCH_LIMIT = 10;
+const PREVIEW_LENGTH = 120;
 const MAX_TAGS = 5;
 
 export class HttpError extends Error {
@@ -199,6 +202,14 @@ function scopeParam(url: URL): Memory["scope"] | undefined {
   if (scope !== "family" && scope !== "user") throw new HttpError(400, "bad_request", "Invalid parameter: scope");
   return scope;
 }
+/** A stored `sources` event as the user spells it, like the live one. */
+const sourcesJson = (user: User, event: unknown) => {
+  const { query, items } = event as { query?: string; items: { title: string; url: string }[] };
+  return {
+    ...(query !== undefined && { query: spell(user, query) }),
+    items: items.map(({ title, url }) => ({ title: spell(user, title), url })),
+  };
+};
 const conversationJson = (user: User, conversation: Conversation) => ({
   id: conversation.id,
   title: conversation.title === null ? null : spell(user, conversation.title),
@@ -345,10 +356,11 @@ export function createHandler(db: Database, options: Options) {
         const body = readBody(
           req,
           text,
-          { clientMessageId: "string", text: "string" },
-          { conversationId: "id", thinking: "boolean" },
+          { clientMessageId: "string" },
+          { text: "string", conversationId: "id", thinking: "boolean" },
         ) as ChatRequest;
-        if (body.text.length > MAX_TEXT_LENGTH) throw new HttpError(400, "bad_request", "Text is too long");
+        if (body.text !== undefined && body.text.length > MAX_TEXT_LENGTH)
+          throw new HttpError(400, "bad_request", "Text is too long");
         return chat.send(req, server, auth.user, auth.device.id, body, now);
       },
     ],
@@ -388,7 +400,16 @@ export function createHandler(db: Database, options: Options) {
       "GET",
       /^\/api\/conversations$/,
       "user",
-      ({ auth }) => Response.json(listConversations(db, auth.user.id).map((c) => conversationJson(auth.user, c))),
+      ({ auth }) => {
+        const running = chat.runningMessages(auth.user.id);
+        return Response.json(
+          listConversations(db, auth.user.id).map((c) => ({
+            ...conversationJson(auth.user, c),
+            running: running.get(c.id) ?? null,
+            preview: plainLine(spell(auth.user, c.preview), PREVIEW_LENGTH),
+          })),
+        );
+      },
     ],
     [
       "POST",
@@ -396,9 +417,8 @@ export function createHandler(db: Database, options: Options) {
       "user",
       ({ req, text, now, auth }) => {
         const body = readBody(req, text, {}, { title: "string" }) as { title?: string };
-        return Response.json(conversationJson(auth.user, createConversation(db, auth.user.id, body.title, now)), {
-          status: 201,
-        });
+        const created = createConversation(db, auth.user.id, body.title, now);
+        return Response.json({ ...conversationJson(auth.user, created), running: null, preview: "" }, { status: 201 });
       },
     ],
     [
@@ -421,21 +441,21 @@ export function createHandler(db: Database, options: Options) {
         const before = queryInt(url, "before", null);
         const limit = queryInt(url, "limit", 50, 200) ?? 50;
         const messages = listMessagePage(db, auth.user.id, conversationId, before, limit);
-        const saved = memoriesFromMessages(
-          db,
-          auth.user.id,
-          messages.map((m) => m.id),
-        );
+        const ids = messages.map((m) => m.id);
+        const changes = memoryChanges(db, auth.user.id, ids);
+        const sources = replySources(db, auth.user.id, ids);
         return Response.json(
           messages.map((m) => ({
             ...m,
             content: spell(auth.user, m.content),
             interrupted: m.interrupted === 1,
             createdAt: iso(m.createdAt),
-            memories: (saved.get(m.id) ?? []).map((memory) => ({
-              ...memory,
-              content: spell(auth.user, memory.content),
+            memories: (changes.get(m.id) ?? []).map(({ action, changedSince, ...memory }) => ({
+              ...memoryJson(memory, auth.user),
+              action,
+              changedSince,
             })),
+            ...(m.role === "assistant" && { sources: (sources.get(m.id) ?? []).map((s) => sourcesJson(auth.user, s)) }),
           })),
         );
       },
