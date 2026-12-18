@@ -5,6 +5,8 @@ import SwiftUI
 struct ChatsView: View {
     @Environment(DeviceSession.self) private var device
     @Environment(AppState.self) private var app
+    @Environment(\.calendar) private var calendar
+    @Environment(\.locale) private var locale
     @State private var conversations: [ConversationSummary]?
     @State private var loadError: String?
     @State private var pendingDelete: ConversationSummary?
@@ -26,28 +28,29 @@ struct ChatsView: View {
     var body: some View {
         @Bindable var app = app
         NavigationStack(path: $app.chatsPath) {
-            List(conversations ?? []) { conversation in
-                NavigationLink(
-                    value: Route.conversation(
-                        id: conversation.id, title: conversation.title, running: conversation.running)
-                ) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(conversation.title ?? String(localized: "New Chat"))
-                            .lineLimit(2)
-                        Text(conversation.updatedAt, format: .relative(presentation: .named))
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
+            List {
+                ForEach(ChatSection.sections(conversations ?? [], now: .now, calendar: calendar)) { section in
+                    Section {
+                        ForEach(section.conversations) { conversation in
+                            NavigationLink(
+                                value: Route.conversation(
+                                    id: conversation.id, title: conversation.title, running: conversation.running)
+                            ) {
+                                ChatRow(conversation: conversation)
+                            }
+                            // Not the destructive role: that removes the row before the question is answered.
+                            .swipeActions {
+                                Button {
+                                    pendingDelete = conversation
+                                } label: {
+                                    Label("Delete", systemImage: "trash")
+                                }
+                                .tint(.red)
+                            }
+                        }
+                    } header: {
+                        title(of: section.period)
                     }
-                    .padding(.vertical, 2)
-                }
-                // Not the destructive role: that removes the row before the question is answered.
-                .swipeActions {
-                    Button {
-                        pendingDelete = conversation
-                    } label: {
-                        Label("Delete", systemImage: "trash")
-                    }
-                    .tint(.red)
                 }
             }
             .overlay { emptyState }
@@ -87,6 +90,23 @@ struct ChatsView: View {
                     ChatView(model: app.chats.newChat(key), title: nil, running: nil)
                 }
             }
+        }
+    }
+
+    private func title(of period: ChatSection.Period) -> Text {
+        switch period {
+        case .today: return Text("Today")
+        case .yesterday: return Text("Yesterday")
+        case .previous7Days: return Text("Previous 7 Days")
+        case .previous30Days: return Text("Previous 30 Days")
+        case .month(let start):
+            // The year only when it is not this one.
+            var format = Date.FormatStyle().month(.wide)
+            if !calendar.isDate(start, equalTo: .now, toGranularity: .year) { format = format.year() }
+            format.locale = locale
+            format.calendar = calendar
+            format.timeZone = calendar.timeZone
+            return Text(start, format: format)
         }
     }
 
@@ -138,5 +158,38 @@ struct ChatsView: View {
         } catch {
             failure = Failure(title: String(localized: "Couldn’t Delete the Chat"), message: error.userMessage)
         }
+    }
+}
+
+/// A row of text, as in Notes: the title and time, and a line of the last message.
+private struct ChatRow: View {
+    let conversation: ConversationSummary
+    @Environment(\.calendar) private var calendar
+    @Environment(\.locale) private var locale
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let time = Text(ChatSection.rowTime(conversation.updatedAt, now: .now, calendar: calendar, locale: locale))
+            .lineLimit(1)
+        let title = Text(conversation.title ?? String(localized: "New Chat")).font(.headline)
+        VStack(alignment: .leading, spacing: 2) {
+            if typeSize.isAccessibilitySize {
+                title.lineLimit(3)
+                time.font(.subheadline).foregroundStyle(.secondary)
+                if !conversation.preview.isEmpty {
+                    Text(conversation.preview).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                }
+            } else {
+                title.lineLimit(1)
+                // The time stays whole; a chat without a preview keeps this line, so rows are equally high.
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    time.fixedSize()
+                    Text(conversation.preview).lineLimit(1)
+                }
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 2)
     }
 }

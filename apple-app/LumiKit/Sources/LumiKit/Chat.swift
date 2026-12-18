@@ -8,6 +8,27 @@ public struct ConversationSummary: Decodable, Identifiable, Equatable, Sendable 
     public let updatedAt: Date
     /// The `clientMessageId` of the message whose chat reply still runs, to attach to after a relaunch.
     public let running: String?
+    /// The start of the newest message as one plain line; empty without one (and on an older server).
+    public let preview: String
+
+    public init(id: Int, title: String?, updatedAt: Date, running: String? = nil, preview: String = "") {
+        self.id = id
+        self.title = title
+        self.updatedAt = updatedAt
+        self.running = running
+        self.preview = preview
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, title, updatedAt, running, preview }
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(Int.self, forKey: .id)
+        title = try values.decodeIfPresent(String.self, forKey: .title)
+        updatedAt = try values.decode(Date.self, forKey: .updatedAt)
+        running = try values.decodeIfPresent(String.self, forKey: .running)
+        preview = try values.decodeIfPresent(String.self, forKey: .preview) ?? ""
+    }
 }
 
 public enum MemoryScope: String, Codable, Sendable {

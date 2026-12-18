@@ -60,6 +60,7 @@ struct MainView: View {
             chats: ConversationModels(device: device), talk: TalkModel(device: device, engine: engine),
             microphone: MicrophoneAccess())
         #if DEBUG
+            if ChatsDemo.isOn { state.section = .chats }
             if let demo = ChatDemo.current {
                 state.section = .chats
                 state.chatsPath = [.conversation(id: 7, title: "Spare key", running: demo.running)]
