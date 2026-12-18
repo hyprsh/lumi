@@ -60,6 +60,7 @@ targets:
           - CFBundleURLName: sh.hypr.lumi.pair
             CFBundleURLSchemes: [lumi]
         NSCameraUsageDescription: Lumi uses the camera only to scan the pairing QR code.
+        NSMicrophoneUsageDescription: Lumi hears you only while you talk with it.
         NSLocalNetworkUsageDescription: Lumi connects to your family’s Lumi server on your home network.
         ITSAppUsesNonExemptEncryption: false
         # The brand font of the welcome title (DESIGN.md#typography).
