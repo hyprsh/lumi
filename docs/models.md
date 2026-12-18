@@ -64,7 +64,7 @@ Dropped earlier: vllm-mlx 0.6.0 (no cache reuse: a 16k conversation costs 7.7 s 
 mlx-serve --serve --host 127.0.0.1 --port 8081 --model <model dir> \
   --no-drafter --no-plugins \
   --no-pld --prefill-chunk 1024 --prefill-decode-share 0.5 --max-concurrent 4 \
-  --prefix-cache-disk 100GB
+  --prefix-cache-disk 100GB --log-file off --log-level warn
 ```
 
 | Flag | Why |
@@ -72,6 +72,7 @@ mlx-serve --serve --host 127.0.0.1 --port 8081 --model <model dir> \
 | `--host 127.0.0.1` | It binds `0.0.0.0` by default. It is not a hardened server: never expose it |
 | `--no-drafter`, `--no-plugins` | Google's drafter gave no gain with the heretic model. Plugins are not needed |
 | `--no-pld --prefill-chunk 1024 --prefill-decode-share 0.5 --max-concurrent 4` | Together they share the GPU between reading one user's prompt and writing another's answer. On a busy server with a 16k prompt arriving: first sentence 0.67 s instead of 1.15 s, longest pause in an answer 0.5 s instead of 1.9 s. `--prefill-chunk 1024` alone only shortens the pauses, and `--no-pld` alone makes both worse |
+| `--log-file off --log-level warn` | The default log (file `~/.mlx-serve/logs/mlx-serve-<port>.log` and stdout at `info`) holds prompts and the memories in them. Set it on the embedding server too |
 | `--prefix-cache-disk 100GB` | Keeps caches across restarts: after a restart, a 15.5k-token conversation answered in 0.16 s instead of 7.4 s. It lives in `~/.mlx-serve/kv-cache`, fills to the cap within half an hour of heavy use, and holds model state computed from private prompts. The cap counts per model, so a second model adds its own 100 GB. Delete the folder to clear it |
 
 Always set `max_tokens`.
@@ -143,7 +144,7 @@ title: none | text: <text>
 
 Store the model name with each vector. Changing the model or dimension means re-embedding everything.
 
-Measured on the host on 2026-12-18 (8-bit build, a second `mlx-serve` process with `--no-plugins` on its own port): 863 MB of memory, 6 ms for a query, 32 texts in 0.03 s. Similarities sit in a narrow band, see [memory.md](memory.md) for the cut-off.
+Measured on the host on 2026-12-18 (8-bit build, a second `mlx-serve` process with `--no-plugins --log-file off --log-level warn` on its own port): 863 MB of memory, 6 ms for a query, 32 texts in 0.03 s. Similarities sit in a narrow band, see [memory.md](memory.md) for the cut-off.
 
 ## Platform libraries
 

@@ -56,6 +56,22 @@ Then set `LUMI_SEARXNG_URL=http://127.0.0.1:8888` in `server/.env` and restart t
 
 Compose is a plugin of the Docker CLI. With Homebrew's `docker-compose`, add `"cliPluginsExtraDirs": ["/opt/homebrew/lib/docker/cli-plugins"]` to `~/.docker/config.json`. Measured on the host on 2026-12-18: the container uses about 100 MB, and Colima's virtual machine about 2.4 GB of host memory with its 2 GB setting.
 
+## Run as a service
+
+Before `install.sh`, these must exist: `server/.env` with the model names, `bun install` done in `server/`, `uv sync` done in `voice-worker/`, the voice models in the Hugging Face cache, and the mlx-serve release folder at a lasting place with its `lib/` folder beside the binary, plus both model folders.
+
+```sh
+cd deploy/launchd
+cp lumi.env.example lumi.env       # untracked: set MLX_SERVE, LLM_MODEL, EMBED_MODEL
+./install.sh                       # writes ~/Library/LaunchAgents/lumi.*.plist and loads them; run again to replace
+launchctl print gui/$(id -u)/lumi.server        # status; jobs: lumi.llm, lumi.embed, lumi.voice, lumi.server, lumi.logs
+launchctl kickstart -k gui/$(id -u)/lumi.llm    # restart one
+./uninstall.sh
+./test.sh                          # checks the files without launchd (also part of ./verify)
+```
+
+Logs are in `~/Library/Logs/lumi/<job>.log`; `lumi.logs` runs daily at 04:00 and moves each log over 20 MB to `<job>.log.1`. All jobs bind 127.0.0.1. A run script with a missing binary or model folder prints one error line and exits 1; it never downloads. Jobs start in any order: the server does not wait for the model servers and reports a missing one per request. They start when the user logs in, so for a restart without help the Mac needs automatic login (System Settings, Users & Groups). macOS lists the jobs under System Settings › General › Login Items & Extensions; turning them off there stops them. `uninstall.sh` leaves the logs in `~/Library/Logs/lumi`. The model servers run with `--log-file off --log-level warn` because their default log holds prompts and memories. Tailscale Serve stays as under Network.
+
 ## Network
 
 Tailscale is running and HTTPS certificates are enabled for the tailnet.
