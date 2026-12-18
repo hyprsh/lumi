@@ -27,35 +27,36 @@ struct VoiceSocketTests {
         let socket = VoiceSocket(
             server: server.url, token: "device-token",
             sleep: { delay in sleeps.withLock { $0.append(delay) } })
-        var states = socket.states.makeAsyncIterator()
-        var frames = socket.frames.makeAsyncIterator()
+        var states = socket.events.makeAsyncIterator()
         await socket.start()
-        #expect(await states.next() == .connecting)
-        #expect(await states.next() == .connected)
+        #expect(await states.nextState() == .connecting)
+        #expect(await states.nextState() == .connected)
         #expect(server.authorizations.first == "Bearer device-token")
 
         try await socket.send(.text(#"{"type":"mute","muted":true}"#))
-        #expect(await frames.next() == .text(#"{"type":"mute","muted":true}"#))
+        #expect(await states.nextFrame() == .text(#"{"type":"mute","muted":true}"#))
         try await socket.send(.binary(Data([1, 2, 3, 4])))
-        #expect(await frames.next() == .binary(Data([1, 2, 3, 4])))
+        #expect(await states.nextFrame() == .binary(Data([1, 2, 3, 4])))
 
         server.dropConnections()
-        #expect(await states.next() == .waiting(.milliseconds(500)))
-        #expect(await states.next() == .connecting)
-        #expect(await states.next() == .connected)
-        try await socket.send(.text("again"))
-        #expect(await frames.next() == .text("again"))
+        #expect(await states.nextState() == .waiting(.milliseconds(500)))
+        #expect(await states.nextState() == .connecting)
+        #expect(await states.nextState() == .connected)
+        // What was meant for the first connection is not sent on the second.
+        await #expect(throws: VoiceSocketError.notConnected) { try await socket.send(.text("old"), connection: 1) }
+        try await socket.send(.text("again"), connection: 2)
+        #expect(await states.nextFrame() == .text("again"))
 
         // A successful connect starts the backoff over.
         server.dropConnections()
-        #expect(await states.next() == .waiting(.milliseconds(500)))
-        #expect(await states.next() == .connecting)
-        #expect(await states.next() == .connected)
+        #expect(await states.nextState() == .waiting(.milliseconds(500)))
+        #expect(await states.nextState() == .connecting)
+        #expect(await states.nextState() == .connected)
 
         await socket.stop()
-        #expect(await states.next() == .closed)
-        #expect(await states.next() == nil)
-        #expect(await frames.next() == nil)
+        #expect(await states.nextState() == .closed)
+        #expect(await states.nextState() == nil)
+        #expect(await states.nextFrame() == nil)
         #expect(sleeps.withLock { $0 } == [.milliseconds(500), .milliseconds(500)])
         server.stop()
     }
@@ -73,13 +74,13 @@ struct VoiceSocketTests {
     {
         let server = try await EchoServer.start()
         let socket = VoiceSocket(server: server.url, token: "device-token", sleep: { _ in })
-        var states = socket.states.makeAsyncIterator()
+        var states = socket.events.makeAsyncIterator()
         await socket.start()
-        #expect(await states.next() == .connecting)
-        #expect(await states.next() == .connected)
+        #expect(await states.nextState() == .connecting)
+        #expect(await states.nextState() == .connected)
         server.close(code)
-        #expect(await states.next() == end)
-        #expect(await states.next() == nil)
+        #expect(await states.nextState() == end)
+        #expect(await states.nextState() == nil)
         try await Task.sleep(for: .milliseconds(300))
         #expect(server.connectionCount == 1)
         server.stop()
@@ -89,10 +90,10 @@ struct VoiceSocketTests {
     func doesNotReconnectAfterStop() async throws {
         let server = try await EchoServer.start()
         let socket = VoiceSocket(server: server.url, token: "device-token", sleep: { _ in })
-        var states = socket.states.makeAsyncIterator()
+        var states = socket.events.makeAsyncIterator()
         await socket.start()
-        #expect(await states.next() == .connecting)
-        #expect(await states.next() == .connected)
+        #expect(await states.nextState() == .connecting)
+        #expect(await states.nextState() == .connected)
         await socket.stop()
         try await Task.sleep(for: .milliseconds(300))
         #expect(server.connectionCount == 1)
@@ -132,10 +133,10 @@ struct VoiceSocketTests {
         do {
             let socket = VoiceSocket(server: server.url, token: "device-token", sleep: { _ in })
             freed = socket
-            var states = socket.states.makeAsyncIterator()
+            var states = socket.events.makeAsyncIterator()
             await socket.start()
-            #expect(await states.next() == .connecting)
-            #expect(await states.next() == .connected)
+            #expect(await states.nextState() == .connecting)
+            #expect(await states.nextState() == .connected)
         }
         for _ in 0..<100 where freed != nil { try await Task.sleep(for: .milliseconds(10)) }
         #expect(freed == nil)
@@ -151,10 +152,10 @@ struct VoiceSocketTests {
         let server = try await EchoServer.start()
         server.stop()
         let socket = VoiceSocket(server: server.url, token: "device-token", sleep: { _ in })
-        var states = socket.states.makeAsyncIterator()
+        var states = socket.events.makeAsyncIterator()
         await socket.start()
         var seen: [VoiceSocket.State] = []
-        while seen.count < 6, let state = await states.next() { seen.append(state) }
+        while seen.count < 6, let state = await states.nextState() { seen.append(state) }
         await socket.stop()
         #expect(
             seen == [
@@ -265,4 +266,18 @@ final class EchoServer: Sendable {
 
 final class Authorizations: Sendable {
     let values = Mutex<[String]>([])
+}
+
+extension AsyncStream<VoiceSocket.Event>.Iterator {
+    /// The next state, skipping frames.
+    mutating func nextState() async -> VoiceSocket.State? {
+        while let event = await next() { if case .state(let state) = event { return state } }
+        return nil
+    }
+
+    /// The next frame, skipping states.
+    mutating func nextFrame() async -> VoiceSocket.Frame? {
+        while let event = await next() { if case .frame(let frame) = event { return frame } }
+        return nil
+    }
 }

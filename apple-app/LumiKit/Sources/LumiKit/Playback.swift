@@ -37,7 +37,6 @@ struct PlaybackQueue: Sendable {
     private var heard: [UInt32: Int64] = [:]
     private var ended: Set<UInt32> = []
     private var queueEnd: Int64 = 0
-    private var run: Int64 = 0
 
     init(rate: Double, lead: Duration = .milliseconds(80)) {
         self.rate = rate
@@ -58,7 +57,6 @@ struct PlaybackQueue: Sendable {
             start = queueEnd
         } else {
             start = now + lead
-            run = start
         }
         queueEnd = start + Int64(samples.count)
         chunks.append((response, start, samples))
@@ -139,12 +137,6 @@ struct PlaybackQueue: Sendable {
         heard = [:]
         ended = []
         queueEnd = 0
-    }
-
-    /// Where the current stretch of gapless playback started (it may still be in the future, inside the lead), or nil
-    /// when nothing plays. Echo cancellation adapts during the first second of a stretch (docs/voice.md#apple-audio).
-    func runStart(at: Int64) -> Int64? {
-        attached && !chunks.isEmpty && at < queueEnd ? run : nil
     }
 
     private static func played(_ chunk: (response: UInt32, start: Int64, samples: [Int16]), at: Int64) -> Int64 {

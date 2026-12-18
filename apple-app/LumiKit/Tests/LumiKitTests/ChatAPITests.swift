@@ -120,6 +120,29 @@ struct ChatAPITests {
             ])
     }
 
+    @Test func aConfirmSaysWhatANoDoes() throws {
+        func confirm(_ decline: String) throws -> ChatEvent? {
+            try ChatEvent(
+                ServerSentEvent(
+                    event: "confirm",
+                    data:
+                        #"{"confirmationId":"f-1","tool":"save_memory","summary":"Save memory (family): \"Bins\""\#(decline)}"#
+                ))
+        }
+        #expect(
+            try confirm(#","decline":"keep_private""#)
+                == .confirm(
+                    confirmationId: "f-1", tool: "save_memory", summary: #"Save memory (family): "Bins""#,
+                    keepsPrivateOnNo: true))
+        #expect(
+            try confirm(#","decline":"nothing""#)
+                == .confirm(confirmationId: "f-1", tool: "save_memory", summary: #"Save memory (family): "Bins""#))
+        // An older server sends no field: the plain question.
+        #expect(
+            try confirm("")
+                == .confirm(confirmationId: "f-1", tool: "save_memory", summary: #"Save memory (family): "Bins""#))
+    }
+
     @Test func readsTheOtherEventShapes() throws {
         func event(_ name: String, _ data: String) throws -> ChatEvent? {
             try ChatEvent(ServerSentEvent(event: name, data: data))

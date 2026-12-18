@@ -1,6 +1,18 @@
 import LumiKit
 import SwiftUI
 
+/// What memory chips and question cards ask of their screen's model: the chat's or Talk's.
+protocol TurnActions: AnyObject {
+    func undo(_ chip: MemoryChip) async
+    func setScope(_ chip: MemoryChip, _ scope: MemoryScope) async
+    func edit(_ chip: MemoryChip, _ content: String) async
+    func keepPrivate(_ chip: MemoryChip) async
+    func answer(_ confirmation: Confirmation, approve: Bool) async
+}
+
+extension ConversationModel: TurnActions {}
+extension TalkModel: TurnActions {}
+
 /// A message: the user's in a soft tinted bubble on the trailing side, Lumi's as plain text on the leading side.
 struct EntryView: View {
     let entry: ChatEntry
@@ -111,7 +123,7 @@ struct ReplyView: View {
             {
                 HStack(spacing: 8) {
                     ProgressView()
-                    Text(activityText)
+                    Text(activityText(reply.activity))
                 }
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
@@ -149,17 +161,18 @@ struct ReplyView: View {
         .onChange(of: reply.phase) { follow() }
     }
 
-    /// One quiet line for the running tool.
-    private var activityText: LocalizedStringKey {
-        switch reply.activity {
-        case nil: "Thinking…"
-        case "web_search": "Searching the web…"
-        case "web_fetch": "Reading a web page…"
-        case "search_memory": "Checking what I remember…"
-        case "search_conversations": "Looking through your chats…"
-        case "save_memory", "update_memory", "share_memory", "delete_memory": "Updating memories…"
-        default: "Working on it…"
-        }
+}
+
+/// One quiet line for the running tool.
+func activityText(_ activity: String?) -> LocalizedStringKey {
+    switch activity {
+    case nil: "Thinking…"
+    case "web_search": "Searching the web…"
+    case "web_fetch": "Reading a web page…"
+    case "search_memory": "Checking what I remember…"
+    case "search_conversations": "Looking through your chats…"
+    case "save_memory", "update_memory", "share_memory", "delete_memory": "Updating memories…"
+    default: "Working on it…"
     }
 }
 
@@ -183,7 +196,7 @@ private let cardFill = Color(uiColor: .secondarySystemBackground)
 /// What a turn saved or changed, with Undo, Edit and the scope; a suggestion to share has its own two actions.
 struct MemoryChipView: View {
     let chip: MemoryChip
-    let model: ConversationModel
+    let model: any TurnActions
     @State private var editing = false
     @State private var editedText = ""
     @State private var busy = false
@@ -259,11 +272,11 @@ struct MemoryChipView: View {
         }
     }
 
-    /// 44 pt high, the whole height tappable.
+    /// At least 44 by 44 pt, all of it tappable.
     private func actionLabel(_ title: LocalizedStringKey) -> some View {
         Text(title)
             .multilineTextAlignment(.leading)
-            .frame(minHeight: 44)
+            .frame(minWidth: 44, minHeight: 44)
             .contentShape(.rect)
     }
 
@@ -300,14 +313,16 @@ struct MemoryChipView: View {
 /// A question before Lumi does something, with the server's summary and the answer buttons; afterwards the outcome.
 struct ConfirmationCard: View {
     let confirmation: Confirmation
-    let model: ConversationModel
+    let model: any TurnActions
     /// The reply ended: an answered question whose outcome never came says only that it was answered.
     let ended: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("Lumi asks first", systemImage: "questionmark.bubble")
-                .font(.subheadline.weight(.semibold))
+            Label(
+                confirmation.keepsPrivateOnNo ? "Share with the family?" : "Confirm", systemImage: "questionmark.bubble"
+            )
+            .font(.subheadline.weight(.semibold))
             Text(confirmation.summary)
             switch confirmation.state {
             case .open:
@@ -315,13 +330,15 @@ struct ConfirmationCard: View {
                     HStack(spacing: 12) { buttons }
                     VStack(spacing: 8) { buttons }
                 }
-            case .answering where ended:
+            case .answering where ended || confirmation.isEnded:
                 outcome("Answered", "checkmark.bubble")
             case .answering:
                 ProgressView()
                     .frame(minHeight: 44)
             case .approved:
                 outcome(doneText, "checkmark.circle")
+            case .keptPrivate:
+                outcome("Kept private", "lock.fill")
             case .declined, .unanswered:
                 outcome("Not done", "xmark.circle")
             case .failed:
@@ -334,8 +351,9 @@ struct ConfirmationCard: View {
         .accessibilityElement(children: .contain)
     }
 
+    /// A no to a family save still saves it, for the user alone, so its button says so instead of "Cancel".
     @ViewBuilder private var buttons: some View {
-        Button("Cancel") { answer(false) }
+        Button(confirmation.keepsPrivateOnNo ? "Keep Private" : "Cancel") { answer(false) }
             .buttonStyle(CardButtonStyle(label: .primary))
         Button(verb, role: isDestructive ? .destructive : nil) { answer(true) }
             .buttonStyle(CardButtonStyle(label: isDestructive ? .destructiveText : .accentColor))
@@ -356,7 +374,8 @@ struct ConfirmationCard: View {
 
     /// The yes button says what happens, and a delete names the thing.
     private var verb: LocalizedStringKey {
-        switch confirmation.tool {
+        if confirmation.keepsPrivateOnNo { return "Share" }
+        return switch confirmation.tool {
         case "save_memory": "Save"
         case "update_memory": "Change"
         case "share_memory": "Share"
@@ -368,7 +387,8 @@ struct ConfirmationCard: View {
     }
 
     private var doneText: LocalizedStringKey {
-        switch confirmation.tool {
+        if confirmation.keepsPrivateOnNo { return "Shared with the family" }
+        return switch confirmation.tool {
         case "save_memory": "Saved"
         case "update_memory": "Changed"
         case "share_memory": "Shared"
