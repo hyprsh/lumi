@@ -1,0 +1,11 @@
+use_default_settings: true
+search:
+  # The server needs json; without it SearXNG answers 403.
+  formats:
+    - html
+    - json
+server:
+  # Only this machine reaches it, so there is nobody to rate-limit.
+  limiter: false
+  # Comes from SEARXNG_SECRET. Never write it here.
+  secret_key: ""

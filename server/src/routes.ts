@@ -19,7 +19,8 @@ import { createChat, type ChatOptions, type ChatRequest } from "./chat.ts";
 import type { EmbedConfig } from "./embed.ts";
 import { createExtractor, type ExtractorOptions } from "./extract.ts";
 import { createMemories, memoryJson, normalizeTags, type MemoryOptions } from "./memory.ts";
-import { defaultTools } from "./tools.ts";
+import { defaultTools, webSearchTool } from "./tools.ts";
+import type { SearchProvider } from "./web-search.ts";
 import {
   ForbiddenError,
   NotFoundError,
@@ -205,6 +206,8 @@ export type Options = Partial<Omit<ChatOptions, "memories" | "onTurn">> &
     embed: EmbedConfig;
     memory?: MemoryOptions;
     extract?: Pick<ExtractorOptions, "idleMs" | "sweepMs" | "pauseMs">;
+    /** Without a provider there is no `web_search` tool. */
+    search?: { providers: SearchProvider[]; timeoutMs?: number };
   };
 
 /** Returns the request handler of the HTTP API. */
@@ -220,6 +223,7 @@ export function createHandler(db: Database, options: Options) {
     embed,
     memory,
     extract,
+    search,
   } = options;
   const memories = createMemories(db, embed, memory);
   memories.wake(); // the sweep at start
@@ -230,7 +234,7 @@ export function createHandler(db: Database, options: Options) {
     llm,
     keepaliveMs,
     contextLimit,
-    tools,
+    tools: search && search.providers.length > 0 ? [...tools, webSearchTool(search)] : tools,
     confirmMs,
     autoFamily,
     memories,

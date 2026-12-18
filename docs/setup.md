@@ -13,6 +13,8 @@ cd voice-worker && uv run ruff format             # format
 
 `LUMI_URL` is the address the apps use to reach the server (needed for pairing links). `LUMI_DB` is the SQLite file, default `server/lumi.sqlite`. `LUMI_LLM_URL` is the OpenAI-compatible model server, default `http://127.0.0.1:8081/v1`. `LUMI_LLM_MODEL` is the model name it serves; the server refuses to start without it. `LUMI_EMBED_URL` is the OpenAI-compatible embedding server, default `http://127.0.0.1:8082/v1`, and `LUMI_EMBED_MODEL` its model name, also required. `bun run eval:memory` measures memory search against that server with the invented set in `server/eval/memories.json`; it is not part of `./verify`. `LUMI_AUTO_FAMILY=1` turns on automatic family saves; the owner turns it on only after `bun run eval:judge` passed with the current model and prompt (see [memory.md](memory.md#family-or-private)).
 
+`LUMI_SEARXNG_URL` (the local value is `http://127.0.0.1:8888`) and `LUMI_BRAVE_KEY` turn on web search: each one that is set enables its provider, and with neither there is no `web_search` tool. `bun run eval:websearch` checks with the real model, against a fake provider, that queries carry no private facts the user did not say (`server/eval/websearch.json`); it is not part of `./verify`.
+
 CI runs on Linux, so nothing in `./verify` may need MLX or a model.
 
 ## Host
@@ -24,7 +26,7 @@ Mac mini M5 Pro, 64 GB, macOS 27.2.1, Xcode 27.3 with the iOS 27.3 simulator. Ch
 | XcodeGen, `gh`, Tailscale app | Installed | |
 | Bun | Installed | `brew install oven-sh/bun/bun`, only for `bun install`. For everything else use the pinned `server/node_modules/.bin/bun` |
 | uv | Installed | `brew install uv` |
-| Docker | **Missing**, needed for SearXNG | Installed with the web search issue |
+| Container runtime with Compose | Needed for SearXNG | |
 | macOS 27.3 | Update needed only for the later Mac app | System Settings |
 
 The pinned Bun is a canary, because stable 1.4.5 has no `bun lint`. Update it on purpose, never automatically. Run the server from source, not as an AOT build: AOT is experimental and was no faster here.
@@ -34,6 +36,19 @@ Let uv manage Python. The system has 3.15, which ML packages may not support yet
 The `tailscale` command is not on PATH. Use `/Applications/Tailscale.app/Contents/MacOS/Tailscale`.
 
 Model downloads for M0 need roughly 25 GB. The planned repos are not gated. The voice-cloning weights at `kyutai/pocket-tts` are gated and need a Hugging Face login. Lumi uses `kyutai/pocket-tts-without-voice-cloning`, which is open.
+
+## SearXNG
+
+Web search can use a SearXNG in a container, from `deploy/searxng/compose.yaml`. It listens on `127.0.0.1:8888` only. The secret key never goes into a tracked file:
+
+```sh
+cd deploy/searxng
+echo "SEARXNG_SECRET=$(openssl rand -hex 32)" > .env    # untracked
+docker compose up -d                                     # or the Compose command of the installed runtime
+curl 'http://127.0.0.1:8888/search?q=test&format=json'   # must answer with JSON, not 403
+```
+
+Then set `LUMI_SEARXNG_URL=http://127.0.0.1:8888` in `server/.env` and restart the server.
 
 ## Network
 

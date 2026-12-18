@@ -13,6 +13,7 @@ import {
   type Memory,
   type User,
 } from "./store.ts";
+import { searchWeb, type SearchProvider } from "./web-search.ts";
 
 /** Built by the server from the authenticated user. The model never supplies a user. */
 export type ToolContext = {
@@ -260,6 +261,27 @@ export const shareMemory = defineTool({
     return scope === "family" ? `Shared memory #${id} with the family.` : `Made memory #${id} private.`;
   },
 });
+
+/** Registered only when a provider is configured, so the tool list is fixed from start-up. */
+export const webSearchTool = ({ providers, timeoutMs }: { providers: SearchProvider[]; timeoutMs?: number }) =>
+  defineTool({
+    name: "web_search",
+    description:
+      "Search the web for current or outside information. The query leaves the house: write a neutral query without names of family members and without private facts from memories, unless the user said them in this request. Returns numbered results with title, URL and snippet.",
+    parameters: z.object({
+      query: z.string().trim().min(1).max(200).describe("The search query"),
+      lang: z.enum(["de", "en"]).describe("The language of the query"),
+    }),
+    writes: false,
+    external: true,
+    run: async (ctx, { query, lang }) => {
+      const found = await searchWeb(providers, query, lang, { timeoutMs, signal: ctx.signal });
+      ctx.publish("sources", { query, items: found.map(({ title, url }) => ({ title, url })) });
+      if (found.length === 0) return "No results.";
+      const list = found.map((r, i) => `[${i + 1}] ${r.title}\n${r.url}\n${r.snippet}`).join("\n\n");
+      return `Query: ${query}\n\n${list}`;
+    },
+  });
 
 export const defaultTools: Tool[] = [
   searchConversations,
