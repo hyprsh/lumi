@@ -59,6 +59,20 @@ The app follows Apple's [Human Interface Guidelines](https://developer.apple.com
 
 **Accent:** a soft rose-orange. As a fill `#FFA18C` with `#3A1108` on it. As text `#A63B26` in light and `#FFA98F` in dark, which keeps 4.5:1.
 
+## Brand
+
+![The Lumi icon in its six appearances: default, clear light, tinted light, dark, clear dark, tinted dark](assets/icon-appearances.png)
+
+Lumi comes from *lumen*, light. The mark is the orb with a face: a lit ball in dawn colours with two dark eyes that look slightly up. A face says "someone you talk to"; a waveform read as a recording app and a plain orb was not recognisable enough.
+
+- **Icon:** `Lumi/AppIcon.icon`, an [Icon Composer](https://developer.apple.com/documentation/Xcode/creating-your-app-icon-using-icon-composer) file. A cream background, the orb as a picture layer and the eyes as an SVG layer. Edit it in Icon Composer. The system adds the glass highlights and shadows. The ball's own shading is painted, which goes against the [guideline](https://developer.apple.com/design/human-interface-guidelines/app-icons) on painted lighting; the owner chose it for the 3D look.
+- **Appearances:** the dark background and the grey values for clear and tinted are `fill-specializations` in `icon.json`. The background has no plain `fill`: with one, `ictool` 27.3 ignored the dark specialization.
+- **Check a change** without a device: `"/Applications/Xcode.app/Contents/Applications/Icon Composer.app/Contents/Executables/ictool" Lumi/AppIcon.icon --export-image --output-file out.png --platform iOS --rendition Default --width 1024 --height 1024 --scale 1`, also with `Dark`, `ClearLight`, `ClearDark`, `TintedLight` and `TintedDark`.
+- **In the app:** the image `LumiFace` on the welcome screen: the two icon layers without the background, cropped to the orb (the square from 182 to 842 of the 1024 canvas). Make it again when the icon changes. Planned for the Talk tab (#22): the eyes are shapes on the orb so they can move. They blink and look around, open wide while listening, look up while thinking and close when muted, and stay still with Reduce Motion.
+- **Colours:** Cream `#FFF6EE`, Apricot `#FFCF9A`, Peach `#FFA18C` (the accent), Rose `#EC5A88`, Night `#2C181F`. The eyes are `#2C1220` to `#5A2440`.
+- **Wordmark:** "Lumi" in Manrope Bold. The app bundles the font (`Lumi/Fonts/Manrope.ttf`, SIL Open Font License, licence beside it) for the welcome title only, as `Manrope-Bold`, and `Manrope-ExtraBold` with Bold Text. All other text stays in the system font.
+- The logo is not shown throughout the app and not on the launch screen ([branding](https://developer.apple.com/design/human-interface-guidelines/branding)).
+
 ## Liquid Glass
 
 Standard bars, tabs, sheets and toolbars [get the material automatically](https://developer.apple.com/documentation/technologyoverviews/adopting-liquid-glass). Use `.glassEffect()` inside a `GlassEffectContainer` only for the Mute and Chat buttons on Talk and the status pill. Glass is for controls and bars, [never for content](https://developer.apple.com/design/human-interface-guidelines/materials): no glass on bubbles, cards, chips or rows. Don't put backgrounds on system bars and don't stack glass on glass.
@@ -72,13 +86,12 @@ Check with Reduce Transparency, Reduce Motion, Increase Contrast, Dynamic Type a
 ```
 apple-app/
   project.yml       XcodeGen; Lumi.xcodeproj, Info.plist and entitlements are generated, not in git
-  Lumi/             the SwiftUI app: screens, String Catalogs, asset colours
+  Lumi/             the SwiftUI app: screens, String Catalogs, assets, the app icon and the brand font
   LumiKit/          Swift package, Foundation only: pairing link, device session, API client, SSE reader, voice socket, token store
   LumiTests/        tests that need the app's entitlements, such as the Keychain; run in the simulator
   check-strings.py  the String Catalog matches the strings in the code and uses typographic apostrophes
   build.sh          simulator build; `build.sh testflight` archives, signs and uploads (see Distribution)
   asc.ts            App Store Connect API call with the key, for the workflow's profile download
-  draw-icon.swift   draws the app icon: `swift draw-icon.swift` in apple-app/
 ```
 
 LumiKit holds everything that is not a view. As a package its tests run with `swift test` on a Mac without a simulator, and the later extensions and the macOS app share it.
@@ -134,7 +147,6 @@ gh run watch                          # the log ends with "uploaded build <numbe
 - The build number is the UTC time (`YYYYMMDDHHMM`); `MARKETING_VERSION` in `project.yml` is the version.
 - The build appears in App Store Connect under the app's TestFlight tab after Apple has processed it, usually within minutes. It is for internal testing only. The owner adds internal testers there; they install it with the TestFlight app.
 - **Manual signing.** An App Manager key cannot use Apple's cloud signing, so each target needs its own App Store profile: app, widgets and notification service. Create profiles after enabling push and the shared Keychain group, or they lack those capabilities. A new target gets its profile name in `LUMI_PROFILE` in `project.yml` and in the export options of `build.sh`, and the workflow downloads it too.
-- The app icon is a placeholder from `draw-icon.swift` until the owner chooses one.
 - The later macOS app needs its own archive and its own profiles.
 
 Required repository secrets are in [setup.md](setup.md#accounts-and-secrets).

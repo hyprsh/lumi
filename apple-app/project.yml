@@ -62,6 +62,8 @@ targets:
         NSCameraUsageDescription: Lumi uses the camera only to scan the pairing QR code.
         NSLocalNetworkUsageDescription: Lumi connects to your family’s Lumi server on your home network.
         ITSAppUsesNonExemptEncryption: false
+        # The brand font of the welcome title (docs/app.md#brand).
+        UIAppFonts: [Manrope.ttf]
         # Plain HTTP only to addresses on the local network, such as a test server on the Mac.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true

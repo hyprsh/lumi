@@ -4,6 +4,7 @@ import SwiftUI
 /// The first screen: what Lumi is, and the two ways to pair. Opening a `lumi://pair` link pairs too.
 struct WelcomeView: View {
     @Environment(DeviceSession.self) private var device
+    @Environment(\.legibilityWeight) private var legibilityWeight
     @State private var showsScanner = false
     @State private var showsManualEntry = false
     @State private var linkError: String?
@@ -15,12 +16,14 @@ struct WelcomeView: View {
             ScrollView {
                 VStack(spacing: 16) {
                     Spacer(minLength: 40)
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 64))
-                        .foregroundStyle(.tint)
+                    Image("LumiFace")
                         .accessibilityHidden(true)
+                    // The brand font, on this title only (docs/app.md#brand). It follows Dynamic Type and Bold Text.
                     Text("Welcome to Lumi")
-                        .font(.largeTitle.bold())
+                        .font(
+                            .custom(
+                                legibilityWeight == .bold ? "Manrope-ExtraBold" : "Manrope-Bold", size: 34,
+                                relativeTo: .largeTitle))
                     Text("Pair this iPhone with your family’s Lumi server. Your admin has the code.")
                         .foregroundStyle(.secondary)
                     Text("Lumi is an AI and can make mistakes.")
