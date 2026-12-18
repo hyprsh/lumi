@@ -7,6 +7,7 @@
 ./verify server          # or voice-worker
 cd server && ./node_modules/.bin/bun start        # http://127.0.0.1:3000
 cd server && LUMI_URL=https://lumi.example.ts.net ./node_modules/.bin/bun run admin:create Anna   # first admin: prints pairing code and QR
+cd server && LUMI_URL=https://lumi.example.ts.net ./node_modules/.bin/bun run admin:pair Anna   # new code for an existing user (replaces its unused code; `admin:pair Anna <id>` if two share a name)
 cd server && ./node_modules/.bin/bun fmt          # format
 open http://127.0.0.1:3000/                      # browser test page, see voice.md
 cd voice-worker && uv run ruff format             # format
