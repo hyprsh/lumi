@@ -67,11 +67,39 @@ Custom tab bars are not allowed. Talk is a standard tab with the [prominent role
 
 Check with Reduce Transparency, Reduce Motion, Increase Contrast, Dynamic Type and VoiceOver. The orb stays still with Reduce Motion, and state is also shown as text.
 
+## Project
+
+```
+apple-app/
+  project.yml       XcodeGen; Lumi.xcodeproj, Info.plist and entitlements are generated, not in git
+  Lumi/             the SwiftUI app: screens, String Catalogs, asset colours
+  LumiKit/          Swift package, Foundation only: pairing link, device session, API client, SSE reader, voice socket, token store
+  LumiTests/        tests that need the app's entitlements, such as the Keychain; run in the simulator
+  check-strings.py  the String Catalog matches the strings in the code and uses typographic apostrophes
+```
+
+LumiKit holds everything that is not a view. As a package its tests run with `swift test` on a Mac without a simulator, and the later extensions and the macOS app share it.
+
+```sh
+./verify apple-app                       # XcodeGen, swift format lint, LumiKit tests, app tests on a new simulator, catalog check
+cd apple-app && xcodegen generate && open Lumi.xcodeproj   # run in the simulator from Xcode
+cd apple-app && APPLE_TEAM_ID=<team> xcodegen generate     # for a phone; the team ID stays out of git
+```
+
+`./verify apple-app` needs macOS with Xcode and XcodeGen, so it is not part of `./verify`; the `App` workflow runs it on the `xcode-27` runner. It creates its own simulator and deletes it, and signs ad hoc without a team, because the Keychain needs the entitlements. Xcode adds new strings to the catalog only when it builds in the IDE, so after adding a string from the command line, add it to `Lumi/Localizable.xcstrings`.
+
+- **Pairing:** **Scan QR Code** uses VisionKit's `DataScannerViewController` and asks for the camera when it opens, only on devices that can scan. **Enter Code Manually** takes the address (`https://` is added when missing) and the code (case, spaces and dashes don't matter). A `lumi://pair` link opened on the welcome screen pairs too; on a paired device it says to unpair first. `DeviceSession` runs one pairing at a time: further links, scans and taps are ignored while one runs, and a result after Cancel or unpairing is dropped.
+- **Plain `http`** only inside the home network: loopback, `10/8`, `172.16/12`, `192.168/16`, `169.254/16`, Tailscale's `100.64/10`, `::1`, `fe80::/10`, `fc00::/7`, `.local` names and names without a dot. An address in any numeric spelling (`134744072`, `0x7f.0.0.1`) is judged by the address it means, an IPv6 address without its zone. App Transport Security would let any IP address through unencrypted. A redirect is never followed, so a code or token cannot be passed on to another server.
+- **The address is not editable.** The token belongs to one server, so it is never sent to another one; a moved server means unpairing and pairing again.
+- **Unpairing** removes the token from this device only. The server keeps the device until an admin removes it.
+- A `401` on a request that carried the token means it was revoked: the app unpairs and says so, unless the device was paired again meanwhile. `GET /api/health` and `POST /api/pair` never carry the token. A voice socket that ends `.unauthorized` is handed to the session by the screen that owns the socket, which comes with the Talk screen (#21).
+- **Voice socket:** a transport failure reconnects with backoff. A refused upgrade (any HTTP answer but the switch) and a close from the server end the socket, because the server closes on purpose: `1000` replaced by another session or ended, `1008` revoked (the app treats it like a `401`), `1011` voice worker unavailable or conversation gone.
+
 ## Networking
 
 - `URLSession` for HTTP and SSE (`bytes(for:)`), `URLSessionWebSocketTask` for voice.
-- The base URL comes from pairing and can be edited.
-- The device token is in the Keychain, available after first unlock and shared with the notification extension through an access group.
+- The base URL comes from pairing and cannot be edited (see Project).
+- The device token and the base URL are one Keychain item, available after first unlock, never restored to another device, and shared with the notification extension through the access group `<team>.sh.hypr.lumi.shared`.
 - No offline reading for now. Decide after M2.
 - Reconnect with backoff. If the server can't be reached, say so and mention Tailscale.
 

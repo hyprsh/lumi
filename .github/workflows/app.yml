@@ -1,0 +1,26 @@
+name: App
+
+on:
+  push:
+    branches: [main]
+    paths: ["apple-app/**", ".github/workflows/app.yml", "verify"]
+  pull_request:
+    paths: ["apple-app/**", ".github/workflows/app.yml", "verify"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    # The GitHub-hosted runner with Xcode 27 (docs/app.md#distribution).
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - run: ./verify apple-app

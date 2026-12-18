@@ -1,9 +1,25 @@
 #!/bin/sh
-# All checks of both components. Run `./verify server` or `./verify voice-worker` for one.
+# All checks of server and voice worker. Run `./verify server` or `./verify voice-worker` for one.
+# `./verify apple-app` checks the iOS app; it needs macOS with Xcode, so it is not part of `./verify` (whose CI is Linux).
 set -e
 cd "$(dirname "$0")"
 
-case "${1:-all}" in all | server | voice-worker) ;; *) echo "usage: ./verify [server|voice-worker]" >&2; exit 2 ;; esac
+case "${1:-all}" in all | server | voice-worker | apple-app) ;; *) echo "usage: ./verify [server|voice-worker|apple-app]" >&2; exit 2 ;; esac
+
+if [ "$1" = apple-app ]; then
+  cd apple-app
+  xcodegen generate --quiet
+  swift format lint --strict --recursive LumiKit/Package.swift LumiKit/Sources LumiKit/Tests Lumi LumiTests
+  (cd LumiKit && swift test --quiet)
+  # A simulator of its own, so a booted one stays untouched. Ad-hoc signing without a team embeds the entitlements,
+  # which the Keychain test needs.
+  sim=$(xcrun simctl create "Lumi verify" com.apple.CoreSimulator.SimDeviceType.iPhone-17)
+  trap 'xcrun simctl shutdown "$sim" 2>/dev/null; xcrun simctl delete "$sim"' EXIT
+  xcodebuild test -quiet -project Lumi.xcodeproj -scheme Lumi -destination "id=$sim" -derivedDataPath build \
+    CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=
+  python3 check-strings.py build
+  exit 0
+fi
 
 if [ "${1:-all}" = all ]; then deploy/launchd/test.sh; fi
 if [ "${1:-all}" != voice-worker ]; then
