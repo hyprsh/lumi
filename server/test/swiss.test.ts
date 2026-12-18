@@ -61,7 +61,11 @@ describe("swiss", () => {
 
 describe("LUMI_LOCALE", () => {
   test("defaults to de-DE, takes a valid locale and rejects an invalid one", () => {
-    expect(defaultLocale(undefined)).toBe("de-DE");
+    // Unset for the check: Bun fills the variable from a local .env file.
+    const local = process.env.LUMI_LOCALE;
+    delete process.env.LUMI_LOCALE;
+    expect(defaultLocale()).toBe("de-DE");
+    if (local !== undefined) process.env.LUMI_LOCALE = local;
     expect(defaultLocale("")).toBe("de-DE");
     expect(defaultLocale("de-CH")).toBe("de-CH");
     expect(() => defaultLocale("not a locale")).toThrow("LUMI_LOCALE is not a valid locale: not a locale");
