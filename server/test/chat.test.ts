@@ -2516,6 +2516,26 @@ test("with memories already in the context, time-only hits still take at most ha
   expect(lines.filter((line) => line.includes("Gartenplan"))).toHaveLength(4);
 });
 
+test("a question about one tag gets up to 12 memories, in the context block and from search_memory; a mention 8", async () => {
+  for (let i = 0; i < 14; i++) remember(anna, `Notiz ${i} über Pelle`, "family", { tags: ["pelle"] });
+  for (let i = 0; i < 14; i++) remember(anna, `Notiz ${i} über Juna`, "family", { tags: ["juna"] });
+  await embedAll();
+  const lines = async (text: string) => {
+    const events = await turn(annaToken, { text });
+    return String(block(events[0]?.data.userMessageId)).split("\n").slice(1);
+  };
+  expect(await lines("Was weisst du über Pelle?")).toHaveLength(12);
+  expect(await lines("Kannst du Pelle füttern?")).toHaveLength(8);
+  llm.script(callTools({ name: "search_memory", args: { query: "Pelle" } }), reply("Gefunden."));
+  const before = llm.requests.length;
+  await turn(annaToken, { text: "Hallo" });
+  expect(
+    toolResults(before + 1)
+      .join("\n")
+      .split("\n"),
+  ).toHaveLength(12);
+});
+
 test("update_memory changes the text; delete_memory always asks with the stored text", async () => {
   const saved = remember(anna, "Annas Lieblingsfarbe ist Grün");
   llm.script(

@@ -9,12 +9,14 @@ import {
   nextUnembedded,
   searchMemories,
   setEmbedding,
+  taggedMemories,
   visibleEmbeddings,
+  visibleTags,
   withoutMemoryLines,
   type Memory,
   type User,
 } from "./store.ts";
-import { isSwiss, spell } from "./swiss.ts";
+import { isSwiss, spell, swiss } from "./swiss.ts";
 
 /** Meaning hits below this cosine similarity are dropped: fusion only sees ranks, so it can't tell relevance. */
 // Measured with `bun run eval:memory`: this model's similarities sit in a narrow band (right matches 0.67 to 0.9,
@@ -23,6 +25,8 @@ export const MIN_SIMILARITY = 0.66;
 export const BEST_MARGIN = 0.05;
 const CANDIDATES = 30;
 const RRF_K = 60;
+/** A question about one person or pet gets this many memories, because one often has more than 8. */
+export const ABOUT_LIMIT = 12;
 
 export type QueryVector = { model: string; vector: Float32Array };
 /** When the question was asked, for a search by the time it names. */
@@ -97,11 +101,61 @@ function inTime(db: Database, userId: number, query: string, time: SearchTime): 
     .map((hit) => hit.memory);
 }
 
+const ABOUT = new Set(["about", "über", "ueber"]);
+const ME = new Set(["me", "myself", "mich"]);
+/** The longest tag of several words that is looked for after "about" or "über". */
+const TAG_WORDS = 4;
+
+/**
+ * The one tag the question asks about, or undefined: "about", "über" or "ueber" directly followed by the words of a
+ * visible tag (the longest one starting there, up to 4 words), by "me", "myself" or "mich" if the user's name is a
+ * visible tag (`me`), or a query of at most 4 words that is nothing but a visible tag. Compared in lower case, NFC, with
+ * ß as ss; words are split at anything but letters, digits and apostrophes, and joined with spaces or hyphens, so a
+ * genitive ("Pelles", "Pelle's") is a different word. Two different tags asked about: none.
+ */
+function askedTag(db: Database, userId: number, query: string): { tag: string; me: boolean } | undefined {
+  const words = swiss(query.normalize("NFC").toLowerCase())
+    .split(/[^\p{L}\p{N}'’]+/u)
+    .filter(Boolean);
+  // Each place lists its candidates, longest first.
+  const places: { candidates: string[]; me: boolean }[] = [];
+  const phrases = (from: number) => {
+    const found: string[] = [];
+    for (let end = from; end < Math.min(words.length, from + TAG_WORDS); end++)
+      found.unshift(...new Set([words.slice(from, end + 1).join(" "), words.slice(from, end + 1).join("-")]));
+    return found;
+  };
+  let name: string | undefined;
+  for (let at = 1; at < words.length; at++) {
+    if (!ABOUT.has(words[at - 1] as string)) continue;
+    if (ME.has(words[at] as string)) {
+      if (name === undefined) {
+        const user = getUser(db, userId);
+        if (!user) throw new Error("Unknown user");
+        name = swiss(user.name.normalize("NFC").toLowerCase()).trim().replace(/\s+/g, " ");
+      }
+      places.push({ candidates: [name], me: true });
+    } else places.push({ candidates: phrases(at), me: false });
+  }
+  if (words.length <= TAG_WORDS) places.push({ candidates: [words.join(" "), words.join("-")], me: false });
+  if (places.length === 0) return undefined;
+  const visible = new Set(visibleTags(db, userId, [...new Set(places.flatMap((place) => place.candidates))]));
+  const asked = new Map<string, boolean>();
+  for (const place of places) {
+    const tag = place.candidates.find((candidate) => visible.has(candidate));
+    if (tag !== undefined) asked.set(tag, (asked.get(tag) ?? true) && place.me);
+  }
+  const [only] = asked;
+  return asked.size === 1 && only ? { tag: only[0], me: only[1] } : undefined;
+}
+
 /**
  * The best visible memories for `query`: keyword hits and meaning hits combined with reciprocal rank fusion, newer
  * first on equal scores. Without a query vector, no meaning hits. With `time`, a third list: the memories of the
  * time the query names (see `inTime`), those of the other two first; those it alone found fill the places the other two
  * leave empty and take at most half of the rest.
+ * With `tags`, a question that asks about one tag (see `askedTag`) gets that tag's other memories after the normal list,
+ * newest first, up to `max(limit, ABOUT_LIMIT)`; a question about the user ("über mich") gets the user's own first.
  * `exclude` leaves memories out before the list is cut. May be empty.
  */
 export function searchMemoriesHybrid(
@@ -110,7 +164,7 @@ export function searchMemoriesHybrid(
   query: string,
   queryVector: QueryVector | undefined,
   limit = 10,
-  options: { time?: SearchTime; exclude?: ReadonlySet<number> } = {},
+  options: { time?: SearchTime; tags?: boolean; exclude?: ReadonlySet<number> } = {},
 ): Memory[] {
   const keyword = searchMemories(db, userId, query, CANDIDATES);
   const meaning: { id: number; similarity: number }[] = [];
@@ -148,10 +202,26 @@ export function searchMemoriesHybrid(
   // A week or a month may hold many memories: those found by time alone fill the places the other legs leave empty,
   // and take at most half of the rest, so the other legs' best hits stay.
   let timeOnly = Math.max(Math.ceil(limit / 2), limit - kept.filter((memory) => others.has(memory.id)).length);
-  return kept
-    .sort((a, b) => (scores.get(b.id) ?? 0) - (scores.get(a.id) ?? 0) || b.updatedAt - a.updatedAt || b.id - a.id)
-    .filter((memory) => others.has(memory.id) || timeOnly-- > 0)
-    .slice(0, limit);
+  kept.sort((a, b) => (scores.get(b.id) ?? 0) - (scores.get(a.id) ?? 0) || b.updatedAt - a.updatedAt || b.id - a.id);
+  const best = kept.filter((memory) => others.has(memory.id) || timeOnly-- > 0).slice(0, limit);
+  const asked = options.tags ? askedTag(db, userId, query) : undefined;
+  if (!asked) return best;
+  const listed = new Set(best.map((memory) => memory.id));
+  if (!asked.me) {
+    // A named tag only adds: after the normal list, its other memories, newest first. A place recognised by mistake
+    // ("über Weihnachten gebucht") so never pushes out a hit of the other legs.
+    const room = Math.max(limit, ABOUT_LIMIT) - best.length;
+    if (room <= 0) return best;
+    return [...best, ...taggedMemories(db, userId, asked.tag, [...(options.exclude ?? []), ...listed], room)];
+  }
+  // About me: the question has no word to search for, so the user's own memories come first (those the legs found, in
+  // their order, then the newest), at most ABOUT_LIMIT, then the normal list.
+  const found = kept.filter((memory) => memory.tags.some((other) => swiss(other) === asked.tag)).slice(0, ABOUT_LIMIT);
+  const room = ABOUT_LIMIT - found.length;
+  const skip = [...(options.exclude ?? []), ...found.map((memory) => memory.id)];
+  const first = room > 0 ? [...found, ...taggedMemories(db, userId, asked.tag, skip, room)] : found;
+  const shown = new Set(first.map((memory) => memory.id));
+  return [...first, ...best.filter((memory) => !shown.has(memory.id))].slice(0, Math.max(limit, first.length));
 }
 
 /** One line of a context block or of a search result. Scrubbing finds it by its start, `- #<id> `. */
@@ -253,9 +323,9 @@ export function createMemories(db: Database, config: EmbedConfig, options: Memor
     }
   }
 
-  /** Hybrid search with the query embedded. */
+  /** Hybrid search with the query embedded, as `search_memory` uses it: by time, and by a tag the query asks about. */
   async function search(userId: number, query: string, limit: number, time?: SearchTime): Promise<Memory[]> {
-    return searchMemoriesHybrid(db, userId, query, await embedQuery(query), limit, { time });
+    return searchMemoriesHybrid(db, userId, query, await embedQuery(query), limit, { time, tags: true });
   }
 
   return { wake, embedQuery, search, stop: () => clearTimeout(retry) };

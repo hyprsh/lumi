@@ -1024,6 +1024,21 @@ test("related memories are read again before the request: one made private or ed
   expect(input()).toContain(`#${edited.id} [family] Im Garten steht ein Kirschbaum.`);
 });
 
+test("the extractor's related memories ignore tags: a question about a tag adds none of its memories", async () => {
+  const hidden = createMemory(db, anna, {
+    scope: "family",
+    content: "Die Federangel liegt im Flur.",
+    createdBy: "user",
+    tags: ["pelle"],
+  });
+  const c = conversation();
+  user(c, "Was weißt du über Pelle?");
+  clock += MINUTE;
+  llm.script(answer([]));
+  await extractor().sweep();
+  expect(allText()).not.toContain(`#${hidden.id} `);
+});
+
 test("a user message is clipped to 2,000 characters in the request", async () => {
   const c = conversation();
   const long = `Ich erzähle: ${"y".repeat(2500)}`;
