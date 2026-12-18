@@ -81,6 +81,7 @@ def test_a_spoken_turn_gives_one_final_transcript_in_the_start_language():
             await started(ws, lang="de")
             await speak_audio(ws, turn())
             assert await receive(ws) == {"type": "speech.started"}
+            assert await receive(ws) == {"type": "speech.sustained"}
             assert await receive(ws) == {"type": "speech.stopped"}
             assert await receive(ws) == {"type": "transcript", "text": "words at 0.50", "final": True, "lang": "de"}
 
@@ -150,6 +151,7 @@ def test_speech_is_reported_while_audio_is_being_synthesised():
             await send(ws, "speak", response=3, segment=0, text="lang", lang="de")
             await speak_audio(ws, turn())
             assert await receive(ws) == {"type": "speech.started"}
+            assert await receive(ws) == {"type": "speech.sustained"}
             assert await receive(ws) == {"type": "speech.stopped"}
             assert (await receive(ws))["type"] == "transcript"
             speaking.gate.release()
@@ -166,7 +168,7 @@ def test_sessions_run_at_the_same_time_with_all_model_calls_on_one_thread():
             await started(two)
             await asyncio.gather(speak_audio(one, turn(0.5)), speak_audio(two, turn(0.7)))
             for ws, text in ((one, "words at 0.50"), (two, "words at 0.70")):
-                assert [await receive(ws) for _ in range(3)][-1]["text"] == text
+                assert [await receive(ws) for _ in range(4)][-1]["text"] == text
         assert len(listening.threads) == 1 and next(iter(listening.threads)).startswith("mlx")
 
     asyncio.run(main())

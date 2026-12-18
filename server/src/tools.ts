@@ -59,6 +59,8 @@ export type Tool<S extends z.ZodObject = z.ZodObject> = {
   state?: (args: z.infer<S>, ctx: ToolContext) => string;
   /** What the confirmation shows, built by code from the arguments. Required for tools that write. */
   summary?: (args: z.infer<S>, ctx: ToolContext) => string;
+  /** The confirmation as a short spoken question, for voice. Every tool that can ask has one. */
+  question?: (args: z.infer<S>, ctx: ToolContext, lang: "de" | "en") => string;
   /** The result for the model. `untrusted: true` marks it as content from outside, like an `external` tool's. */
   run: (ctx: ToolContext, args: z.infer<S>) => ToolOutput | Promise<ToolOutput>;
 };
@@ -114,6 +116,11 @@ const CLIP = 120;
 const CONTEXT_HITS = 8;
 
 const clip = (text: string) => ([...text].length > CLIP ? `${[...text].slice(0, CLIP - 1).join("")}…` : text);
+/** A spoken question about a memory text, without the text's own final punctuation. */
+const ask = (lang: "de" | "en", de: string, en: string, text?: string) => {
+  const what = text?.replace(/[\s.!?…]+$/u, "");
+  return `${lang === "de" ? de : en}${what ? `: ${what}` : ""}?`;
+};
 const memoryId = z.number().int().positive().describe("The memory's id");
 const memoryEvent = (ctx: ToolContext, memory: Memory | { id: number }, action: string) =>
   ctx.publish("memory", {
@@ -163,6 +170,10 @@ export const saveMemory = defineTool({
     const shown = normalizeTags(tags ?? []);
     return `Save memory (family): "${content}"${shown.length > 0 ? ` (tags: ${shown.join(", ")})` : ""}`;
   },
+  question: ({ content, scope, sensitive }, _, lang) =>
+    scope === "family" && !sensitive
+      ? ask(lang, "Soll ich für die Familie speichern", "Should I save for the family", content)
+      : ask(lang, "Soll ich mir merken", "Should I remember", content),
   run: (ctx, { content, scope, tags, sensitive }) => {
     const memory = createMemory(
       ctx.db,
@@ -201,6 +212,7 @@ export const updateMemoryTool = defineTool({
     }
     return `Update memory #${id}: "${clip(memory.content)}" → "${clip(content)}"`;
   },
+  question: ({ content }, _, lang) => ask(lang, "Soll ich das ändern zu", "Should I change it to", content),
   run: (ctx, { id, content }) => {
     let memory: Memory;
     try {
@@ -226,6 +238,8 @@ export const deleteMemoryTool = defineTool({
     const memory = getMemory(ctx.db, ctx.user.id, id);
     return memory ? `Delete memory #${id}: "${clip(memory.content)}"` : NOT_FOUND;
   },
+  question: ({ id }, ctx, lang) =>
+    ask(lang, "Soll ich das löschen", "Should I delete this", getMemory(ctx.db, ctx.user.id, id)?.content),
   run: (ctx, { id }) => {
     if (!deleteMemory(ctx.db, ctx.user.id, id)) return NOT_FOUND;
     memoryEvent(ctx, { id }, "deleted");
@@ -253,6 +267,10 @@ export const shareMemory = defineTool({
     const tags = memory.tags.length > 0 ? ` (tags: ${memory.tags.join(", ")})` : "";
     return `Share memory #${id} ${what}: "${memory.content}"${tags}`;
   },
+  question: ({ id, scope }, ctx, lang) =>
+    scope === "family"
+      ? ask(lang, "Soll ich das mit der Familie teilen", "Should I share this with the family", owned(ctx, id)?.content)
+      : ask(lang, "Soll ich das auf privat stellen", "Should I make this private", owned(ctx, id)?.content),
   run: (ctx, { id, scope }) => {
     if (!owned(ctx, id)) return NOT_FOUND;
     let memory: Memory;

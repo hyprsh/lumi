@@ -786,6 +786,51 @@ export function setContextMemories(
   })();
 }
 
+/** Adds text to the end of the user's own user message. */
+export function appendToUserMessage(db: Database, userId: number, messageId: number, text: string) {
+  const changed = db
+    .query(
+      `UPDATE messages SET content = content || ? WHERE id = ? AND role = 'user'
+         AND conversation_id IN (SELECT id FROM conversations WHERE user_id = ?)`,
+    )
+    .run(text.normalize("NFC"), messageId, userId);
+  if (changed.changes === 0) throw new NotFoundError();
+}
+
+/**
+ * Drops the last `unheard` characters of the user's assistant message, and trailing space, and marks it interrupted.
+ * The message holds the end of the reply's text, so the caller counts from the end.
+ */
+export function cutAnswer(db: Database, userId: number, messageId: number, unheard: number) {
+  db.transaction(() => {
+    const row = db
+      .query<{ content: string }, [number, number]>(
+        `SELECT m.content FROM messages m JOIN conversations c ON c.id = m.conversation_id
+         WHERE m.id = ? AND c.user_id = ? AND m.role = 'assistant' AND m.tool_calls IS NULL`,
+      )
+      .get(messageId, userId);
+    if (!row) return;
+    const content = row.content.slice(0, Math.max(0, row.content.length - unheard)).trimEnd();
+    db.query("UPDATE messages SET content = ?, interrupted = 1 WHERE id = ?").run(content, messageId);
+  })();
+}
+
+/**
+ * Deletes the user's assistant message if it is the last message of its conversation and asked for no tools. Returns
+ * false if it is not.
+ */
+export function deleteLastAnswer(db: Database, userId: number, messageId: number): boolean {
+  return (
+    db
+      .query(
+        `DELETE FROM messages WHERE id = ? AND role = 'assistant' AND tool_calls IS NULL
+           AND conversation_id IN (SELECT id FROM conversations WHERE user_id = ?)
+           AND NOT EXISTS (SELECT 1 FROM messages n WHERE n.conversation_id = messages.conversation_id AND n.id > messages.id)`,
+      )
+      .run(messageId, userId).changes > 0
+  );
+}
+
 /** Keyword search over family memories and the user's own. */
 export function searchMemories(db: Database, userId: number, input: string, limit = 10): Memory[] {
   return listMemories(db, userId, { q: input, limit });

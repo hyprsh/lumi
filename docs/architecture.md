@@ -33,7 +33,7 @@ Targets on the Mac mini until M0 confirms or corrects them. After that, missing 
 | What | Budget |
 |---|---|
 | End of speech to first audio | 1.2 s median, 2 s p95 |
-| Interruption until Lumi is silent | 300 ms |
+| Interruption until Lumi is silent | 300 ms (continuous speech) |
 | Memory search, 10,000 memories | 30 ms |
 | All models loaded, with caches | 40 GB |
 | `verify`, all checks | 60 s |

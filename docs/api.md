@@ -6,7 +6,7 @@ Contract between the app and the server. Draft until M1 is finished. Change this
 - `Authorization: Bearer <device token>` on everything except `POST /api/pair` and `GET /api/health`. The browser test page gets an `HttpOnly`, `SameSite=Strict` cookie instead, because browsers cannot set WebSocket headers. For cookie requests the server wants proof that they come from its own page: `Origin` must match `Host`, or without `Origin` (same-origin GET) `Sec-Fetch-Site: same-origin`. WebSocket upgrades always need a matching `Origin`. Bearer requests are not checked.
 - Request bodies must be `Content-Type: application/json`, else `400`. That forces a CORS preflight for web pages.
 - Bun closes connections after 10 quiet seconds by default. Turn that off for streams with `server.timeout(req, 0)`, and send an SSE comment every 5 seconds.
-- Errors: `{ "error": { "code": "not_found", "message": "…" } }`. The app translates by `code`: `bad_request` 400, `unauthorized` 401, `forbidden` 403 (admin routes, cookie requests that don't prove the same origin, and making another member's family memory private), `not_found` 404, `user_has_memories` 409, `reply_running` 409, `too_many_attempts` 429. In the chat stream: `llm_unavailable` (model server down or failing), `llm_timeout` (no first chunk within 120 s, or 30 s between chunks) and `tool_limit` (the model still asked for tools after the limit, see [tools.md](tools.md)). Other people's data returns `404`, not `403`.
+- Errors: `{ "error": { "code": "not_found", "message": "…" } }`. The app translates by `code`: `bad_request` 400, `unauthorized` 401, `forbidden` 403 (admin routes, cookie requests that don't prove the same origin, and making another member's family memory private), `not_found` 404, `user_has_memories` 409, `reply_running` 409, `too_many_attempts` 429. In the chat stream: `llm_unavailable` (model server down or failing), `llm_timeout` (no first chunk within 120 s, or 30 s between chunks) and `tool_limit` (the model still asked for tools after the limit, see [tools.md](tools.md)). On the voice socket also `voice_unavailable` (the voice worker is not reachable or failed; fatal). Other people's data returns `404`, not `403`.
 
 ## HTTP
 
@@ -55,37 +55,39 @@ A **memory** is `{ id, scope, mine, content, previousContent, sensitive, suggest
 - A new conversation is created without `conversationId`, titled with the first 60 characters of the text. `text` has at most 100,000 characters. Someone else's `conversationId` is `404`. `thinking` defaults to `false`.
 - Closing the connection does **not** cancel: the server finishes and saves the reply, so locking the phone doesn't lose it. A revoked device's stream closes at once; the reply is still saved.
 - Repeating a request with the same `clientMessageId` never stores the message twice. While its reply runs, the stream attaches: `start`, one `delta` with the text so far, then live events. A saved reply, also a cancelled one, is replayed as `start`, one `delta` with the whole text of all its model calls (none if there is no text), `done`; a cancelled reply is never generated again. the replay's `finishReason` only tells `cancelled` and `stop` apart. After a failed attempt the reply is generated again if no later user message exists; it continues after any tool rounds that were stored. Otherwise the answer is `start` with `responseId: null`, then `done` `{ messageId: null, finishReason: "none" }`, and no reply is generated.
-- One reply per conversation at a time: a new message while a reply runs in that conversation is `409 reply_running`, and nothing is stored.
+- One reply per conversation at a time: a new message while a reply runs in that conversation is `409 reply_running`, and nothing is stored. A voice answer counts as running until it has played or its interruption is stored.
 - Cancel always stores an answer with `interrupted: true`, holding the text so far (possibly empty), and ends the stream with `done` `{ messageId, finishReason: "cancelled" }` naming it. A tool round in which a tool finished or started is stored first; see [tools.md](tools.md).
 - On `error` the user message stays and no final answer is stored; completed tool rounds stay. Retry with the same `clientMessageId`.
 - A pending confirmation is declined after 2 minutes, when the reply is cancelled and when the conversation is deleted. Closing the connection keeps it pending: a client that attaches again gets `tool` `waiting` and the `confirm` again.
 
 ## Voice socket
 
-`WS /api/voice?conversationId=`. Binary frames are audio, text frames are JSON with a `type`.
+`WS /api/voice?conversationId=`. Binary frames are audio, text frames are JSON with a `type`. Authenticated like every route; the upgrade is refused with the usual HTTP errors: `401`, `403` for a cookie without a matching `Origin`, `404` for someone else's conversation. Without `conversationId` a new, untitled conversation is created and named in `ready`. A revoked device's socket closes.
 
 **Audio:** mono PCM, 16-bit, little-endian.
-- Device → server: 16 kHz, frames of 20–40 ms, no header.
+- Device → server: 16 kHz, frames of 20–40 ms, no header. Audio before `ready` is dropped.
 - Server → device: rate from `ready.outputSampleRate`, 24 kHz with Pocket TTS. Each frame starts with a 4-byte unsigned little-endian response number, so late audio from a cancelled reply can be dropped.
 
 | Device → server | Data |
 |---|---|
-| `mute` | `{ muted }` |
-| `playback` | `{ response, playedMs, finished }`. Sent at the end and after a cancel |
-| `confirm` | `{ confirmationId, approve }`. A spoken yes or no works too |
+| `mute` | `{ muted }`. Muted audio is not passed to the worker |
+| `playback` | `{ response, playedMs, finished }`. Sent with `finished: true` once the audio after `response.end` has played, and after a `speech.cancel` with how much of that response was played. `playedMs` must be a finite number ≥ 0, else `bad_request`; only sentences of which audio reached the device count |
+| `confirm` | `{ confirmationId, approve }`. A spoken yes or no works too. An unknown or answered id is `error` `not_found` |
 | `end` | Close normally |
 
 | Server → device | Data |
 |---|---|
-| `ready` | `{ conversationId, outputSampleRate }` |
+| `ready` | `{ conversationId, outputSampleRate }`, then `state` `listening` |
 | `state` | `{ state: "listening" \| "thinking" \| "speaking" \| "confirming" }` |
 | `transcript` | `{ text, final, lang? }` from the user |
-| `response.start`, `response.text`, `response.end` | `{ response, text? }` |
+| `response.start`, `response.text`, `response.end` | `{ response, text? }`. `response.text` is one spoken sentence as written, before speech preparation |
 | `speech.cancel` | `{ response }`. Drop buffered audio now |
 | `tool`, `confirm`, `memory`, `sources` | As in chat |
-| `error` | `{ code, message, fatal }` |
+| `error` | `{ code, message, fatal }`. After a fatal error the server closes the socket with 1011 |
 
-One voice session per user. A new one closes the old one.
+- `response` is a number, new for each reply. After a `speech.cancel` nothing more of that number is sent. When the user talks over a spoken question, its audio is cancelled but the question stays open: the rest of the reply comes with a new `response.start`.
+- A spoken turn is a chat turn: the transcript is stored as a user message with `modality: "voice"` and answered with thinking off, with the same memory and tools. Errors of the reply come as `error` with `fatal: false` (`llm_unavailable`, `llm_timeout`, `tool_limit`, and `reply_running` when a text reply runs in the same conversation); the session goes on. Invalid messages are `error` `bad_request`, not fatal.
+- One voice session per user. A new one closes the old one. Closing the socket cancels a running reply; it is stored as interrupted with what was heard, see [voice.md](voice.md#what-is-stored).
 
 ## Voice worker socket
 
@@ -94,13 +96,13 @@ Local only, one socket per voice session, between server and worker. Same audio 
 | Server → worker | Worker → server |
 |---|---|
 | `start { lang?, voice? }` | `ready { outputSampleRate }` |
-| binary microphone audio | `speech.started`, `speech.stopped` |
+| binary microphone audio | `speech.started`, `speech.sustained`, `speech.stopped` |
 | `speak { response, segment, text, lang }`, one sentence each | `transcript { text, final, lang? }` |
 | `speak.end { response }` | binary speech audio, `segment.done { response, segment, durationMs }`, `speak.done { response }` |
 | `cancel { response }` | `error { message }` |
 
 - `start` comes first; audio before it is an `error`. `ready` comes at once; the voice loads on the TTS thread before the session's first segment. `voice` is a Pocket TTS voice, default `alba`; an unknown one is an `error` and no `ready`. `lang` (`de` or `en`) is copied into each `transcript`, because the recogniser does not report a language; without it `transcript` has no `lang`.
-- `speech.started` after 64 ms of speech (two Silero chunks in a row), so a click does not count. `speech.stopped` and then `transcript` when the turn ended: Smart Turn said finished after about 200 ms of silence, or about 600 ms of silence passed (224 and 608 ms exactly, because silence is counted in 32 ms chunks), or the utterance reached 30 s. Speech before that continues the same utterance. Nothing recognised gives `speech.stopped` without `transcript`.
+- `speech.started` after 64 ms of speech (two Silero chunks in a row), so a click does not count. `speech.sustained` once per utterance when it holds 160 ms of speech (5 chunks, not necessarily in a row): only this one interrupts Lumi, so a cough does not. `speech.stopped` and then `transcript` when the turn ended: Smart Turn said finished after about 200 ms of silence, or about 600 ms of silence passed (224 and 608 ms exactly, because silence is counted in 32 ms chunks), or the utterance reached 30 s. Speech before that continues the same utterance. Nothing recognised gives `speech.stopped` without `transcript`.
 - `transcript` is always `final: true`: the worker recognises the whole utterance once, so it sends no partial transcripts.
 - `response` is an integer from 0 to 2³²−1, never reused within a session (a cancelled number stays cancelled), and `lang` is `de` or `en`. `speak.end` comes once, after the last `speak` of the response. Each binary speech frame starts with the 4-byte unsigned little-endian `response`, like the device socket, so the server can forward it unchanged and drop late audio.
 - Segments of all sessions share one TTS thread and are synthesised one at a time, in order, so a session's first audio waits for every segment other sessions have already queued (about 0.3–0.5 s per sentence). `cancel` stops synthesis within one audio chunk (80 ms of audio), drops queued segments, and nothing more is sent for that response, not even `speak.done`. Speech is detected and reported while audio is synthesised.

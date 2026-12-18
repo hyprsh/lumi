@@ -12,6 +12,9 @@ log = logging.getLogger(__name__)
 CHUNK = 512  # Silero VAD takes 32 ms at 16 kHz
 PREROLL = 4800  # 300 ms kept from before detection, so the first sound is not cut off
 MIN_SPEECH = 2  # chunks in a row before speech counts, so a click does not start a turn; a TTS "Stopp." can give only 2
+SUSTAINED = (
+    5  # speech chunks (160 ms) before an utterance may interrupt Lumi: a cough is shorter, and 300 ms is the budget
+)
 PAUSE = 3200  # 200 ms of silence: ask Smart Turn
 TURN_END = 9600  # 600 ms of silence ends the turn when Smart Turn said "not finished" (measured in #4)
 MAX_UTTERANCE = 30 * 16000  # ends a turn that never pauses (a radio), so one call cannot hold the MLX thread long
@@ -37,6 +40,7 @@ class Listener:
         self.length = 0  # samples in the utterance
         self.silence = 0  # samples since the last speech chunk of the utterance
         self.asked = False  # Smart Turn was asked in this pause
+        self.speech = 0  # speech chunks in the utterance
         self.times: dict[str, float] = {}
 
     def feed(self, samples: np.ndarray) -> list[dict]:
@@ -62,7 +66,7 @@ class Listener:
             self.utterance = [preroll, *list(self.recent)[-MIN_SPEECH:]]
             self.length = len(preroll) + MIN_SPEECH * CHUNK
             self.recent.clear()
-            self.run, self.silence, self.asked = 0, 0, False
+            self.run, self.silence, self.asked, self.speech = 0, 0, False, MIN_SPEECH
             self.times = {"speech_end": time.perf_counter()}
             return [{"type": "speech.started"}]
 
@@ -73,7 +77,8 @@ class Listener:
         if speech:
             self.silence, self.asked = 0, False
             self.times["speech_end"] = time.perf_counter()
-            return []
+            self.speech += 1
+            return [{"type": "speech.sustained"}] if self.speech == SUSTAINED else []
         self.silence += CHUNK
         if self.silence >= PAUSE and not self.asked:
             self.asked = True

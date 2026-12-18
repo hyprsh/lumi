@@ -21,5 +21,12 @@ console.log(
     ? `Web search: ${providers.map((provider) => provider.name).join(", ")}`
     : "Web search is off: set LUMI_SEARXNG_URL or LUMI_BRAVE_KEY",
 );
-const server = startServer(db, Number(process.env.PORT ?? 3000), { llm, embed, autoFamily, search: { providers } });
+const voice = { url: process.env.LUMI_VOICE_URL ?? "ws://127.0.0.1:8090" };
+const server = startServer(db, Number(process.env.PORT ?? 3000), {
+  llm,
+  embed,
+  autoFamily,
+  search: { providers },
+  voice,
+});
 console.log(`Lumi listens on ${server.url}`);

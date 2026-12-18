@@ -3,11 +3,12 @@ import { z } from "zod";
 import { RuleError, onRevoke } from "./auth.ts";
 import { LlmError, streamChat, type LlmConfig, type LlmEvent, type ToolCall, type Usage } from "./llm.ts";
 import { currentMemoryLines, memoryLine, searchMemoriesHybrid, type Memories } from "./memory.ts";
-import { buildPrompt, contextBlock, renderMessages } from "./prompt.ts";
+import { buildPrompt, contextBlock, renderMessages, type PromptMessage } from "./prompt.ts";
 import {
   NotFoundError,
   activeContext,
   appendMessage,
+  appendToUserMessage,
   countToolRounds,
   createConversation,
   deleteConversation,
@@ -22,6 +23,7 @@ import {
   linkMemories,
   linkUrls,
   memoriesInContext,
+  type NewMessage,
   setContextMemories,
   setContextStart,
   type User,
@@ -38,7 +40,7 @@ const DECLINED = "The user declined.";
 // said. So after a no the server ends the reply itself with this sentence, in the language of the user's profile.
 // The same holds after a write that failed: it was reported as done in 5 of 16 tries.
 const CLOSING = {
-  declined: { de: "Okay, das lasse ich so.", en: "Okay, I've left that as it is." },
+  declined: { de: "Okay, dann lasse ich das.", en: "Okay, I'll leave it." },
   failed: { de: "Das hat leider nicht geklappt.", en: "Sorry, that didn't work." },
 };
 const CANCELLED = "Cancelled.";
@@ -57,13 +59,27 @@ export type ChatOptions = {
   /** Family memories are saved without asking; off until the release gate passed (docs/memory.md#family-or-private). */
   autoFamily: boolean;
   memories: Memories;
+  /** True while a voice session still plays or settles an answer in this conversation: it counts as a running reply. */
+  holds?: (userId: number, conversationId: number) => boolean;
   /** Called at the start of every turn, before its model call: background extraction yields to it. */
   onTurn?: () => void;
 };
 export type ChatRequest = { conversationId?: number; clientMessageId: string; text: string; thinking?: boolean };
 
-type Subscriber = { send: (event: string, data: unknown) => void; close: () => void };
-type Confirmation = { id: string; call: ToolCall; summary: string; answer: (approve: boolean) => void };
+export type Subscriber = {
+  send: (event: string, data: unknown) => void;
+  close: () => void;
+  /** Called after each model call with its token counts. */
+  usage?: (usage: Usage) => void;
+};
+type Confirmation = {
+  id: string;
+  call: ToolCall;
+  summary: string;
+  /** The spoken question, in `lang`. */
+  question?: (lang: "de" | "en") => string;
+  answer: (approve: boolean) => void;
+};
 type ToolResult = { content: string; untrusted: boolean; memoryIds?: number[]; urls?: string[] };
 /** The tool round in progress: the calls the model asked for, the results so far, and whether the next one runs. */
 type Round = { calls: ToolCall[]; results: ToolResult[]; running: boolean; ended?: keyof typeof CLOSING };
@@ -104,7 +120,13 @@ export function createChat(db: Database, options: ChatOptions) {
     for (const subscriber of [...reply.subscribers]) subscriber.close();
   };
 
-  function startReply(user: User, conversationId: number, userMessageId: number, thinking: boolean): Running {
+  function startReply(
+    user: User,
+    conversationId: number,
+    userMessageId: number,
+    thinking: boolean,
+    subscriber?: Subscriber,
+  ): Running {
     const reply: Running = {
       id: crypto.randomUUID(),
       userId: user.id,
@@ -113,7 +135,7 @@ export function createChat(db: Database, options: ChatOptions) {
       text: "",
       pending: "",
       controller: new AbortController(),
-      subscribers: new Set(),
+      subscribers: new Set(subscriber ? [subscriber] : []),
     };
     running.set(reply.id, reply);
     options.onTurn?.();
@@ -162,6 +184,7 @@ export function createChat(db: Database, options: ChatOptions) {
         // A cancel has already stored and announced what there was.
         if (signal.aborted) return;
         if (!done) throw new Error("The model stream ended without done");
+        for (const subscriber of reply.subscribers) subscriber.usage?.(done.usage);
         const { promptTokens, cachedTokens, completionTokens } = done.usage;
         const log = `reply ${reply.id} firstTokenMs=${firstTokenMs ?? "none"} promptTokens=${promptTokens} cachedTokens=${cachedTokens} completionTokens=${completionTokens} finishReason=${done.finishReason}`;
 
@@ -245,9 +268,9 @@ export function createChat(db: Database, options: ChatOptions) {
     const found = searchMemoriesHybrid(db, user.id, message.content, vector, CONTEXT_MEMORIES + skip.size)
       .filter((memory) => !skip.has(memory.id))
       .slice(0, CONTEXT_MEMORIES);
-    // The first line is the time; earlier memory lines of a failed attempt are replaced.
-    const timeLine = message.contextBlock.split("\n")[0] as string;
-    const block = [timeLine, ...found.map((memory) => memoryLine(memory, user.timeZone))].join("\n");
+    // The lines before the memories (time, spoken) stay; earlier memory lines of a failed attempt are replaced.
+    const head = message.contextBlock.split("\n").filter((line) => !line.startsWith("- #"));
+    const block = [...head, ...found.map((memory) => memoryLine(memory, user.timeZone))].join("\n");
     setContextMemories(
       db,
       user.id,
@@ -337,7 +360,9 @@ export function createChat(db: Database, options: ChatOptions) {
         const summary = tool.summary(args, ctx);
         const state = tool.state?.(args, ctx);
         status("waiting");
-        if (!(await confirm(reply, call, summary))) {
+        const ask = tool.question;
+        const question = ask && ((lang: "de" | "en") => ask(args, ctx, lang));
+        if (!(await confirm(reply, call, summary, question))) {
           status("declined");
           round.ended ??= "declined";
           return { content: DECLINED, untrusted: false };
@@ -377,7 +402,12 @@ export function createChat(db: Database, options: ChatOptions) {
   }
 
   /** Publishes a confirmation and waits for the user's answer. Unanswered within `confirmMs` it is declined. */
-  function confirm(reply: Running, call: ToolCall, summary: string): Promise<boolean> {
+  function confirm(
+    reply: Running,
+    call: ToolCall,
+    summary: string,
+    question: Confirmation["question"],
+  ): Promise<boolean> {
     return new Promise((resolve) => {
       const settle = (approve: boolean) => {
         clearTimeout(timer);
@@ -385,7 +415,7 @@ export function createChat(db: Database, options: ChatOptions) {
         resolve(approve);
       };
       const timer = setTimeout(() => settle(false), options.confirmMs);
-      reply.confirmation = { id: crypto.randomUUID(), call, summary, answer: settle };
+      reply.confirmation = { id: crypto.randomUUID(), call, summary, question, answer: settle };
       publish(reply, "confirm", confirmEvent(reply.confirmation));
     });
   }
@@ -404,6 +434,22 @@ export function createChat(db: Database, options: ChatOptions) {
       return true;
     }
     return false;
+  }
+
+  /** The spoken question of the user's pending confirmation, or undefined. */
+  function question(userId: number, confirmationId: string, lang: "de" | "en"): string | undefined {
+    for (const reply of running.values()) {
+      if (reply.userId === userId && reply.confirmation?.id === confirmationId)
+        return reply.confirmation.question?.(lang);
+    }
+    return undefined;
+  }
+
+  /** Fills the model server's prompt cache with this prefix by generating one token. */
+  function warmUp(messages: ReturnType<typeof buildPrompt>, thinking: boolean) {
+    Array.fromAsync(streamChat(options.llm, { messages, tools: toolSpecs, maxTokens: 1, thinking })).catch(
+      (error: unknown) => console.error(`cache warm-up failed: ${error instanceof LlmError ? error.code : "internal"}`),
+    );
   }
 
   /**
@@ -428,16 +474,24 @@ export function createChat(db: Database, options: ChatOptions) {
     }
     if (start === undefined) return;
     setContextStart(db, user.id, conversationId, start);
-    const messages = buildPrompt(user, activeContext(db, user.id, conversationId));
-    Array.fromAsync(streamChat(options.llm, { messages, tools: toolSpecs, maxTokens: 1, thinking })).catch(
-      (error: unknown) => console.error(`cache warm-up failed: ${error instanceof LlmError ? error.code : "internal"}`),
-    );
+    warmUp(buildPrompt(user, activeContext(db, user.id, conversationId)), thinking);
+  }
+
+  /** The context the next user message will see: none after a pause of IDLE_MS, see addUserMessage. */
+  function nextContext(user: User, conversationId: number, now: number): PromptMessage[] {
+    const last = lastMessageAt(db, user.id, conversationId);
+    return last !== undefined && now - last > IDLE_MS ? [] : activeContext(db, user.id, conversationId);
+  }
+
+  /** Warms the prompt cache for the next turn of a conversation, such as when a voice session opens. */
+  function warm(user: User, conversationId: number, now: number) {
+    warmUp(buildPrompt(user, nextContext(user, conversationId, now)), false);
   }
 
   /** Streams a reply as SSE. Without `reply` the stream ends after the initial events. */
   function stream(
     req: Request,
-    server: Bun.Server<undefined>,
+    server: Bun.Server<unknown>,
     deviceId: number,
     initial: [event: string, data: unknown][],
     reply?: Running,
@@ -481,13 +535,69 @@ export function createChat(db: Database, options: ChatOptions) {
     return new Response(body, { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } });
   }
 
+  /** One reply per conversation at a time, so replies stay in the order of their messages. */
+  function assertIdle(userId: number, conversationId: number) {
+    if (
+      options.holds?.(userId, conversationId) ||
+      [...running.values()].some((reply) => reply.userId === userId && reply.conversationId === conversationId)
+    ) {
+      throw new RuleError("reply_running", "A reply is still running in this conversation");
+    }
+  }
+
+  /** Stores a user message. After a pause of IDLE_MS the active context starts with it. */
+  function addUserMessage(
+    user: User,
+    conversationId: number,
+    message: Omit<NewMessage, "role" | "contextBlock">,
+    block: string,
+    now: number,
+  ) {
+    const last = lastMessageAt(db, user.id, conversationId);
+    const created = appendMessage(db, user.id, conversationId, { role: "user", ...message, contextBlock: block }, now);
+    if (last !== undefined && now - last > IDLE_MS) setContextStart(db, user.id, conversationId, created.id);
+    return created;
+  }
+
+  /** A spoken turn: the transcript becomes a voice message, answered with thinking off. Throws like `send`. */
+  function speak(
+    user: User,
+    conversationId: number,
+    text: string,
+    lang: string | undefined,
+    subscriber: Subscriber,
+    now: number,
+  ): { responseId: string; userMessageId: number } {
+    assertIdle(user.id, conversationId);
+    const message = addUserMessage(
+      user,
+      conversationId,
+      { content: text, modality: "voice", lang },
+      contextBlock(now, user.timeZone, true),
+      now,
+    );
+    const reply = startReply(user, conversationId, message.id, false, subscriber);
+    return { responseId: reply.id, userMessageId: message.id };
+  }
+
+  /**
+   * The user went on talking before hearing the reply, which was dropped: adds the new words to the same user message
+   * and answers it again. Tool rounds that ran stay, so a finished write is not repeated.
+   */
+  function extend(user: User, conversationId: number, userMessageId: number, text: string, subscriber: Subscriber) {
+    assertIdle(user.id, conversationId);
+    appendToUserMessage(db, user.id, userMessageId, ` ${text}`);
+    const reply = startReply(user, conversationId, userMessageId, false, subscriber);
+    return { responseId: reply.id, userMessageId };
+  }
+
   /**
    * `POST /api/chat`, in one synchronous step. A `clientMessageId` the user already sent is never stored again:
    * its running reply is attached to, its stored reply replayed, or after a failed attempt a reply is generated again.
    */
   function send(
     req: Request,
-    server: Bun.Server<undefined>,
+    server: Bun.Server<unknown>,
     user: User,
     deviceId: number,
     body: ChatRequest,
@@ -529,13 +639,7 @@ export function createChat(db: Database, options: ChatOptions) {
       const reply = startReply(user, existing.conversationId, existing.id, thinking);
       return stream(req, server, deviceId, [["start", { ...start, responseId: reply.id }]], reply);
     }
-    // One reply per conversation at a time, so replies stay in the order of their messages.
-    if (
-      [...running.values()].some((reply) => reply.userId === user.id && reply.conversationId === body.conversationId)
-    ) {
-      throw new RuleError("reply_running", "A reply is still running in this conversation");
-    }
-
+    if (body.conversationId !== undefined) assertIdle(user.id, body.conversationId);
     const message = db.transaction(() => {
       if (body.conversationId !== undefined && !getConversation(db, user.id, body.conversationId)) {
         throw new NotFoundError();
@@ -543,21 +647,8 @@ export function createChat(db: Database, options: ChatOptions) {
       const conversationId =
         body.conversationId ??
         createConversation(db, user.id, [...body.text.trim()].slice(0, TITLE_LENGTH).join(""), now).id;
-      const last = lastMessageAt(db, user.id, conversationId);
-      const created = appendMessage(
-        db,
-        user.id,
-        conversationId,
-        {
-          role: "user",
-          content: body.text,
-          clientMessageId: body.clientMessageId,
-          contextBlock: contextBlock(now, user.timeZone),
-        },
-        now,
-      );
-      if (last !== undefined && now - last > IDLE_MS) setContextStart(db, user.id, conversationId, created.id);
-      return created;
+      const message = { content: body.text, clientMessageId: body.clientMessageId };
+      return addUserMessage(user, conversationId, message, contextBlock(now, user.timeZone), now);
     })();
     const reply = startReply(user, message.conversationId, message.id, thinking);
     const start = { conversationId: message.conversationId, userMessageId: message.id, responseId: reply.id };
@@ -573,15 +664,17 @@ export function createChat(db: Database, options: ChatOptions) {
     if (!reply || reply.userId !== userId) return false;
     reply.controller.abort();
     reply.confirmation?.answer(false);
-    // A round in which a tool finished or started is kept, so a write that may have happened leaves its trace.
-    if (reply.round && (reply.round.results.length > 0 || reply.round.running)) storeRound(reply, reply.round);
-    const messageId = appendMessage(
-      db,
-      userId,
-      reply.conversationId,
-      { role: "assistant", content: reply.pending, responseId, interrupted: true, untrusted: contextUntrusted(reply) },
-      options.clock(),
-    ).id;
+    let messageId: number | null = null;
+    try {
+      // A round in which a tool finished or started is kept, so a write that may have happened leaves its trace.
+      if (reply.round && (reply.round.results.length > 0 || reply.round.running)) storeRound(reply, reply.round);
+      const message = { role: "assistant", content: reply.pending, responseId, interrupted: true } as const;
+      const untrusted = contextUntrusted(reply);
+      messageId = appendMessage(db, userId, reply.conversationId, { ...message, untrusted }, options.clock()).id;
+    } catch (error) {
+      // The conversation was deleted (with its user): nothing to store, but the reply still ends.
+      if (!(error instanceof NotFoundError)) throw error;
+    }
     finish(reply, "done", { messageId, finishReason: "cancelled" });
     console.log(`reply ${responseId} finishReason=cancelled`);
     return true;
@@ -598,5 +691,5 @@ export function createChat(db: Database, options: ChatOptions) {
     return deleteConversation(db, userId, conversationId);
   }
 
-  return { send, cancel, remove, answer, busy: () => running.size > 0 };
+  return { send, speak, extend, warm, cancel, remove, answer, question, busy: () => running.size > 0 };
 }

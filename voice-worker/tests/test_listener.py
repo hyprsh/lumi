@@ -24,7 +24,7 @@ def types(events: list[tuple[int, dict]]) -> list[str]:
 def test_a_turn_reports_start_stop_and_one_final_transcript():
     fake = FakeListening()
     events = feed_in_frames(listen(fake, "de"), np.concatenate([quiet(1000), tone(500), quiet(1000)]))
-    assert types(events) == ["speech.started", "speech.stopped", "transcript"]
+    assert types(events) == ["speech.started", "speech.sustained", "speech.stopped", "transcript"]
     assert events[-1][1] == {"type": "transcript", "text": "words at 0.50", "final": True, "lang": "de"}
 
 
@@ -56,14 +56,14 @@ def test_when_smart_turn_says_not_finished_the_turn_ends_after_600_ms():
     ended_at = events[-1][0] - len(tone(1024))
     assert fake.turn_calls == 1
     assert 9600 <= ended_at < 9600 + 512 + 320, ended_at
-    assert types(events) == ["speech.started", "speech.stopped", "transcript"]
+    assert types(events) == ["speech.started", "speech.sustained", "speech.stopped", "transcript"]
 
 
 def test_speaking_again_before_the_turn_ended_continues_the_utterance():
     fake = FakeListening(finished=False)
     audio = np.concatenate([tone(500), quiet(400), tone(500, 0.7), quiet(1000)])
     events = feed_in_frames(listen(fake), audio)
-    assert types(events) == ["speech.started", "speech.stopped", "transcript"]
+    assert types(events) == ["speech.started", "speech.sustained", "speech.stopped", "transcript"]
     assert fake.turn_calls == 2  # asked once in each pause
     assert events[-1][1]["text"] == "words at 0.70"  # one transcript for both parts
 
@@ -93,7 +93,7 @@ def test_nothing_recognised_gives_no_transcript():
     fake = FakeListening()
     fake.recognise = lambda audio: " "
     events = feed_in_frames(listen(fake), np.concatenate([tone(500), quiet(1000)]))
-    assert types(events) == ["speech.started", "speech.stopped"]
+    assert types(events) == ["speech.started", "speech.sustained", "speech.stopped"]
 
 
 def test_the_vad_starts_fresh_after_each_turn_and_every_5_s_without_speech():
@@ -114,6 +114,34 @@ def test_smart_turn_hears_only_the_last_8_s():
 def test_an_utterance_ends_after_30_s_without_a_pause():
     fake = FakeListening()
     events = feed_in_frames(listen(fake), tone(40_000))
-    assert types(events) == ["speech.started", "speech.stopped", "transcript", "speech.started"]
+    assert types(events) == [
+        "speech.started",
+        "speech.sustained",
+        "speech.stopped",
+        "transcript",
+        "speech.started",
+        "speech.sustained",
+    ]
     assert len(fake.heard[0]) <= 30 * 16000
-    assert events[1][0] <= 30 * 16000 + 320
+    assert events[2][0] <= 30 * 16000 + 320
+
+
+def test_speech_is_sustained_once_per_utterance_after_160_ms_of_speech():
+    fake = FakeListening(finished=False)
+    listener = listen(fake)
+    events = feed_in_frames(listener, np.concatenate([tone(512), quiet(300), tone(500), quiet(1000)]), frame=512)
+    assert types(events) == ["speech.started", "speech.sustained", "speech.stopped", "transcript"]
+    assert events[0][0] == 2 * 512 and events[1][0] == 5 * 512  # 64 ms, then 160 ms of speech chunks
+
+
+def test_speech_with_a_pause_counts_all_its_speech_chunks():
+    fake = FakeListening(finished=False)
+    audio = np.concatenate([tone(96), quiet(128), tone(64), quiet(1000)])  # 3 + 2 speech chunks
+    events = feed_in_frames(listen(fake), audio, frame=512)
+    assert types(events) == ["speech.started", "speech.sustained", "speech.stopped", "transcript"]
+
+
+def test_short_speech_is_not_sustained():
+    fake = FakeListening()
+    events = feed_in_frames(listen(fake), np.concatenate([tone(128), quiet(1000)]), frame=512)  # 4 chunks
+    assert types(events) == ["speech.started", "speech.stopped", "transcript"]
