@@ -29,6 +29,12 @@ final class AppState {
         section = .talk
     }
 
+    /// Deletes a chat on the server and drops what the app kept of it; a failure changes nothing.
+    func delete(chat id: Int) async throws {
+        try await chats.delete(id)
+        if talk.conversationId == id { talk.show(conversation: nil) }
+    }
+
     /// Talk's Chat button: the same conversation as text.
     func openChat(_ conversationId: Int) {
         chatsPath = [.conversation(id: conversationId, title: nil)]

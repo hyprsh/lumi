@@ -9,8 +9,8 @@ struct ChatsView: View {
     @Environment(\.locale) private var locale
     @State private var conversations: [ConversationSummary]?
     @State private var loadError: String?
-    @State private var pendingDelete: ConversationSummary?
-    /// A refresh or delete that failed while the list is shown.
+    @State private var pendingDelete: Int?
+    /// A refresh that failed while the list is shown.
     @State private var failure: Failure?
 
     struct Failure {
@@ -41,7 +41,7 @@ struct ChatsView: View {
                             // Not the destructive role: that removes the row before the question is answered.
                             .swipeActions {
                                 Button {
-                                    pendingDelete = conversation
+                                    pendingDelete = conversation.id
                                 } label: {
                                     Label("Delete", systemImage: "trash")
                                 }
@@ -66,17 +66,7 @@ struct ChatsView: View {
             }
             .task { await load() }
             .refreshable { await load() }
-            .confirmationDialog(
-                "Delete This Chat?", isPresented: $pendingDelete.isPresent(), titleVisibility: .visible,
-                presenting: pendingDelete
-            ) { conversation in
-                Button("Delete Chat", role: .destructive) {
-                    Task { await delete(conversation) }
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: { _ in
-                Text("The chat and its messages will be gone. What Lumi remembered from it stays in Memories.")
-            }
+            .chatDeletion($pendingDelete, onDeleted: deleted)
             .alert(failure?.title ?? "", isPresented: $failure.isPresent(), presenting: failure) { _ in
                 Button("OK") {}
             } message: { failure in
@@ -85,9 +75,11 @@ struct ChatsView: View {
             .navigationDestination(for: Route.self) { route in
                 switch route {
                 case .conversation(let id, let title, let running):
-                    ChatView(model: app.chats.chat(id), title: title, running: running)
+                    ChatView(
+                        model: app.chats.chat(id), title: title, running: running,
+                        onDeleted: deleted)
                 case .new(let key):
-                    ChatView(model: app.chats.newChat(key), title: nil, running: nil)
+                    ChatView(model: app.chats.newChat(key), title: nil, running: nil, onDeleted: deleted)
                 }
             }
         }
@@ -132,6 +124,11 @@ struct ChatsView: View {
         }
     }
 
+    /// The chat is gone from the server: its row goes.
+    private func deleted(_ id: Int) {
+        conversations?.removeAll { $0.id == id }
+    }
+
     /// A 401 unpairs inside `DeviceSession.call`; a cancelled load (the screen closed) shows nothing.
     private func load() async {
         do {
@@ -144,19 +141,6 @@ struct ChatsView: View {
             if conversations != nil {
                 failure = Failure(title: String(localized: "Can’t Load Chats"), message: error.userMessage)
             }
-        }
-    }
-
-    private func delete(_ conversation: ConversationSummary) async {
-        do {
-            try await device.call { try await $0.deleteConversation(conversation.id) }
-            app.chats.remove(conversation.id)
-            if app.talk.conversationId == conversation.id { app.talk.show(conversation: nil) }
-            conversations?.removeAll { $0.id == conversation.id }
-        } catch APIError.cancelled, APIError.unauthorized {
-            return
-        } catch {
-            failure = Failure(title: String(localized: "Couldn’t Delete the Chat"), message: error.userMessage)
         }
     }
 }

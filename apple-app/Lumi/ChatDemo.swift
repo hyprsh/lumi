@@ -14,6 +14,9 @@
             UserDefaults.standard.string(forKey: "chatDemo").flatMap(ChatDemo.init)
         }
 
+        /// `-chatDemoDelete YES` opens the delete question at once, for a screenshot (a menu cannot be opened from outside).
+        static var asksToDelete: Bool { UserDefaults.standard.bool(forKey: "chatDemoDelete") }
+
         @MainActor static func device() -> DeviceSession {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [DemoChatServer.self]
