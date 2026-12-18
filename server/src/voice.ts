@@ -6,6 +6,7 @@ import { RuleError, onRevoke } from "./auth.ts";
 import type { createChat, Subscriber } from "./chat.ts";
 import type { Usage } from "./llm.ts";
 import { createSplitter, prepareForSpeech, sentenceLanguage, yesOrNo } from "./speech-text.ts";
+import { spell } from "./swiss.ts";
 import {
   NotFoundError,
   createConversation,
@@ -195,9 +196,11 @@ export function createVoice(db: Database, chat: Chat, options: VoiceOptions & { 
     }
 
     /** Speaks one piece of text. `end` is where it ends in the reply's text, if it belongs to it. Returns its segment. */
-    function say(t: Turn, text: string, end?: number) {
+    function say(t: Turn, written: string, end?: number) {
+      // Reply text already is without ß for a de-CH user; questions and fixed sentences become so here.
+      const text = spell(user, written);
       const sentenceLang = sentenceLanguage(text, lang);
-      const spoken = prepareForSpeech(text, sentenceLang);
+      const spoken = prepareForSpeech(text, sentenceLang, user.locale);
       if (!spoken) return undefined;
       const segment = t.segments.push({ end }) - 1;
       toWorker({ type: "speak", response: t.number, segment, text: spoken, lang: sentenceLang });
@@ -415,7 +418,9 @@ export function createVoice(db: Database, chat: Chat, options: VoiceOptions & { 
     }
 
     /** A final transcript from the worker. */
-    function heard(text: string, transcriptLang: string | undefined) {
+    function heard(recognised: string, transcriptLang: string | undefined) {
+      // The recogniser writes ß itself: a de-CH user's words are shown, stored and answered with ss.
+      const text = spell(user, recognised);
       if (!/\p{L}/u.test(text)) return;
       const t = turn;
       if (state === "confirming" && t?.question) {

@@ -95,7 +95,8 @@ const flat = (text: string) => text.replace(/\s+/g, " ").trim();
 const clip = (text: string, length: number) =>
   [...text].length > length ? `${[...text].slice(0, length).join("")}…` : text;
 /** Content compared for duplicates. */
-const same = (text: string) => flat(text.normalize("NFC")).toLowerCase();
+// ß and ss are the same: a de-CH user's memories are stored with ss, a relative's or older ones with ß.
+const same = (text: string) => flat(text.normalize("NFC")).toLowerCase().replaceAll("ß", "ss");
 
 function relatedLine(memory: Memory): string {
   const tags = memory.tags.length > 0 ? ` (tags: ${memory.tags.join(", ")})` : "";

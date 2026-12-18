@@ -1,3 +1,4 @@
+import { defaultLocale } from "./auth.ts";
 import { openDatabase } from "./db.ts";
 import { chatCheck, createHealth, embedCheck, voiceCheck } from "./health.ts";
 import { startServer } from "./server.ts";
@@ -23,12 +24,14 @@ console.log(
     : "Web search is off: set LUMI_SEARXNG_URL or LUMI_BRAVE_KEY",
 );
 const voice = { url: process.env.LUMI_VOICE_URL ?? "ws://127.0.0.1:8090" };
+const locale = defaultLocale();
 const server = startServer(db, Number(process.env.PORT ?? 3000), {
   llm,
   embed,
   autoFamily,
   search: { providers },
   voice,
+  locale,
   health: (busy) =>
     createHealth({
       checks: { llm: chatCheck(llm), embed: embedCheck(embed), voice: voiceCheck(voice.url) },

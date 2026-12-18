@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createSplitter, prepareForSpeech, sentenceLanguage, yesOrNo } from "../src/speech-text.ts";
+import { swiss } from "../src/swiss.ts";
 
 /** All sentences (no sentence waits for the next unless `minWords` says so) from feeding `text` in the given pieces, then flushing. */
 function split(text: string, pieces: string[] = [text], minWords = 1): string[] {
@@ -1127,5 +1128,87 @@ describe("found in review", () => {
     for (const char of `Ende.${"”".repeat(100_000)}`) splitter.push(char);
     splitter.flush();
     expect(performance.now() - started).toBeLessThan(1000);
+  });
+});
+
+// Swiss Standard German (issue #72): amounts in francs, apostrophe thousands, number words with ss.
+const swissCases: ["de" | "en", string, string][] = [
+  ["de", "Das kostet CHF 12.90.", "Das kostet zwölf Franken neunzig."],
+  ["de", "Das kostet 12.90 CHF.", "Das kostet zwölf Franken neunzig."],
+  ["de", "Das kostet CHF12.90.", "Das kostet zwölf Franken neunzig."],
+  ["de", "Das kostet Fr. 12.90.", "Das kostet zwölf Franken neunzig."],
+  ["de", "Das kostet Fr. 5.–.", "Das kostet fünf Franken."],
+  ["de", "Das kostet Fr. 5.-.", "Das kostet fünf Franken."],
+  ["de", "Das kostet 5.– Fr.", "Das kostet fünf Franken."],
+  ["de", "Es kostet 5.– Fr. pro Stück.", "Es kostet fünf Franken pro Stück."],
+  ["de", "Das kostet 12.90 Franken.", "Das kostet zwölf Franken neunzig."],
+  ["de", "Das kostet sFr. 3.50.", "Das kostet drei Franken fünfzig."],
+  ["de", "Das kostet SFr. 3.50.", "Das kostet drei Franken fünfzig."],
+  ["de", "Das kostet 12,90 CHF.", "Das kostet zwölf Franken neunzig."],
+  ["de", "Das kostet 50 Rp.", "Das kostet fünfzig Rappen."],
+  ["de", "Das kostet 50 Rp. pro Stück.", "Das kostet fünfzig Rappen pro Stück."],
+  ["de", "Das kostet 0.50 CHF.", "Das kostet fünfzig Rappen."],
+  ["de", "Das kostet CHF 0.05.", "Das kostet fünf Rappen."],
+  ["de", "Das kostet CHF 12.05.", "Das kostet zwölf Franken fünf."],
+  ["de", "Das kostet CHF 12.00.", "Das kostet zwölf Franken."],
+  ["de", "Das kostet CHF 12.", "Das kostet zwölf Franken."],
+  ["de", "Das kostet CHF 1.", "Das kostet ein Franken."],
+  ["de", "Total CHF 1'250.–", "Total eintausendzweihundertfünfzig Franken"],
+  ["de", "Das macht CHF 1’250.50.", "Das macht eintausendzweihundertfünfzig Franken fünfzig."],
+  ["de", "Das Haus kostet CHF 1'250'000.", "Das Haus kostet eine Million zweihundertfünfzigtausend Franken."],
+  ["de", "Die Stadt hat 1'250 Einwohner.", "Die Stadt hat eintausendzweihundertfünfzig Einwohner."],
+  ["de", "Die Stadt hat 1’250 Einwohner.", "Die Stadt hat eintausendzweihundertfünfzig Einwohner."],
+  ["de", "Es sind 12'345.50 Liter.", "Es sind zwölftausenddreihundertfünfundvierzig Komma fünfzig Liter."],
+  ["de", "Es sind 1’000’000 Sterne.", "Es sind eine Million Sterne."],
+  ["de", "Der Weg ist 3.5 km lang.", "Der Weg ist drei Komma fünf Kilometer lang."],
+  ["de", "Der Wert ist 2.75.", "Der Wert ist zwei Komma fünfundsiebzig."],
+  ["de", "Es sind 30 Grad, d.h. heiß.", "Es sind dreissig Grad, das heisst heiss."],
+  ["de", "Am 31. Mai kostet es CHF 35.–.", "Am einunddreissigsten Mai kostet es fünfunddreissig Franken."],
+  ["de", "Um 7.30 Uhr kostet der Kaffee Fr. 4.20.", "Um sieben Uhr dreissig kostet der Kaffee vier Franken zwanzig."],
+  ["de", "Fr. Müller zahlt Fr. 20.–.", "Frau Müller zahlt zwanzig Franken."],
+  ["de", "Das kostet 2.50 €.", "Das kostet zwei Euro fünfzig."],
+  ["en", "It costs CHF 12.90.", "It costs twelve francs ninety."],
+  ["en", "It costs Fr. 5.–.", "It costs five francs."],
+  ["en", "It costs 1 CHF.", "It costs one franc."],
+  ["en", "It costs 0.50 CHF.", "It costs fifty rappen."],
+  ["en", "It costs CHF 1'250.50.", "It costs one thousand two hundred fifty francs fifty."],
+  ["en", "The town has 1'250 people.", "The town has one thousand two hundred fifty people."],
+  ["en", "It is 3.5 km and 30 degrees.", "It is three point five kilometres and thirty degrees."],
+];
+
+describe("prepareForSpeech: Swiss Standard German", () => {
+  test.each(swissCases)("de-CH %s %j", (lang, text, expected) => {
+    expect(prepareForSpeech(text, lang, "de-CH")).toBe(expected);
+  });
+
+  test("other locales read the same texts exactly as without a locale", () => {
+    for (const [lang, text] of swissCases) {
+      expect(prepareForSpeech(text, lang, "de-DE")).toBe(prepareForSpeech(text, lang));
+      expect(prepareForSpeech(text, lang, "en-GB")).toBe(prepareForSpeech(text, lang));
+    }
+  });
+
+  test("no ß and no digit reaches the voice", () => {
+    for (const [lang, text] of swissCases) expect(prepareForSpeech(text, lang, "de-CH")).not.toMatch(/[ßẞ\d]/);
+  });
+});
+
+describe("prepareForSpeech: Swiss amounts next to other sentences and dates", () => {
+  test.each([
+    ["Das kostet 3.50 Fr. Danach gehen wir heim.", "Das kostet drei Franken fünfzig. Danach gehen wir heim."],
+    ["Das kostet 12.– Fr. Danach gehen wir heim.", "Das kostet zwölf Franken. Danach gehen wir heim."],
+    ["Das sind 50 Rp. Danach gehen wir heim.", "Das sind fünfzig Rappen. Danach gehen wir heim."],
+    ["Es kostet 3.50 Fr. pro Stück.", "Es kostet drei Franken fünfzig pro Stück."],
+    ["Das kostet Fr. 12.50.", "Das kostet zwölf Franken fünfzig."],
+    ["Das kostet Fr. 5.10.", "Das kostet fünf Franken zehn."],
+  ])("de-CH %j", (text, expected) => {
+    expect(prepareForSpeech(text, "de", "de-CH")).toBe(expected);
+  });
+
+  test("Fr. before a date is Friday, not francs", () => {
+    for (const text of ["Am Fr. 12.12. geht es los, sagt sie.", "Am Fr. 3.4.2027 geht es los."]) {
+      expect(prepareForSpeech(text, "de", "de-CH")).toBe(swiss(prepareForSpeech(text, "de")));
+      expect(prepareForSpeech(text, "de", "de-CH")).not.toContain("Franken");
+    }
   });
 });

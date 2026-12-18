@@ -18,6 +18,7 @@ import {
 } from "./store.ts";
 import { allowedWords, privateWords, protectedWords } from "./private-words.ts";
 import { FetchError, fetchPage, type FetchOptions } from "./web-fetch.ts";
+import { spell } from "./swiss.ts";
 import { searchWeb, type SearchProvider } from "./web-search.ts";
 
 /** Built by the server from the authenticated user. The model never supplies a user. */
@@ -134,7 +135,7 @@ const ask = (lang: "de" | "en", de: string, en: string, text?: string) => {
 const memoryId = z.number().int().positive().describe("The memory's id");
 const memoryEvent = (ctx: ToolContext, memory: Memory | { id: number }, action: string) =>
   ctx.publish("memory", {
-    memory: "content" in memory ? memoryJson(memory, ctx.user.id) : memory,
+    memory: "content" in memory ? memoryJson(memory, ctx.user) : memory,
     action,
   });
 /** Content, tags and scope of the visible memory, for the `state` hook. */
@@ -344,7 +345,9 @@ export const webSearchTool = ({ providers, timeoutMs }: { providers: SearchProvi
         : "For that, I'd have to send something private about you to a search engine. Should I search anyway?",
     run: async (ctx, { query, lang }) => {
       const found = await searchWeb(providers, query, lang, { timeoutMs, signal: ctx.signal });
-      ctx.publish("sources", { query, items: found.map(({ title, url }) => ({ title, url })) });
+      // Shown as the user spells it; a URL is an address and stays as it is.
+      const items = found.map(({ title, url }) => ({ title: spell(ctx.user, title), url }));
+      ctx.publish("sources", { query: spell(ctx.user, query), items });
       if (found.length === 0) return "No results.";
       const list = found.map((r, i) => `[${i + 1}] ${r.title}\n${r.url}\n${r.snippet}`).join("\n\n");
       return { content: `Query: ${query}\n\n${list}`, urls: found.map((r) => r.url) };
@@ -406,7 +409,7 @@ export const webFetchTool = (options: FetchOptions = {}) =>
         if (error instanceof FetchError) console.error(`web fetch: failed: ${error.code}`);
         throw error;
       }
-      ctx.publish("sources", { items: [{ title: page.title, url: page.url }] });
+      ctx.publish("sources", { items: [{ title: spell(ctx.user, page.title), url: page.url }] });
       return `Title: ${page.title}\nURL: ${page.url}\n\n${page.text}`;
     },
   });

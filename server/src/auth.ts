@@ -8,6 +8,22 @@ const LAST_SEEN_INTERVAL_MS = 60_000;
 
 export type Device = { id: number; name: string; platform: string; lastSeenAt: number | null };
 
+/** True for a locale Intl knows. Intl accepts unknown locales silently, so this checks by hand. */
+export function validLocale(locale: string): boolean {
+  try {
+    return Intl.DateTimeFormat.supportedLocalesOf(locale).length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/** The locale of new users without one: `LUMI_LOCALE`, default de-DE. Throws on an invalid locale. */
+export function defaultLocale(value = process.env.LUMI_LOCALE): string {
+  if (!value) return "de-DE";
+  if (!validLocale(value)) throw new Error(`LUMI_LOCALE is not a valid locale: ${value}`);
+  return value;
+}
+
 /** A refused action with a code the API passes on to the app. */
 export class RuleError extends Error {
   constructor(

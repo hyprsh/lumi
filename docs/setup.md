@@ -6,8 +6,9 @@
 ./verify                 # all checks, also what CI runs
 ./verify server          # or voice-worker
 cd server && ./node_modules/.bin/bun start        # http://127.0.0.1:3000
-cd server && LUMI_URL=https://lumi.example.ts.net ./node_modules/.bin/bun run admin:create Anna   # first admin: prints pairing code and QR
+cd server && LUMI_URL=https://lumi.example.ts.net ./node_modules/.bin/bun run admin:create Anna   # first admin: prints pairing code and QR (`admin:create Anna de-CH` for another locale)
 cd server && LUMI_URL=https://lumi.example.ts.net ./node_modules/.bin/bun run admin:pair Anna   # new code for an existing user (replaces its unused code; `admin:pair Anna <id>` if two share a name)
+cd server && ./node_modules/.bin/bun run admin:locale Anna de-CH   # switch an existing user's locale (`admin:locale Anna de-CH <id>` if two share a name)
 cd server && ./node_modules/.bin/bun fmt          # format
 open http://127.0.0.1:3000/                      # browser test page, see voice.md
 cd voice-worker && uv run ruff format             # format
@@ -15,7 +16,7 @@ cd voice-worker && HF_HUB_OFFLINE=1 uv run python -m voice_worker   # ws://127.0
 cd voice-worker && HF_HUB_OFFLINE=1 uv run pytest -m models -s      # real models, about 2 min, prints timings
 ```
 
-`LUMI_URL` is the address the apps use to reach the server (needed for pairing links). `LUMI_DB` is the SQLite file, default `server/lumi.sqlite`. `LUMI_LLM_URL` is the OpenAI-compatible model server, default `http://127.0.0.1:8081/v1`. `LUMI_LLM_MODEL` is the model name it serves; the server refuses to start without it. `LUMI_EMBED_URL` is the OpenAI-compatible embedding server, default `http://127.0.0.1:8082/v1`, and `LUMI_EMBED_MODEL` its model name, also required. `bun run eval:memory` measures memory search against that server with the invented set in `server/eval/memories.json`; it is not part of `./verify`. `LUMI_AUTO_FAMILY=1` turns on automatic family saves; the owner turns it on only after `bun run eval:judge` passed with the current model and prompt (see [memory.md](memory.md#family-or-private)).
+`LUMI_URL` is the address the apps use to reach the server (needed for pairing links). `LUMI_DB` is the SQLite file, default `server/lumi.sqlite`. `admin:create` and `admin:pair` print the user's locale and the database's absolute path, because run in another folder `admin:create` silently creates a new database; `admin:pair` and `admin:locale` refuse a missing one. `LUMI_LOCALE` is the locale of new users from `admin:create` and `POST /api/users` when none is given, default `de-DE`; `de-CH` writes Swiss Standard German ([api.md](api.md#http)). An invalid value stops the server and the command. `LUMI_LLM_URL` is the OpenAI-compatible model server, default `http://127.0.0.1:8081/v1`. `LUMI_LLM_MODEL` is the model name it serves; the server refuses to start without it. `LUMI_EMBED_URL` is the OpenAI-compatible embedding server, default `http://127.0.0.1:8082/v1`, and `LUMI_EMBED_MODEL` its model name, also required. `bun run eval:memory` measures memory search against that server with the invented set in `server/eval/memories.json`; it is not part of `./verify`. `LUMI_AUTO_FAMILY=1` turns on automatic family saves; the owner turns it on only after `bun run eval:judge` passed with the current model and prompt (see [memory.md](memory.md#family-or-private)).
 
 `LUMI_SEARXNG_URL` (the local value is `http://127.0.0.1:8888`) and `LUMI_BRAVE_KEY` turn on web search: each one that is set enables its provider, and with neither there is no `web_search` tool. `bun run eval:websearch` checks with the real model, against a fake provider, that queries carry no private facts the user did not say (`server/eval/websearch.json`); it is not part of `./verify`.
 

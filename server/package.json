@@ -7,6 +7,7 @@
     "start": "bun src/main.ts",
     "admin:create": "bun src/admin-create.ts",
     "admin:pair": "bun src/admin-pair.ts",
+    "admin:locale": "bun src/admin-locale.ts",
     "eval:memory": "bun eval/memory.ts",
     "eval:extract": "bun eval/extract.ts",
     "eval:judge": "bun eval/judge.ts",
