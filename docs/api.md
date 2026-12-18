@@ -26,7 +26,7 @@ Contract between the app and the server. Draft until M1 is finished. Change this
 | `POST /api/confirmations/:id` | `{ approve: boolean }` for a pending tool call, `204`. Only the owner of the reply, and only once: someone else's, an unknown or an answered id is `404` |
 | `GET /api/memories?scope=&tag=&q=` | Family memories and the caller's own, newest first. `scope` is `family` or `user` (own private), `tag` can be repeated and all must match, `q` searches by keyword only, best first |
 | `POST /api/memories` | `{ content, scope, tags?, sensitive? }` → `201` with the memory. At most 5 tags, stored trimmed and lower-case |
-| `PATCH /api/memories/:id`, `DELETE /api/memories/:id` | `{ content?, scope?, tags? }` → the memory; delete is `204`. Any member may edit or delete a family memory; making it private is `403` for anyone but its author |
+| `PATCH /api/memories/:id`, `DELETE /api/memories/:id` | `{ content?, scope?, tags?, suggestedScope? }` → the memory; delete is `204`. `suggestedScope` accepts only `null`, which dismisses the suggestion to share. Any member may edit or delete a family memory; making it private is `403` for anyone but its author |
 | `GET /api/memories/tags?scope=` | `[{ tag, count }]` over the visible memories, most used first |
 | `GET, POST /api/lists`, `PATCH, DELETE /api/lists/:id` | M3 |
 | `GET, POST /api/reminders`, `PATCH, DELETE /api/reminders/:id` | M3 |
@@ -35,7 +35,7 @@ Contract between the app and the server. Draft until M1 is finished. Change this
 | `PUT /api/devices/current/push` | APNs token and environment, push-to-start token, encryption key. M3 |
 | `PUT, DELETE /api/live-activities/:id` | Update token of one activity, or report that it ended. M3 |
 
-A **memory** is `{ id, scope, mine, content, previousContent, sensitive, tags, createdBy, updatedAt }`, in the memory routes, `GET /api/search` and the `memory` event. `mine` is true if the caller owns it. Never the embedding or the owner's id. Someone else's private memory is `404` everywhere.
+A **memory** is `{ id, scope, mine, content, previousContent, sensitive, suggestedScope, tags, createdBy, updatedAt }`, in the memory routes, `GET /api/search` and the `memory` event. `mine` is true if the caller owns it. `suggestedScope` is `"family"` while the extractor suggests sharing a private memory, otherwise `null`, and always `null` for anyone but the owner; sharing it, editing its content or dismissing it clears it. Never the embedding or the owner's id. Someone else's private memory is `404` everywhere.
 
 ## Chat stream
 
@@ -47,7 +47,7 @@ A **memory** is `{ id, scope, mine, content, previousContent, sensitive, tags, c
 | `delta` | `{ text }` |
 | `tool` | `{ id, name, status }`. Each call ends with `done`, `error` (unknown tool, invalid arguments, failed, or over the limit) or `declined`. Before that comes `running` if it runs, and `waiting` if it needs a confirmation |
 | `confirm` | `{ confirmationId, tool, summary }`. The stream stays open until the user answers or it times out |
-| `memory` | `{ memory, action, suggestFamily }` after a memory tool changed something. `action` is `saved`, `updated`, `deleted` (then `memory` is only `{ id }`) or `shared` (also for making it private). With `suggestFamily`, the app offers to share it |
+| `memory` | `{ memory, action }` after a memory tool changed something. `action` is `saved`, `updated`, `deleted` (then `memory` is only `{ id }`) or `shared` (also for making it private). The memory's `suggestedScope` tells the app to offer sharing it |
 | `sources` | `{ items: [{ title, url }] }` |
 | `done` | `{ messageId, finishReason }` |
 | `error` | `{ code, message }` |

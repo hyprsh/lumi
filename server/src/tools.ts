@@ -23,6 +23,8 @@ export type ToolContext = {
   userMessageId: number;
   signal: AbortSignal;
   clock: () => number;
+  /** Family memories are saved without asking. */
+  autoFamily: boolean;
   memories: Memories;
   /** Sends an event to the reply's stream. */
   publish: (event: string, data: unknown) => void;
@@ -111,7 +113,6 @@ const memoryEvent = (ctx: ToolContext, memory: Memory | { id: number }, action: 
   ctx.publish("memory", {
     memory: "content" in memory ? memoryJson(memory, ctx.user.id) : memory,
     action,
-    suggestFamily: false,
   });
 /** Content, tags and scope of the visible memory, for the `state` hook. */
 const memoryState = ({ id }: { id: number }, ctx: ToolContext) => {
@@ -149,7 +150,13 @@ export const saveMemory = defineTool({
     sensitive: z.boolean().optional().describe("Health, money, relationships, conflicts, work, beliefs, surprises"),
   }),
   writes: true,
-  summary: ({ content, scope, sensitive }) => `Save memory (${sensitive ? "user" : scope}): "${clip(content)}"`,
+  // Until automatic family saves are on, a family memory is saved only after the user saw its exact text and tags.
+  confirm: ({ scope, sensitive }, ctx) => scope === "family" && !sensitive && !ctx.autoFamily,
+  summary: ({ content, scope, tags, sensitive }) => {
+    if (sensitive || scope === "user") return `Save memory (user): "${clip(content)}"`;
+    const shown = normalizeTags(tags ?? []);
+    return `Save memory (family): "${content}"${shown.length > 0 ? ` (tags: ${shown.join(", ")})` : ""}`;
+  },
   run: (ctx, { content, scope, tags, sensitive }) => {
     const memory = createMemory(
       ctx.db,
@@ -176,10 +183,17 @@ export const updateMemoryTool = defineTool({
   description: "Correct the text of a saved memory, by its id.",
   parameters: z.object({ id: memoryId, content: z.string().trim().min(1).describe("The new text") }),
   writes: true,
+  // Until automatic family saves are on, new family text is saved only after the user saw it in full.
+  confirm: ({ id }, ctx) => !ctx.autoFamily && getMemory(ctx.db, ctx.user.id, id)?.scope === "family",
   state: memoryState,
   summary: ({ id, content }, ctx) => {
     const memory = getMemory(ctx.db, ctx.user.id, id);
-    return memory ? `Update memory #${id}: "${clip(memory.content)}" → "${clip(content)}"` : NOT_FOUND;
+    if (!memory) return NOT_FOUND;
+    if (memory.scope === "family" && !ctx.autoFamily) {
+      const tags = memory.tags.length > 0 ? ` (tags: ${memory.tags.join(", ")})` : "";
+      return `Update memory #${id}: "${clip(memory.content)}" → "${content}"${tags}`;
+    }
+    return `Update memory #${id}: "${clip(memory.content)}" → "${clip(content)}"`;
   },
   run: (ctx, { id, content }) => {
     let memory: Memory;
@@ -221,8 +235,9 @@ export const shareMemory = defineTool({
     scope: z.enum(["family", "user"]).describe("family to share, user to make private"),
   }),
   writes: true,
-  // A sensitive memory is shared only after the user heard its exact text and said yes.
-  confirm: ({ id, scope }, ctx) => scope === "family" && (owned(ctx, id)?.sensitive ?? false),
+  // A sensitive memory, and any memory until automatic family saves are on, is shared only after the user heard its
+  // exact text and said yes.
+  confirm: ({ id, scope }, ctx) => scope === "family" && (!ctx.autoFamily || (owned(ctx, id)?.sensitive ?? false)),
   state: memoryState,
   summary: ({ id, scope }, ctx) => {
     const memory = owned(ctx, id);

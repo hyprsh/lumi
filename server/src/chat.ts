@@ -46,6 +46,8 @@ export type ChatOptions = {
   tools: Tool[];
   /** How long a confirmation waits for an answer before it counts as declined. */
   confirmMs: number;
+  /** Family memories are saved without asking; off until the release gate passed (docs/memory.md#family-or-private). */
+  autoFamily: boolean;
   memories: Memories;
   /** Called at the start of every turn, before its model call: background extraction yields to it. */
   onTurn?: () => void;
@@ -125,6 +127,7 @@ export function createChat(db: Database, options: ChatOptions) {
       userMessageId: reply.userMessageId,
       signal,
       clock: options.clock,
+      autoFamily: options.autoFamily,
       memories: options.memories,
       publish: (event, data) => publish(reply, event, data),
     };

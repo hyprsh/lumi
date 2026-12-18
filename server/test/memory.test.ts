@@ -512,6 +512,7 @@ describe("memory tools for someone else's private memory", () => {
       userMessageId: 0,
       signal: new AbortController().signal,
       clock: () => 0,
+      autoFamily: false,
       memories: service(),
       publish: (event: string, data: unknown) => events.push({ event, data }),
     } satisfies ToolContext;

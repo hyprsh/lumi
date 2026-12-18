@@ -39,10 +39,16 @@ const SYSTEM_PROMPT = [
   "Write each memory in the language the user used. One fact per memory, written so it stands alone: use names instead of I, me or my. The user's name is given.",
   "Tags are short and lower-case, at most 5. Prefer existing tags. Names of people and pets make good tags.",
   'If a fact is already in an existing memory, save nothing for it. If it changes or corrects an existing memory, use "update" with that memory\'s id and the full new text.',
-  'Set "sensitive" to true for health, money, relationships, conflicts, work problems, beliefs, surprises such as gifts or parties, and anything about someone who isn\'t taking part in the conversation.',
   '"message" is the id of the user line the fact comes from.',
+  'Then judge who may know each memory. First write "reason", one short sentence on which rule applies, then "sensitive", "scope" and "confidence". "scope" is "family" if the whole family may know it, "user" if only the user. The rules, in this order:',
+  '1. The user\'s explicit words win. "Remember for the family" or "Das darf die Familie wissen" means "family". "Just for me" or "Nur für mich" means "user".',
+  '2. Sensitive topics are always private unless the user explicitly shares them: health, money, relationships, conflicts, work problems, beliefs, and anything about someone who isn\'t taking part in the conversation. Set "sensitive" to true for them, also when the user shares them. Examples: "Ich habe Rückenschmerzen" or "I argued with my sister" are sensitive and "user".',
+  '3. Surprises are private and sensitive, such as gifts or parties. Example: "Ich schenke Tilo zum Geburtstag ein Fahrrad" is "user".',
+  '4. Clearly shared household facts are "family": pets, appointments for the household, shopping, the home. Examples: "Pelle muss am Dienstag zum Tierarzt" or "The dishwasher is broken" are "family".',
+  '5. If unsure, "user".',
+  '"confidence" is "high" if the rules clearly decide the scope, otherwise "low".',
   "Answer with JSON only, in this form:",
-  '{"memories": [{"action": "add", "message": 12, "content": "…", "tags": ["…"], "sensitive": false}, {"action": "update", "id": 5, "message": 12, "content": "…", "tags": ["…"], "sensitive": false}]}',
+  '{"memories": [{"action": "add", "message": 12, "content": "…", "tags": ["…"], "reason": "…", "sensitive": false, "scope": "user", "confidence": "high"}, {"action": "update", "id": 5, "message": 12, "content": "…", "tags": ["…"], "reason": "…", "sensitive": false, "scope": "family", "confidence": "low"}]}',
   'If nothing is worth saving, answer {"memories": []}.',
 ].join("\n");
 
@@ -50,9 +56,13 @@ const fields = {
   message: z.number().int(),
   content: z.string().trim().min(1),
   tags: z.array(z.string()),
+  // Only makes the model think before it judges: never stored or logged.
+  reason: z.string(),
   sensitive: z.boolean(),
+  scope: z.enum(["family", "user"]),
+  confidence: z.enum(["high", "low"]),
 };
-// Strict: a key the model invents, such as `scope`, makes the answer invalid.
+// Strict: a key the model invents, such as `owner`, makes the answer invalid.
 const Answer = z.strictObject({
   memories: z.array(
     z.discriminatedUnion("action", [
@@ -62,6 +72,11 @@ const Answer = z.strictObject({
   ),
 });
 type Entry = z.infer<typeof Answer>["memories"][number];
+
+/** Who may know a memory, by fixed rules around the model's judgment: sensitive or not sure means private. */
+export function decideScope(judgment: Pick<Entry, "scope" | "sensitive" | "confidence">): Memory["scope"] {
+  return judgment.sensitive || judgment.confidence !== "high" ? "user" : judgment.scope;
+}
 
 /** The entries, or what was wrong, for the model. A Markdown code fence around the JSON is fine. */
 function parseAnswer(text: string): { entries: Entry[] } | { error: string } {
@@ -91,6 +106,8 @@ export type ExtractorOptions = {
   clock: () => number;
   llm: LlmConfig;
   memories: Memories;
+  /** Saves a family decision as a family memory. Off: saved private with a suggestion to share. */
+  autoFamily?: boolean;
   /** True while a reply is running: no extraction starts then. */
   busy: () => boolean;
   /** A conversation is due once its newest message is this old. */
@@ -247,10 +264,12 @@ export function createExtractor(db: Database, options: ExtractorOptions) {
   }
 
   /**
-   * Writes the entries as private memories of the user, inside the caller's transaction. Never trusts the model: an
-   * update applies only to a shown memory that is the user's own and private, otherwise it is an add; an add that
-   * repeats an own memory or a shown family memory is dropped. An update is dropped if the memory changed since it was
-   * shown, and so is every later update of the same memory, so `previous_content` keeps the user's own text.
+   * Writes the entries as memories of the user, inside the caller's transaction. Never trusts the model: an update
+   * applies only to a shown memory that is the user's own and private, otherwise it is an add; an add that repeats an
+   * own memory or a shown family memory is dropped. An update is dropped if the memory changed since it was shown, and
+   * so is every later update of the same memory, so `previous_content` keeps the user's own text. A family decision
+   * becomes a family memory only with `autoFamily`; otherwise, and on an update, which never changes the scope, it
+   * becomes a suggestion to share.
    */
   function apply(user: User, userRows: ExtractMessage[], related: Memory[], entries: Entry[]) {
     const counts = { added: 0, updated: 0 };
@@ -264,12 +283,16 @@ export function createExtractor(db: Database, options: ExtractorOptions) {
     ]);
     const now = clock();
     for (const entry of entries) {
+      const family = decideScope(entry) === "family";
       const tags = normalizeTags(entry.tags).slice(0, MAX_TAGS);
       const sourceMessageId = sources.has(entry.message) ? entry.message : userRows.at(-1)?.id;
       const before = entry.action === "update" ? shown.get(entry.id) : undefined;
       const target = before && getMemory(db, user.id, before.id);
       if (before && target && target.scope === "user" && target.ownerUserId === user.id) {
-        const changed = target.content !== before.content || target.tags.join("\n") !== before.tags.join("\n");
+        const changed =
+          target.content !== before.content ||
+          target.tags.join("\n") !== before.tags.join("\n") ||
+          target.suggestedScope !== before.suggestedScope;
         // Also drops a second update of the same memory: the first one changed it.
         if (changed) continue;
         updateMemory(
@@ -282,6 +305,15 @@ export function createExtractor(db: Database, options: ExtractorOptions) {
             ...(tags.length > 0 && { tags }),
             // Only ever marks a memory sensitive, never the reverse.
             ...(entry.sensitive && { sensitive: true }),
+            // Never on a sensitive memory. Only new text can bring a new suggestion, so a dismissed one stays dismissed.
+            suggestedScope:
+              target.sensitive || entry.sensitive
+                ? null
+                : entry.content.normalize("NFC") === target.content
+                  ? target.suggestedScope
+                  : family
+                    ? "family"
+                    : null,
             sourceMessageId,
           },
           now,
@@ -296,7 +328,8 @@ export function createExtractor(db: Database, options: ExtractorOptions) {
         db,
         user.id,
         {
-          scope: "user",
+          scope: family && options.autoFamily ? "family" : "user",
+          ...(family && !options.autoFamily && { suggestedScope: "family" as const }),
           content: entry.content,
           tags,
           sensitive: entry.sensitive,

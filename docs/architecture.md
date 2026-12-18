@@ -63,7 +63,7 @@ SQLite through `bun:sqlite`, WAL mode, one file. Times are UTC in milliseconds. 
 | `conversations` | `id`, `user_id`, `title`, `context_start_message_id`, `extracted_until_message_id`, `updated_at` |
 | `messages` | `id`, `client_message_id`, `conversation_id`, `response_id`, `role` (`user`, `assistant`, `tool`), `modality` (`text`, `voice`), `content`, `lang`, `context_block`, `tool_calls` JSON, `tool_call_id`, `untrusted`, `interrupted`, `created_at` |
 | `message_memories` | `message_id`, `memory_id`. Which memories a context block or a stored `search_memory` result shows |
-| `memories` | `id`, `scope` (`family`, `user`), `owner_user_id`, `content`, `previous_content`, `sensitive`, `lang`, `embedding` BLOB, `embedding_model`, `source_message_id`, `created_by` (`user`, `tool`, `extractor`), `updated_at` |
+| `memories` | `id`, `scope` (`family`, `user`), `owner_user_id`, `content`, `previous_content`, `sensitive`, `suggested_scope` (`family` or null: the extractor suggests sharing it), `lang`, `embedding` BLOB, `embedding_model`, `source_message_id`, `created_by` (`user`, `tool`, `extractor`), `updated_at` |
 | `memory_tags` | `memory_id`, `tag` |
 | `lists` | `id`, `scope`, `owner_user_id`, `name` |
 | `reminders` | `id`, `list_id`, `created_by_user_id`, `assignee_user_id`, `title`, `due_at`, `time_zone`, `recurrence`, `status`, `completed_at`, `notified_at` |

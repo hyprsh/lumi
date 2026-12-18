@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { createPairingCode, pairDevice } from "../src/auth.ts";
 import { openDatabase } from "../src/db.ts";
-import { createExtractor, type ExtractorOptions } from "../src/extract.ts";
+import { createExtractor, decideScope, type ExtractorOptions } from "../src/extract.ts";
 import { createMemories } from "../src/memory.ts";
 import { startServer } from "../src/server.ts";
 import {
@@ -76,7 +76,13 @@ const user = (conversationId: number, content: string) =>
   });
 const assistant = (conversationId: number, content: string, untrusted = false) =>
   say(conversationId, { role: "assistant", content, untrusted });
-const answer = (memories: object[]) => reply(JSON.stringify({ memories }));
+/** An answer with these entries; the judgment defaults to a confident private one. */
+const answer = (memories: object[]) =>
+  reply(
+    JSON.stringify({
+      memories: memories.map((entry) => ({ reason: "Test.", scope: "user", confidence: "high", ...entry })),
+    }),
+  );
 /** The extraction input: the user message of the request. */
 const input = (i = 0) => llm.requests[i]?.messages[1]?.content ?? "";
 const allText = (i = 0) => JSON.stringify(llm.requests[i]?.messages);
@@ -305,7 +311,18 @@ test("invalid JSON once, then valid in a code fence: saved", async () => {
   const fact = user(c, "Ich bin Linkshänderin.");
   clock += MINUTE;
   const valid = JSON.stringify({
-    memories: [{ action: "add", message: fact, content: "Anna ist Linkshänderin.", tags: [], sensitive: false }],
+    memories: [
+      {
+        action: "add",
+        message: fact,
+        content: "Anna ist Linkshänderin.",
+        tags: [],
+        reason: "Eine Eigenschaft von Anna.",
+        sensitive: false,
+        scope: "user",
+        confidence: "high",
+      },
+    ],
   });
   llm.script(reply("Hier ist das Ergebnis: Anna ist Linkshänderin."), reply("```json\n" + valid + "\n```"));
   await extractor().sweep();
@@ -343,7 +360,7 @@ test("invalid twice: nothing saved, the marker moves on, the log has no text", a
   expect(lines.join("\n")).not.toContain("Kürbis");
 });
 
-test("a scope from the model is invalid and never produces a family memory", async () => {
+test("an answer without reason, scope and confidence, or with an invented key, is invalid", async () => {
   const c = conversation();
   const fact = user(c, "Merk dir für die Familie: Der Müll wird dienstags abgeholt.");
   clock += MINUTE;
@@ -352,23 +369,239 @@ test("a scope from the model is invalid and never produces a family memory", asy
     message: fact,
     content: "Der Müll wird dienstags abgeholt.",
     tags: [],
+    reason: "Ein Termin für den Haushalt.",
     sensitive: false,
+    scope: "family",
+    confidence: "high",
   };
-  llm.script(answer([{ ...entry, scope: "family" }]), answer([{ ...entry, scope: "family" }]));
+  const { reason: _, scope: __, confidence: ___, ...old } = entry;
+  llm.script(
+    reply(JSON.stringify({ memories: [old] })),
+    reply(JSON.stringify({ memories: [{ ...entry, owner: "Ben" }] })),
+  );
   const errors = spyOn(console, "error").mockImplementation(() => {});
   try {
-    await extractor().sweep();
+    await extractor({ autoFamily: true }).sweep();
   } finally {
     errors.mockRestore();
   }
-  expect(llm.requests[1]?.messages[3]?.content).toContain("scope");
+  for (const key of ["reason", "scope", "confidence"]) expect(llm.requests[1]?.messages[3]?.content).toContain(key);
   expect(memoryRows()).toEqual([]);
+});
 
-  const next = user(c, "Und der Gelbe Sack freitags.");
+test("the decision: sensitive or not high confidence is private, otherwise the model's scope", () => {
+  for (const scope of ["family", "user"] as const) {
+    for (const sensitive of [false, true]) {
+      for (const confidence of ["high", "low"] as const) {
+        const expected = !sensitive && confidence === "high" ? scope : "user";
+        expect({ scope, sensitive, confidence, decided: decideScope({ scope, sensitive, confidence }) }).toEqual({
+          scope,
+          sensitive,
+          confidence,
+          decided: expected,
+        });
+      }
+    }
+  }
+});
+
+const suggestion = (id: unknown) =>
+  rows("SELECT suggested_scope AS suggested FROM memories WHERE id = ?", id as number)[0]?.suggested ?? null;
+const judged = (message: number, content: string, judgment: object) => ({
+  action: "add",
+  message,
+  content,
+  tags: [],
+  reason: "Test.",
+  sensitive: false,
+  scope: "family",
+  confidence: "high",
+  ...judgment,
+});
+
+test("switch off: a family decision is saved private with a suggestion; private or sensitive ones get none", async () => {
+  const c = conversation();
+  const fact = user(c, "Pelle muss am Dienstag zum Tierarzt, und ich habe Rückenschmerzen. Ich mag Lakritz.");
   clock += MINUTE;
-  llm.script(answer([{ ...entry, message: next, content: "Der Gelbe Sack wird freitags abgeholt." }]));
+  llm.script(
+    answer([
+      judged(fact, "Pelle muss am Dienstag zum Tierarzt.", {}),
+      judged(fact, "Anna hat Rückenschmerzen.", { sensitive: true }),
+      judged(fact, "Anna mag Lakritz.", { scope: "user" }),
+      judged(fact, "Pelle frisst Trockenfutter.", { confidence: "low" }),
+    ]),
+  );
   await extractor().sweep();
-  expect(memoryRows()).toEqual([expect.objectContaining({ scope: "user", owner: anna }) as Row]);
+  const saved = memoryRows();
+  expect(saved.map((m) => [m.content, m.scope, m.sensitive, suggestion(m.id)])).toEqual([
+    ["Pelle muss am Dienstag zum Tierarzt.", "user", 0, "family"],
+    ["Anna hat Rückenschmerzen.", "user", 1, null],
+    ["Anna mag Lakritz.", "user", 0, null],
+    ["Pelle frisst Trockenfutter.", "user", 0, null],
+  ]);
+});
+
+test("switch on: a confident, non-sensitive family decision becomes a family memory; the rest stays private", async () => {
+  const c = conversation();
+  const fact = user(c, "Pelle muss am Dienstag zum Tierarzt, und ich habe Rückenschmerzen.");
+  clock += MINUTE;
+  llm.script(
+    answer([
+      judged(fact, "Pelle muss am Dienstag zum Tierarzt.", {}),
+      judged(fact, "Anna hat Rückenschmerzen.", { sensitive: true }),
+      judged(fact, "Pelle frisst Trockenfutter.", { confidence: "low" }),
+    ]),
+  );
+  await extractor({ autoFamily: true }).sweep();
+  expect(memoryRows().map((m) => [m.content, m.scope, m.owner, suggestion(m.id)])).toEqual([
+    ["Pelle muss am Dienstag zum Tierarzt.", "family", anna, null],
+    ["Anna hat Rückenschmerzen.", "user", anna, null],
+    ["Pelle frisst Trockenfutter.", "user", anna, null],
+  ]);
+});
+
+test("an update never changes the scope and sets the suggestion from its judgment; a family memory is never updated", async () => {
+  for (const autoFamily of [false, true]) {
+    db = openDatabase(":memory:");
+    const profile = { role: "member", locale: "de-DE", timeZone: "Europe/Berlin" } as const;
+    anna = createUser(db, { ...profile, name: "Anna" }).id;
+    const vet = createMemory(db, anna, { scope: "user", content: "Pelle geht zum Tierarzt Weber.", createdBy: "user" });
+    const back = createMemory(db, anna, {
+      scope: "user",
+      content: "Anna hat Rückenschmerzen.",
+      createdBy: "user",
+      suggestedScope: "family",
+    });
+    const bin = createMemory(db, anna, { scope: "family", content: "Der Müll kommt dienstags.", createdBy: "user" });
+    const c = conversation();
+    const fact = user(
+      c,
+      "Pelle geht jetzt zum Tierarzt Krause, mein Rücken tut immer noch weh, der Müll kommt mittwochs.",
+    );
+    clock += MINUTE;
+    llm.script(
+      answer([
+        { ...judged(fact, "Pelle geht zum Tierarzt Krause.", {}), action: "update", id: vet.id },
+        {
+          ...judged(fact, "Anna hat seit Wochen Rückenschmerzen.", { sensitive: true }),
+          action: "update",
+          id: back.id,
+        },
+        { ...judged(fact, "Der Müll kommt mittwochs.", {}), action: "update", id: bin.id },
+      ]),
+    );
+    await extractor({ autoFamily }).sweep();
+    expect(memoryRows().map((m) => [m.content, m.scope, suggestion(m.id)])).toEqual([
+      ["Pelle geht zum Tierarzt Krause.", "user", "family"],
+      ["Anna hat seit Wochen Rückenschmerzen.", "user", null],
+      ["Der Müll kommt dienstags.", "family", null],
+      // The update of the family memory became an add.
+      ["Der Müll kommt mittwochs.", autoFamily ? "family" : "user", autoFamily ? null : "family"],
+    ]);
+  }
+});
+
+test("an update judged family never puts a suggestion on a sensitive memory", async () => {
+  const debt = createMemory(db, anna, {
+    scope: "user",
+    content: "Anna hat Schulden bei der Bank.",
+    createdBy: "user",
+    sensitive: true,
+  });
+  const c = conversation();
+  const fact = user(c, "Die Schulden bei der Bank sind jetzt kleiner.");
+  clock += MINUTE;
+  llm.script(
+    answer([{ ...judged(fact, "Anna hat weniger Schulden bei der Bank.", {}), action: "update", id: debt.id }]),
+  );
+  await extractor().sweep();
+  expect(memoryRows().map((m) => [m.content, m.sensitive, suggestion(m.id)])).toEqual([
+    ["Anna hat weniger Schulden bei der Bank.", 1, null],
+  ]);
+});
+
+test("a suggestion dismissed while the model ran is not put back by an update", async () => {
+  const vet = createMemory(db, anna, {
+    scope: "user",
+    content: "Pelle geht zum Tierarzt Weber.",
+    createdBy: "extractor",
+    suggestedScope: "family",
+  });
+  const c = conversation();
+  const fact = user(c, "Pelle geht jetzt zum Tierarzt Krause.");
+  clock += MINUTE;
+  const wait = gate();
+  llm.script([
+    { wait: wait.promise },
+    ...answer([{ ...judged(fact, "Pelle geht zum Tierarzt Krause.", {}), action: "update", id: vet.id }]),
+  ]);
+  const sweeping = extractor().sweep();
+  await until(() => llm.requests.length === 1);
+  expect(input()).toContain(`#${vet.id} `);
+  updateMemory(db, anna, vet.id, { suggestedScope: null }); // the owner dismissed it meanwhile
+  wait.open();
+  await sweeping;
+  expect(memoryRows().map((m) => [m.content, suggestion(m.id)])).toEqual([["Pelle geht zum Tierarzt Weber.", null]]);
+});
+
+test("an update with the same text keeps the current suggestion, also a dismissed one", async () => {
+  const vet = createMemory(db, anna, {
+    scope: "user",
+    content: "Pelle geht zum Tierarzt Weber.",
+    createdBy: "extractor",
+    suggestedScope: "family",
+  });
+  updateMemory(db, anna, vet.id, { suggestedScope: null }); // dismissed
+  const milk = createMemory(db, anna, {
+    scope: "user",
+    content: "Pelle trinkt keine Milch.",
+    createdBy: "extractor",
+    suggestedScope: "family",
+  });
+  const c = conversation();
+  const fact = user(c, "Pelle geht zum Tierarzt Weber und trinkt keine Milch, das ist wichtig.");
+  clock += MINUTE;
+  llm.script(
+    answer([
+      { ...judged(fact, "Pelle geht zum Tierarzt Weber.", {}), action: "update", id: vet.id, tags: ["pelle"] },
+      {
+        ...judged(fact, "Pelle trinkt keine Milch.", { scope: "user" }),
+        action: "update",
+        id: milk.id,
+        tags: ["pelle"],
+      },
+    ]),
+  );
+  await extractor().sweep();
+  expect(input()).toContain(`#${vet.id} `);
+  expect(input()).toContain(`#${milk.id} `);
+  expect(memoryRows().map((m) => [m.content, m.tags, suggestion(m.id)])).toEqual([
+    ["Pelle geht zum Tierarzt Weber.", "pelle", null],
+    ["Pelle trinkt keine Milch.", "pelle", "family"],
+  ]);
+});
+
+test("the reason is never stored or logged", async () => {
+  const c = conversation();
+  const fact = user(c, "Pelle muss am Dienstag zum Tierarzt.");
+  clock += MINUTE;
+  const reason = "Begründung-7f3a-einmalig";
+  llm.script(answer([judged(fact, "Pelle muss am Dienstag zum Tierarzt.", { reason })]));
+  const lines: string[] = [];
+  const record = (...args: unknown[]) => lines.push(args.map(String).join(" "));
+  const logs = spyOn(console, "log").mockImplementation(record);
+  const errors = spyOn(console, "error").mockImplementation(record);
+  try {
+    await extractor().sweep();
+  } finally {
+    logs.mockRestore();
+    errors.mockRestore();
+  }
+  expect(memoryRows()).toHaveLength(1);
+  expect(lines.length).toBeGreaterThan(0);
+  expect(lines.join("\n")).not.toContain(reason);
+  const tables = rows("SELECT name FROM sqlite_master WHERE type = 'table'").map((t) => t.name as string);
+  for (const table of tables) expect(JSON.stringify(rows(`SELECT * FROM "${table}"`))).not.toContain(reason);
 });
 
 test("a source message that is not a user row of the batch becomes the batch's last user row", async () => {
