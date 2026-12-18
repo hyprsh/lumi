@@ -12,7 +12,9 @@ import {
   outputTime,
   parseAudioFrame,
   safeHref,
+  soundKind,
   shouldReattach,
+  tonePlan,
   VOICES,
   voiceName,
   voiceOptions,
@@ -275,4 +277,31 @@ test("a new memory stays marked through later refreshes until its time is up", (
   marks = nextMarks(marks, new Set(), 6000, 5000);
   expect([...marks.keys()]).toEqual([6]);
   expect(nextMarks(marks, new Set(), 8000, 5000).size).toBe(0);
+});
+
+test("a memory event is a save sound unless it deleted, for every action the event can carry", () => {
+  for (const action of ["saved", "updated", "shared"]) expect(soundKind({ action })).toBe("saved");
+  expect(soundKind({ action: "deleted" })).toBe("removed");
+  expect(soundKind({ action: "something-new" })).toBeUndefined();
+  expect(tonePlan(undefined)).toEqual([]);
+});
+
+test("the tone plan: two short tones, rising to save and falling to remove, quiet and faded", () => {
+  for (const [kind, rising] of [
+    ["saved", true],
+    ["removed", false],
+  ] as const) {
+    const plan = tonePlan(kind);
+    expect(plan).toHaveLength(2);
+    const [first, second] = plan as [(typeof plan)[number], (typeof plan)[number]];
+    expect(second.freq > first.freq).toBe(rising);
+    expect(second.start).toBeGreaterThanOrEqual(first.start + first.duration);
+    expect(second.start + second.duration).toBeLessThan(0.2);
+    for (const tone of plan) {
+      expect(tone.gain).toBeGreaterThan(0);
+      expect(tone.gain).toBeLessThanOrEqual(0.15);
+      expect(tone.fade).toBeGreaterThan(0);
+      expect(tone.fade * 2).toBeLessThanOrEqual(tone.duration);
+    }
+  }
 });

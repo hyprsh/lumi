@@ -213,3 +213,27 @@ export function nextMarks(marks, fresh, now, ttl) {
   for (const id of fresh) next.set(id, now + ttl);
   return next;
 }
+
+/**
+ * Which sound a `memory` event gets: "removed" for a deleted memory, else "saved" (added, changed or shared).
+ * @param {{ action: string }} event
+ */
+export function soundKind(event) {
+  if (event.action === "deleted") return "removed";
+  // An action this page does not know stays silent: the sound is proof, so it must not guess.
+  return ["saved", "updated", "shared"].includes(event.action) ? "saved" : undefined;
+}
+
+/**
+ * The tones of a sound, in seconds from its start: two short tones, rising for "saved" and falling for "removed".
+ * Quiet (peak gain 0.15), with `fade` seconds in and out so it never clicks.
+ * @param {"saved" | "removed" | undefined} kind
+ * @returns {{ freq: number, start: number, duration: number, gain: number, fade: number }[]}
+ */
+export function tonePlan(kind) {
+  if (!kind) return [];
+  const [a, b] = kind === "saved" ? [660, 880] : [880, 660];
+  /** @type {(freq: number, start: number) => { freq: number, start: number, duration: number, gain: number, fade: number }} */
+  const tone = (freq, start) => ({ freq, start, duration: 0.07, gain: 0.15, fade: 0.01 });
+  return [tone(a, 0), tone(b, 0.08)];
+}
