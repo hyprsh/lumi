@@ -26,6 +26,7 @@ struct ChatAPITests {
         #expect(conversations[0].updatedAt == Date(timeIntervalSince1970: 1_797_586_200.25))
         // An older server names no running reply.
         #expect(conversations.map(\.running) == [nil, nil])
+        #expect(conversations.map(\.preview) == ["", ""])
         let request = StubProtocol.requests(to: api.baseURL).first
         #expect(request?.url?.path() == "/api/conversations")
         #expect(request?.value(forHTTPHeaderField: "Authorization") == "Bearer device-token")
@@ -40,7 +41,9 @@ struct ChatAPITests {
                     + #""preview":"Ben likes apple cake"},"#
                     + #"{"id":2,"title":null,"updatedAt":"2026-12-17T20:00:00.000Z","running":null,"preview":""}]"#)
         }
-        #expect(try await api.conversations().map(\.running) == ["c-9", nil])
+        let listed = try await api.conversations()
+        #expect(listed.map(\.running) == ["c-9", nil])
+        #expect(listed.map(\.preview) == ["Ben likes apple cake", ""])
     }
 
     @Test func deletesAConversation() async throws {
