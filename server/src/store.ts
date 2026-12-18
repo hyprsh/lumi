@@ -769,6 +769,17 @@ export function visibleEmbeddings(
     .all(model, userId);
 }
 
+/** Visible memories with a digit in their text or saved from `from` to `to` (ms): what a search by time reads. */
+export function datedMemories(db: Database, userId: number, from: number, to: number): Memory[] {
+  return db
+    .query<MemoryRow, number[]>(
+      `SELECT ${MEMORY_COLUMNS} FROM memories m
+       WHERE ${MEMORY_VISIBLE} AND (m.content GLOB '*[0-9]*' OR m.updated_at BETWEEN ? AND ?)`,
+    )
+    .all(userId, from, to)
+    .map(toMemory);
+}
+
 /** Visible memories by id, in no particular order. */
 export function getMemories(db: Database, userId: number, ids: number[]): Memory[] {
   if (ids.length === 0) return [];

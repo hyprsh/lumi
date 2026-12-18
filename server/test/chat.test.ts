@@ -2434,6 +2434,62 @@ test("search_memory gives the visible memories as context lines, never someone e
   expect(toolResults(2).at(-1)).toBe("No matching memories.");
 });
 
+test("a question about a time gets the memories of that time, in the context block and from search_memory", async () => {
+  // Friday, 15 January 2027: next week is 18 to 24 January.
+  const vet = remember(anna, "Pelle muss am 19.01.2027 zum Impfen.", "family");
+  remember(anna, "Pelle muss am 26.01.2027 zum Zahnarzt.", "family");
+  await embedAll();
+  const events = await turn(annaToken, { text: "Was steht nächste Woche an?" });
+  const line = `- #${vet.id} [family] Pelle muss am 19.01.2027 zum Impfen. (2027-01-15)`;
+  expect(block(events[0]?.data.userMessageId)).toBe([TIME_LINE, line].join("\n"));
+  llm.script(callTools({ name: "search_memory", args: { query: "nächste Woche" } }), reply("Gefunden."));
+  await turn(annaToken, { text: "Hallo" });
+  expect(toolResults(2)).toEqual([line]);
+});
+
+test("memories the user may not see change nothing in the context block or in search_memory", async () => {
+  remember(anna, "Pelle muss am 19.01.2027 zum Impfen.", "family");
+  remember(anna, "Annas Fahrrad muss am 20.01.2027 zur Inspektion.");
+  remember(anna, "Das Fahrrad steht im Keller.", "family");
+  await embedAll();
+  const seen = async () => {
+    llm.script(callTools({ name: "search_memory", args: { query: "Fahrrad nächste Woche" } }), reply("Ok."));
+    const before = llm.requests.length;
+    const events = await turn(annaToken, { text: "Was ist nächste Woche mit dem Fahrrad?" });
+    const lines = String(block(events[0]?.data.userMessageId)).split("\n").slice(1);
+    return {
+      lines,
+      results: toolResults(before + 1)
+        .join("\n")
+        .split("\n"),
+    };
+  };
+  const first = await seen();
+  expect(first.lines).toHaveLength(3);
+  expect(first.results).toHaveLength(3);
+  for (let i = 0; i < 20; i++) {
+    remember(ben, `Bens Fahrrad: Termin am ${18 + (i % 7)}.01.2027`);
+    deleteMemory(db, anna, remember(anna, `Fahrrad am ${18 + (i % 7)}.01.2027`, "family").id);
+  }
+  await embedAll();
+  expect(await seen()).toEqual(first);
+});
+
+test("with memories already in the context, time-only hits still take at most half the block", async () => {
+  for (let i = 0; i < 16; i++) remember(anna, `Gartenplan Beet ${i + 1}`);
+  clock += MINUTE;
+  for (let i = 0; i < 8; i++) remember(anna, `Termin ${i + 1} am 19.01.2027`);
+  await embedAll();
+  const first = await turn(annaToken, { text: "Gartenplan" });
+  const conversationId = first[0]?.data.conversationId as number;
+  clock += 5 * MINUTE;
+  const second = await turn(annaToken, { conversationId, text: "Gartenplan nächste Woche" });
+  const lines = String(block(second[0]?.data.userMessageId)).split("\n").slice(1);
+  expect(lines).toHaveLength(8);
+  expect(lines.filter((line) => line.includes("Termin"))).toHaveLength(4);
+  expect(lines.filter((line) => line.includes("Gartenplan"))).toHaveLength(4);
+});
+
 test("update_memory changes the text; delete_memory always asks with the stored text", async () => {
   const saved = remember(anna, "Annas Lieblingsfarbe ist Grün");
   llm.script(

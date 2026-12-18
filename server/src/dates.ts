@@ -3,7 +3,7 @@
 // An own table of German and English expressions, not a parser library: chrono-node missed or misread too many of them.
 // The rule throughout: a wrong date is worse than none, so only a certain reading gets one.
 
-const DAY = 86_400_000;
+export const DAY = 86_400_000;
 const B = String.raw`(?<![\p{L}\p{N}])`;
 const E = String.raw`(?![\p{L}\p{N}])`;
 
@@ -209,12 +209,10 @@ const REPEATING = new RegExp(
 const SENTENCE_END = /[.!?](?=\s|$)/g;
 // A sentence in the past makes "in three days" a span: "Juna hat das Buch in drei Tagen gelesen", "lost five kilos in
 // a month". German: an auxiliary and a lower-case last word, the participle. English: a past form.
+const IRREGULAR_PAST = "lost|read|built|made|took|got|ran|went|wrote|came|saw";
 const PAST = [
   new RegExp(`${B}(?:hat|hatte|haben|hatten|ist|war|waren|sind|wurde|wurden)${E}.*${B}\\p{Ll}+[^\\p{L}]*$`, "u"),
-  new RegExp(
-    `${B}(?:was|were|had|did|lost|read|built|made|took|got|ran|went|wrote|came|saw|\\p{L}+(?<!e)ed)${E}`,
-    "iu",
-  ),
+  new RegExp(`${B}(?:was|were|had|did|${IRREGULAR_PAST}|\\p{L}+(?<!e)ed)${E}`, "iu"),
 ];
 // Before a match: a noun or idiom ("die Jugend von heute", "the next Monday", "born yesterday", "two weeks ago today").
 const VETO_BEFORE = new RegExp(`${B}(?:von|auf|nach|born|the|der|die|das|den|dem|des|ago)[\\s,]+$`, "iu");
@@ -256,25 +254,42 @@ function matches(text: string): Match[] {
       end: match.index + match[0].length,
       key: meaning(rule, match[0]),
     })),
-  ).sort((a, b) => a.start - b.start || b.end - a.end);
+  );
+  return longestFirst(found);
+}
+
+/** Of overlapping matches the one that starts first, the longest of those. */
+function longestFirst<T extends { start: number; end: number }>(found: T[]): T[] {
   let at = 0;
-  return found.filter((match) => {
-    if (match.start < at) return false;
-    at = match.end;
-    return true;
-  });
+  return found
+    .sort((a, b) => a.start - b.start || b.end - a.end)
+    .filter((match) => {
+      if (match.start < at) return false;
+      at = match.end;
+      return true;
+    });
 }
 
 /** Today in `timeZone` at `now`, and how a date is written for `locale`. */
-function dating(now: number, timeZone: string, locale: string) {
-  const parts = Object.fromEntries(
-    new Intl.DateTimeFormat("en-US", { timeZone, year: "numeric", month: "numeric", day: "numeric" })
-      .formatToParts(now)
-      .map((part) => [part.type, Number(part.value)]),
-  );
+// A search by time asks for the day of every memory it reads, and making a format is slow.
+const dayFormats = new Map<string, Intl.DateTimeFormat>();
+function localToday(now: number, timeZone: string): Today {
+  let format = dayFormats.get(timeZone);
+  if (!format) {
+    format = new Intl.DateTimeFormat("en-US", { timeZone, year: "numeric", month: "numeric", day: "numeric" });
+    dayFormats.set(timeZone, format);
+  }
+  const parts = Object.fromEntries(format.formatToParts(now).map((part) => [part.type, Number(part.value)]));
   const year = parts.year ?? 0;
   const month = (parts.month ?? 1) - 1;
-  const today = { day: Date.UTC(year, month, parts.day) / DAY, month: year * 12 + month };
+  return { day: Date.UTC(year, month, parts.day) / DAY, month: year * 12 + month };
+}
+
+/** The day of `time` in `timeZone`, counted from 1970-01-01. */
+export const localDay = (time: number, timeZone: string) => localToday(time, timeZone).day;
+
+function dating(now: number, timeZone: string, locale: string) {
+  const today = localToday(now, timeZone);
   const german = locale.toLowerCase().startsWith("de");
   const dayFormat = new Intl.DateTimeFormat(locale, {
     ...calendar,
@@ -348,4 +363,275 @@ export function resolveDates(
     at = match.end;
   }
   return result + text.slice(at);
+}
+
+// Searching by time: the ranges of days a question names, and the dates a memory's text names. See docs/memory.md.
+
+/** A span of days counted from 1970-01-01, both ends included. */
+export type DayRange = { from: number; to: number };
+/** `saved`: the day a memory was saved counts too, not only the dates in its text. */
+export type QuestionRange = DayRange & { saved: boolean };
+type Found = DayRange & { start: number; end: number; yearless: boolean };
+
+const firstDay = (month: number) => Date.UTC(Math.floor(month / 12), month % 12, 1) / DAY;
+const monthRange = (month: number): DayRange => ({ from: firstDay(month), to: firstDay(month + 1) - 1 });
+function toRange(value: Value): DayRange {
+  if ("day" in value) return { from: value.day, to: value.day };
+  if ("week" in value) return { from: value.week, to: value.week + 6 };
+  return monthRange(value.month);
+}
+
+const ALL_MONTHS = [...new Set([...GERMAN_MONTHS, ...ENGLISH_MONTHS])].join("|");
+const MONTH_WORD = new RegExp(ALL_MONTHS, "iu");
+// An English month must be capitalised: "may" and "march" are words too.
+const monthIndex = (name: string) => {
+  const german = GERMAN_MONTHS.indexOf(lower(name));
+  return german >= 0 || /^\p{Lu}/u.test(name) ? Math.max(german, ENGLISH_MONTHS.indexOf(lower(name))) : -1;
+};
+/** The day, if it exists in a year from 1900 to 2100: further away it is a number, not a date. */
+function validDay(year: number, month: number, day: number): number | undefined {
+  if (year < 1900 || year > 2100 || month < 0) return undefined;
+  const date = new Date(Date.UTC(year, month, day));
+  return date.getUTCMonth() === month && date.getUTCDate() === day ? date.getTime() / DAY : undefined;
+}
+/** The same day `years` later, if it exists. */
+function shiftYears(day: number, years: number): number | undefined {
+  const date = new Date(day * DAY);
+  return validDay(date.getUTCFullYear() + years, date.getUTCMonth(), date.getUTCDate());
+}
+
+// The forms of a date, as dates.ts writes them and people type them. The letters name the groups: w "week of",
+// d the first day of a span, D the day, m the month as a number, M its name, y the year. A number pair without a year,
+// such as "03.11.", counts only after a word for a date ("am", "vom", "on"), so a code or a price is no date; "12.50"
+// never is. A year has four digits or more, so that "am 3. März 14 Uhr" keeps its date and "99999" is no year.
+const WEEK = String.raw`(?:(woche\s+ab|week\s+of)\s+)?`;
+const ORDINAL = "(?:st|nd|rd|th)?";
+const TO_DE = String.raw`\s*(?:-|–|bis(?:\s+zum)?)\s*`;
+const TO_EN = String.raw`\s*(?:-|–|to|until|till)\s*`;
+const GM = `(${GERMAN_MONTHS.join("|")})`;
+const EM = `(${ENGLISH_MONTHS.join("|")})`;
+const DATE_FORMS = (
+  [
+    [String.raw`${WEEK}(?<![.,])(\d{1,2})\.(\d{1,2})\.(\d{4,})(?![.,]?\p{N})`, "wDmy"],
+    [
+      String.raw`${WEEK}(?<=(?:^|[^\p{L}])(?:am|vom|ab|bis|zum|on|from|until)\s+)(?<![.,])(\d{1,2})\.(\d{1,2})\.(?![.,]?\p{N})`,
+      "wDm",
+    ],
+    [String.raw`${WEEK}(?:(\d{1,2})\.${TO_DE})?(\d{1,2})\.\s*${GM}(?:\s+(\d{4,}))?${E}`, "wdDMy"],
+    [
+      String.raw`${WEEK}(?:(\d{1,2})${ORDINAL}${TO_EN})?(\d{1,2})${ORDINAL}\s+(?:of\s+)?${EM}(?:,?\s+(\d{4,}))?${E}`,
+      "wdDMy",
+    ],
+    [
+      String.raw`${WEEK}${EM}\s+(\d{1,2})${ORDINAL}(?:${TO_EN}(\d{1,2})${ORDINAL})?(?:(?:,\s*|\s+)(\d{4,}))?${E}`,
+      "wMdDy",
+    ],
+    [String.raw`(${ALL_MONTHS})\s+(\d{4,})${E}`, "My"],
+  ] as const
+).map(([source, groups]) => [new RegExp(`${B}${source}`, "giu"), groups] as const);
+// Two dates joined like this are one span ("vom 28. Februar bis 3. März"), if it is at most 31 days.
+const SPAN = /^\s*(?:-|–|bis(?:\s+zum)?|to|until|till)\s*$/iu;
+
+/** The range a date form names, or undefined if it is no real date. Without a year, the nearest to `near`. */
+function readDate(parts: Partial<Record<string, string>>, near: number): DayRange | undefined {
+  const month = parts.m === undefined ? monthIndex(parts.M ?? "") : Number(parts.m) - 1;
+  if (parts.D === undefined && parts.d === undefined) {
+    const year = Number(parts.y);
+    return validDay(year, month, 1) === undefined ? undefined : monthRange(year * 12 + month);
+  }
+  const first = Number(parts.d ?? parts.D);
+  const last = Number(parts.D ?? parts.d);
+  const nearYear = new Date(near * DAY).getUTCFullYear();
+  // The nearest year and its neighbours; only "29.02." looks further, for a leap year.
+  const reach = month === 1 && last === 29 ? 4 : 1;
+  const years =
+    parts.y === undefined ? Array.from({ length: 2 * reach + 1 }, (_, i) => nearYear - reach + i) : [Number(parts.y)];
+  let best: DayRange | undefined;
+  for (const year of years) {
+    const from = validDay(year, month, first);
+    const to = validDay(year, month, last);
+    if (from === undefined || to === undefined || to < from) continue;
+    if (!best || Math.abs(from - near) < Math.abs(best.from - near)) best = { from, to: parts.w ? to + 6 : to };
+  }
+  return best;
+}
+
+/**
+ * The days and spans `text` names, in text order. A date without a year is the nearest such day to `near` (for a
+ * memory the day it was saved). A form that is no real date, such as "31. Februar 2027", hides the shorter forms in it.
+ */
+export function namedDates(text: string, near: number): Found[] {
+  const found: (Found & { valid: boolean })[] = [];
+  // Most memories name no month, and the forms with one are the slow ones to try.
+  const month = MONTH_WORD.test(text);
+  for (const [pattern, groups] of DATE_FORMS) {
+    if (!month && groups.includes("M")) continue;
+    for (const match of text.matchAll(pattern)) {
+      const parts = Object.fromEntries([...groups].map((key, i) => [key, match[i + 1]]));
+      const range = readDate(parts, near);
+      const at = { start: match.index, end: match.index + match[0].length, yearless: parts.y === undefined };
+      found.push(range ? { ...range, ...at, valid: true } : { from: 0, to: 0, ...at, valid: false });
+    }
+  }
+  const dates: Found[] = [];
+  for (const { valid, ...date } of longestFirst(found)) {
+    const before = dates.at(-1);
+    if (!valid) continue;
+    const join = before && SPAN.test(text.slice(before.end, date.start));
+    if (
+      join &&
+      before.from === before.to &&
+      date.from === date.to &&
+      date.to > before.from &&
+      date.to - before.from <= 31
+    )
+      dates[dates.length - 1] = { ...before, to: date.to, end: date.end, yearless: before.yearless && date.yearless };
+    else dates.push(date);
+  }
+  return dates;
+}
+
+/**
+ * A time that names no year: its occurrence running today, or its last and next one. A question in the past tense
+ * lists the last first and counts the day of saving in it; otherwise the nearer comes first and only dates written in
+ * the text count: "im Januar" asked in December is ahead, "What happened in June?" asked in January is not.
+ */
+function around(occurrences: DayRange[], today: number, past: boolean): QuestionRange[] {
+  const running = occurrences.find((range) => range.from <= today && range.to >= today);
+  if (running) return [{ ...running, saved: false }];
+  const last = occurrences.filter((range) => range.to < today).at(-1);
+  const next = occurrences.find((range) => range.from > today);
+  const lastFirst = past || (last && next ? today - last.to <= next.from - today : true);
+  return (lastFirst ? [last, next] : [next, last])
+    .filter((range) => range !== undefined)
+    .map((range) => ({ ...range, saved: past && range === last }));
+}
+// A question in the past tense, by a plain look at its sentence: a German past form, or an auxiliary and a participle
+// at the end ("ist … passiert", "haben … gemacht"; not "Was ist am 20.12.?", as PAST would read it); an English past
+// form, where "was" is lower-case since "Was" starts German questions.
+const QUESTION_PAST = [
+  new RegExp(
+    `${B}(?:war|waren|hatte|hatten|gab|wurde|wurden)${E}|${B}(?:hat|haben|ist|sind)${E}.*${B}(?:\\p{Ll}+t|ge\\p{Ll}+en)[^\\p{L}]*$`,
+    "iu",
+  ),
+  new RegExp(`${B}(?:was|[Ww]ere|[Hh]ad|[Dd]id|${IRREGULAR_PAST}|\\p{L}+(?<!e)ed)${E}`, "u"),
+];
+const pastTense = (sentence: string) => QUESTION_PAST.some((pattern) => pattern.test(sentence));
+const plain = (range: DayRange, today: Today): QuestionRange[] => [{ ...range, saved: range.to < today.day }];
+const weekend = (monday: number): DayRange => ({ from: monday + 5, to: monday + 6 });
+const yearRange = (year: number): DayRange => ({ from: firstDay(year * 12), to: firstDay(year * 12 + 12) - 1 });
+
+type QuestionRule = { pattern: RegExp; resolve: (match: string, today: Today, past: boolean) => QuestionRange[] };
+const QUESTION_RULES: QuestionRule[] = [
+  ...RULES.map((rule) => ({
+    pattern: rule.pattern,
+    resolve: (match: string, today: Today) => {
+      const value = rule.resolve(match, today);
+      return value ? plain(toRange(value), today) : [];
+    },
+  })),
+  ...(
+    [
+      [String.raw`the\s+day\s+before\s+yesterday`, (_, t) => plain({ from: t.day - 2, to: t.day - 2 }, t)],
+      [
+        String.raw`(?:kommende|vergangene)[nmr]?\s+(?:woche|monat)`,
+        (m, t) => {
+          const step = has(m, /^kommend/) ? 1 : -1;
+          return plain(toRange(has(m, /monat/) ? { month: t.month + step } : { week: monday(t) + 7 * step }), t);
+        },
+      ],
+      [String.raw`diese[rnms]?\s+woche|this\s+week`, (_, t) => plain(toRange({ week: monday(t) }), t)],
+      [
+        String.raw`(?:am|diese[snm]?)\s+wochenende|(?:this|at\s+the)\s+weekend`,
+        (_, t, past) => around([weekend(monday(t) - 7), weekend(monday(t))], t.day, past),
+      ],
+      [String.raw`letzte[snm]?\s+wochenende|last\s+weekend`, (_, t) => plain(weekend(monday(t) - 7), t)],
+      // The weekend of next week, as "next week" is.
+      [String.raw`nächste[snm]?\s+wochenende|next\s+weekend`, (_, t) => plain(weekend(monday(t) + 7), t)],
+      [String.raw`diese[nm]?\s+monat|this\s+month`, (_, t) => plain(toRange({ month: t.month }), t)],
+      [
+        String.raw`(?:dies|nächst|letzt)e[snm]?\s+jahr(?:es)?|(?:this|next|last)\s+year`,
+        (m, t) => {
+          const step = has(m, /^(?:nächst|next)/) ? 1 : has(m, /^(?:letzt|last)/) ? -1 : 0;
+          return plain(yearRange(Math.floor(t.month / 12) + step), t);
+        },
+      ],
+      // A bare month: its last and next occurrence, or the current one.
+      [
+        String.raw`(?:im|in)\s+(?:${ALL_MONTHS})(?!\s*\d)`,
+        (m, t, past) => {
+          const month = monthIndex(m.split(/\s+/).at(-1) ?? "");
+          const year = t.month - (t.month % 12);
+          return month < 0
+            ? []
+            : around(
+                [-12, 0, 12].map((shift) => monthRange(year + month + shift)),
+                t.day,
+                past,
+              );
+        },
+      ],
+    ] as [string, QuestionRule["resolve"]][]
+  ).map(([source, resolve]) => ({ pattern: new RegExp(`${B}(?:${source})${E}`, "giu"), resolve })),
+];
+// Time words come early in a question; the quote pattern is slow on thousands of unclosed quotes.
+const QUESTION_LENGTH = 1_000;
+const MAX_RANGES = 8;
+// The period after a day number ("ab 3. März") ends no sentence of a question.
+const QUESTION_SENTENCE_END = /(?<!\d)[.!?](?=\s|$)/g;
+
+/**
+ * The ranges of days the time words of a question name, from `now` in `timeZone`, without repeats and at most 8. A
+ * time that names no year (a month, a weekend, a date) gives its nearer and its other occurrence. None in a sentence
+ * with a repeating time.
+ */
+export function questionRanges(question: string, options: { now: number; timeZone: string }): QuestionRange[] {
+  const text = question.slice(0, QUESTION_LENGTH);
+  const today = localToday(options.now, options.timeZone);
+  const quoted = [...text.matchAll(QUOTED)].map((match) => [match.index, match.index + match[0].length]);
+  const ends = [0, ...[...text.matchAll(QUESTION_SENTENCE_END)].map((match) => match.index + 1), text.length];
+  const sentence = (at: number) => {
+    const end = ends.findIndex((index) => index > at);
+    return text.slice(ends[end - 1], ends[end]);
+  };
+  const words = QUESTION_RULES.flatMap((rule) =>
+    [...text.matchAll(rule.pattern)]
+      // Capitalised in mid-sentence it is a noun or a title: "der Film Morgen".
+      .filter((match) => !/^\p{Lu}/u.test(match[0]) || /(?:^|[.!?:]\s+)$/.test(text.slice(0, match.index)))
+      .map((match) => ({
+        start: match.index,
+        end: match.index + match[0].length,
+        ranges: (past: boolean) => rule.resolve(match[0], today, past),
+      })),
+  );
+  const dates = namedDates(text, today.day).map((date) => ({
+    ...date,
+    ranges: (past: boolean) => {
+      if (!date.yearless) return plain(date, today);
+      const shifted = [-1, 0, 1].map((years) => ({
+        from: shiftYears(date.from, years),
+        to: shiftYears(date.to, years),
+      }));
+      return around(
+        shifted.filter((range): range is DayRange => range.from !== undefined && range.to !== undefined),
+        today.day,
+        past,
+      );
+    },
+  }));
+  const seen = new Set<string>();
+  return longestFirst([...words, ...dates])
+    .filter(
+      (match) =>
+        !quoted.some(([from = 0, to = 0]) => match.start >= from && match.end <= to) &&
+        !REPEATING.test(sentence(match.start)),
+    )
+    .flatMap((match) => match.ranges(pastTense(sentence(match.start))))
+    .filter((range) => {
+      const key = `${range.from} ${range.to}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .slice(0, MAX_RANGES);
 }
