@@ -5,6 +5,7 @@ cd "$(dirname "$0")"
 
 case "${1:-all}" in all | server | voice-worker) ;; *) echo "usage: ./verify [server|voice-worker]" >&2; exit 2 ;; esac
 
+if [ "${1:-all}" = all ]; then deploy/launchd/test.sh; fi
 if [ "${1:-all}" != voice-worker ]; then
   (cd server && bun install --frozen-lockfile && ./node_modules/.bin/bun run verify)
 fi

@@ -5,3 +5,4 @@ __pycache__/
 *.sqlite*
 .DS_Store
 deploy/searxng/.env
+deploy/launchd/lumi.env
