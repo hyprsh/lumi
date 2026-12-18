@@ -1,6 +1,8 @@
 // Retrieval quality of the memory search with the real embedding server. Not part of CI: `bun run eval:memory`.
 // Loads eval/memories.json into an in-memory database, embeds through LUMI_EMBED_URL and LUMI_EMBED_MODEL, runs every
 // query as its user, and prints hit rate at 1 and 5, false hits of the queries that should find nothing, and failures.
+// Then the `context` questions, asked as a family member would: per kind, how many have every needed memory among the
+// 8 that a chat turn puts into the context block, and none that must be absent. A kind passes at 90%.
 import { openDatabase } from "../src/db.ts";
 import { embed } from "../src/embed.ts";
 import { BEST_MARGIN, MIN_SIMILARITY, searchMemoriesHybrid } from "../src/memory.ts";
@@ -8,8 +10,9 @@ import { createMemory, createUser, setEmbedding } from "../src/store.ts";
 
 type EvalSet = {
   users: string[];
-  memories: { id: string; user: string; scope: "family" | "user"; content: string; tags: string[] }[];
+  memories: { id: string; user: string; scope: "family" | "user"; content: string; tags: string[]; saved?: string }[];
   queries: { user: string; kind: string; query: string; expected: string | null }[];
+  context: { user: string; kind: string; query: string; needs: string[]; absent?: string[] }[];
 };
 
 const model = process.env.LUMI_EMBED_MODEL;
@@ -36,7 +39,12 @@ const vectors = await embed(
   "document",
 );
 for (const [i, memory] of set.memories.entries()) {
-  const saved = createMemory(db, userId(memory.user), { ...memory, createdBy: "user" });
+  const saved = createMemory(
+    db,
+    userId(memory.user),
+    { ...memory, createdBy: "user" },
+    memory.saved ? Date.parse(memory.saved) : undefined,
+  );
   setEmbedding(db, saved.id, saved.content, model, vectors[i] as Float32Array);
   names.set(saved.id, memory.id);
 }
@@ -71,3 +79,38 @@ console.log(`false hits for queries that should find nothing: ${falseHits.length
 for (const line of falseHits) console.log(`  ${line}`);
 console.log(`not in the top 5: ${failures.length}`);
 for (const line of failures) console.log(`  ${line}`);
+
+// As many as a chat turn shows: CONTEXT_MEMORIES in src/chat.ts.
+const CONTEXT = 8;
+const PASS = 0.9;
+const kinds = new Map<string, { asked: number; right: number; needed: number; found: number; lines: string[] }>();
+for (const question of set.context) {
+  const [vector] = await embed(config, [question.query], "query");
+  const found = searchMemoriesHybrid(
+    db,
+    userId(question.user),
+    question.query,
+    vector && { model, vector },
+    CONTEXT,
+  ).map((memory) => names.get(memory.id) ?? "?");
+  const missing = question.needs.filter((id) => !found.includes(id));
+  const unwanted = question.needs.length === 0 ? found : (question.absent ?? []).filter((id) => found.includes(id));
+  const kind = kinds.get(question.kind) ?? { asked: 0, right: 0, needed: 0, found: 0, lines: [] };
+  kinds.set(question.kind, kind);
+  kind.asked++;
+  kind.needed += question.needs.length;
+  kind.found += question.needs.length - missing.length;
+  if (missing.length === 0 && unwanted.length === 0) kind.right++;
+  else
+    kind.lines.push(
+      `  ${question.user}: "${question.query}"${missing.length ? ` missing ${missing.join(", ")}` : ""}${unwanted.length ? ` unwanted ${unwanted.join(", ")}` : ""}`,
+    );
+}
+console.log(`context questions, the ${CONTEXT} memories of a chat turn:`);
+for (const [name, kind] of kinds) {
+  const share = kind.needed > 0 ? `, ${kind.found}/${kind.needed} needed memories shown` : "";
+  console.log(
+    `${kind.right / kind.asked >= PASS ? "pass" : "FAIL"} ${name}: ${kind.right}/${kind.asked} questions${share}`,
+  );
+  for (const line of kind.lines) console.log(line);
+}

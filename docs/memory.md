@@ -90,9 +90,26 @@ Every automatic save shows a chip in the chat, `Family` or `Private`, with one-t
 2. **Meaning:** cosine similarity over embeddings, computed in TypeScript. No vector extension: 10,000 vectors took 3 ms here. Keep the dot product in its own small function, because written inline it took 36 ms. Drop results below a minimum similarity **here**: the combined score in step 3 only reflects rank, so it cannot tell if anything is relevant.
 3. Combine both with reciprocal rank fusion (k = 60, the best 30 of each), prefer recent on ties, and return up to 10. Returning none is fine.
 
-A meaning result must have a similarity of at least 0.66 (`MIN_SIMILARITY`) **and** lie within 0.05 of the best one (`BEST_MARGIN`, both in `server/src/memory.ts`). EmbeddingGemma's similarities sit in a narrow band: on the 50 test queries the right memory scored 0.67–0.9 and unrelated ones up to 0.69, so a floor alone lets almost everything through. With both rules, hybrid search put the right memory first for 42 of 45 queries and in the top 5 for all 45 (`bun run eval:memory`, 2026-12-18), with 0.4 unrelated lines per query. Of 5 queries with no matching memory, 2 still returned something. Run `bun run eval:memory` again after a model change. The query embedding sits in front of every chat turn, so it gets 1 s. If it fails, searches use keywords only for the next 60 s and log that once; chat keeps working. The memory routes and `GET /api/search` use keywords only. 10,000 visible memories with 768 dimensions take about 15 ms per search on the host, without the embedding call.
+A meaning result must have a similarity of at least 0.66 (`MIN_SIMILARITY`) **and** lie within 0.05 of the best one (`BEST_MARGIN`, both in `server/src/memory.ts`). EmbeddingGemma's similarities sit in a narrow band: on the 50 test queries the right memory scored 0.67–0.9 and unrelated ones up to 0.69 (with the first 40 memories), so a floor alone lets almost everything through. With both rules, hybrid search put the right memory first for 39 of 45 queries that name the fact and in the top 5 for all 45 (`bun run eval:memory`, 63 invented memories, 2026-12-18). Of 5 queries with no matching memory, 3 still returned something. Run `bun run eval:memory` again after a model change. The query embedding sits in front of every chat turn, so it gets 1 s. If it fails, searches use keywords only for the next 60 s and log that once; chat keeps working. The memory routes and `GET /api/search` use keywords only. 10,000 visible memories with 768 dimensions take about 15 ms per search on the host, without the embedding call.
 
 Both steps filter by access in SQL first: `scope = 'family' OR owner_user_id = ?`.
+
+### Known gaps
+
+A query that names the fact works. Questions as a family member asks them often do not. `eval:memory` also asks 64 such questions and checks whether every memory the answer needs is among the 8 of a chat turn (spike #84, 2026-12-18; a kind passes at 90%):
+
+| Kind of question | Questions with everything needed | Why it fails | Issue |
+|---|---|---|---|
+| Indirect ("What should I cook tonight?" needs the allergy) | 7 of 12 | The fact does not resemble the question: similarity 0.53–0.64, below the floor | #83 |
+| About a person or pet ("Tell me about Pelle", 10 memories) | 1 of 8 (41 of 68 memories) | 5 of the 8 need more than the 8 lines; "our cat" and "about me" carry no name to match | #104 |
+| By time ("next week", "What happened in August?") | 8 of 12 | A month or weekday written in the memory is found; a relative time and the day a memory was saved are not | #105 |
+| Changed fact (the old and the corrected memory both exist) | 0 of 10 | Both are shown. The chat model then used the current one in 27 of 30 answers (the 10 questions, 3 runs) and offered both in 3 | #106 |
+| Several memories at once | 4 of 10 | The second topic of a question scores below the floor of 0.66, or more than 0.05 below the best one | #107 |
+| Nothing to find (small talk, general knowledge) | 5 of 12 | Short everyday questions reach a similarity of 0.71, and the trigram index matches parts of words ("mal" in "einmal") | #108 |
+
+The model does not make up for it: asked the 42 questions of the indirect, about, time and several kinds once each, it called `search_memory` twice, and otherwise answered from the context block ("nothing in your notes"). Changing `MIN_SIMILARITY` or `BEST_MARGIN` only moves the failures: a floor of 0.70 lifts "nothing to find" to 9 of 12 (the rest are keyword hits) and loses 3 of the 45 direct queries.
+
+**When a memory gap is found, look at how [Hindsight](https://github.com/hindsightai/hindsight) solves it before designing something new** (`hindsight-docs/docs/developer/`: `retain.md`, `retrieval.md`, `observations.mdx`, `mental-models.mdx`), and take the smallest version of the idea that fits Lumi: one SQLite file, access filtered in SQL, no private text merged into family text, no extra model on the GPU without a measured need. Hindsight itself is not added: it is a separate service on PostgreSQL that merges facts into rewritten observations.
 
 **Index two columns:** the original text, and a lower-case copy with `ä→ae`, `ö→oe`, `ü→ue`, `ß→ss`. Use `tokenize='trigram remove_diacritics 1'`. Store and search text in Unicode NFC, because dictated or pasted umlauts can arrive as two characters. Tested with Apple's SQLite 3.54:
 

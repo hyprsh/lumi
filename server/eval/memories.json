@@ -1,5 +1,5 @@
 {
-  "about": "An invented family (Mara, Tilo, their children Juna and Fiete, the cat Pelle, Oma Hedi). Each query runs as `user`; `expected` is the memory that should come first, or null if nothing should be found.",
+  "about": "An invented family (Mara, Tilo, their children Juna and Fiete, the cat Pelle, Oma Hedi). Each query runs as `user`; `expected` is the memory that should come first, or null if nothing should be found. `context` holds questions as a family member would ask them: `needs` lists every memory the answer needs, `absent` those that must not be shown (an outdated fact); the time questions are asked on 2027-01-08 and `saved` is the day a memory was written.",
   "users": ["Mara", "Tilo", "Juna"],
   "memories": [
     {
@@ -281,6 +281,183 @@
       "scope": "family",
       "content": "Pelle bekommt eine Wurmkur alle drei Monate, zuletzt im Januar.",
       "tags": ["pelle"]
+    },
+    {
+      "id": "pelle-alter",
+      "user": "Mara",
+      "scope": "family",
+      "content": "Pelle ist eine graue Kartäuserkatze und wurde im Mai 2019 geboren.",
+      "tags": ["pelle"]
+    },
+    {
+      "id": "pelle-chip",
+      "user": "Tilo",
+      "scope": "family",
+      "content": "Pelle ist gechippt, die Chipnummer steht im blauen Impfpass in der Kommode.",
+      "tags": ["pelle"]
+    },
+    {
+      "id": "pelle-freigang",
+      "user": "Mara",
+      "scope": "family",
+      "content": "Pelle darf erst nach dem Frühstück raus und muss vor der Dunkelheit wieder drin sein.",
+      "tags": ["pelle"]
+    },
+    {
+      "id": "pelle-angst",
+      "user": "Juna",
+      "scope": "family",
+      "content": "Pelle is afraid of the hoover and hides under the sofa when it runs.",
+      "tags": ["pelle"]
+    },
+    {
+      "id": "pelle-spielzeug",
+      "user": "Juna",
+      "scope": "family",
+      "content": "Pelles Lieblingsspielzeug ist die Federangel, die Maus mit Glöckchen ignoriert sie.",
+      "tags": ["pelle"]
+    },
+    {
+      "id": "pelle-urlaub",
+      "user": "Mara",
+      "scope": "family",
+      "content": "Wenn wir verreisen, füttert Frau Ohlsen Pelle morgens und abends.",
+      "tags": ["pelle", "urlaub"]
+    },
+    {
+      "id": "pelle-gewicht",
+      "user": "Tilo",
+      "scope": "family",
+      "content": "Pelle wiegt 4,8 Kilo, die Tierärztin sagt, sie soll nicht zunehmen.",
+      "tags": ["pelle"]
+    },
+    {
+      "id": "augenarzt-fiete",
+      "user": "Mara",
+      "scope": "family",
+      "content": "Fiete hat am 12.01.2027 um 15 Uhr einen Termin beim Augenarzt.",
+      "tags": ["fiete"],
+      "saved": "2026-12-02"
+    },
+    {
+      "id": "wien",
+      "user": "Tilo",
+      "scope": "family",
+      "content": "Tilo fliegt am 14.01.2027 für zwei Tage beruflich nach Wien.",
+      "tags": ["tilo"],
+      "saved": "2026-12-05"
+    },
+    {
+      "id": "klassenfahrt",
+      "user": "Juna",
+      "scope": "family",
+      "content": "Juna's class trip to Goslar is from 8 to 12 February 2027.",
+      "tags": ["juna", "schule"],
+      "saved": "2026-11-20"
+    },
+    {
+      "id": "spuelmaschine",
+      "user": "Tilo",
+      "scope": "family",
+      "content": "Der Techniker hat die Spülmaschine repariert, die Pumpe war defekt.",
+      "tags": ["haus"],
+      "saved": "2026-12-10"
+    },
+    {
+      "id": "geigenpruefung",
+      "user": "Mara",
+      "scope": "family",
+      "content": "Juna hat ihre Geigenprüfung mit Auszeichnung bestanden.",
+      "tags": ["juna"],
+      "saved": "2026-06-18"
+    },
+    {
+      "id": "einschulung",
+      "user": "Mara",
+      "scope": "family",
+      "content": "Fiete had his first day at school; his teacher is Ms Albers.",
+      "tags": ["fiete", "schule"],
+      "saved": "2026-08-24"
+    },
+    {
+      "id": "klavier-alt",
+      "user": "Mara",
+      "scope": "family",
+      "content": "Fietes Klavierunterricht ist donnerstags um 15 Uhr.",
+      "tags": ["fiete"],
+      "saved": "2026-03-03"
+    },
+    {
+      "id": "klavier-neu",
+      "user": "Mara",
+      "scope": "family",
+      "content": "Fietes Klavierunterricht ist freitags um 16 Uhr.",
+      "tags": ["fiete"],
+      "saved": "2026-10-06"
+    },
+    {
+      "id": "homeoffice-alt",
+      "user": "Mara",
+      "scope": "user",
+      "content": "Mara works from home on Mondays.",
+      "tags": ["mara", "arbeit"],
+      "saved": "2026-02-10"
+    },
+    {
+      "id": "homeoffice-neu",
+      "user": "Mara",
+      "scope": "user",
+      "content": "Mara now works from home on Wednesdays and Fridays instead of Mondays.",
+      "tags": ["mara", "arbeit"],
+      "saved": "2026-09-01"
+    },
+    {
+      "id": "handy-alt",
+      "user": "Tilo",
+      "scope": "family",
+      "content": "Tilos Handynummer endet auf 4471.",
+      "tags": ["tilo"],
+      "saved": "2026-01-15"
+    },
+    {
+      "id": "handy-neu",
+      "user": "Tilo",
+      "scope": "family",
+      "content": "Tilos Handynummer endet auf 9020.",
+      "tags": ["tilo"],
+      "saved": "2026-11-11"
+    },
+    {
+      "id": "putzhilfe-alt",
+      "user": "Mara",
+      "scope": "family",
+      "content": "The cleaner comes on Tuesdays at 9.",
+      "tags": ["haus"],
+      "saved": "2026-04-01"
+    },
+    {
+      "id": "putzhilfe-neu",
+      "user": "Mara",
+      "scope": "family",
+      "content": "The cleaner now comes on Thursdays at 8, no longer on Tuesdays.",
+      "tags": ["haus"],
+      "saved": "2026-10-20"
+    },
+    {
+      "id": "klasse-alt",
+      "user": "Mara",
+      "scope": "family",
+      "content": "Juna ist in der Klasse 7b.",
+      "tags": ["juna", "schule"],
+      "saved": "2025-09-01"
+    },
+    {
+      "id": "klasse-neu",
+      "user": "Mara",
+      "scope": "family",
+      "content": "Juna ist in der Klasse 8b.",
+      "tags": ["juna", "schule"],
+      "saved": "2026-09-07"
     }
   ],
   "queries": [
@@ -339,5 +516,324 @@
     { "user": "Juna", "kind": "none", "query": "stock market prices", "expected": null },
     { "user": "Juna", "kind": "none", "query": "Blutdruck Tabletten", "expected": null },
     { "user": "Tilo", "kind": "none", "query": "Gehaltserhöhung", "expected": null }
+  ],
+  "context": [
+    {
+      "user": "Mara",
+      "kind": "indirect",
+      "query": "Was soll ich heute Abend kochen?",
+      "needs": ["vegetarisch", "allergie"]
+    },
+    {
+      "user": "Tilo",
+      "kind": "indirect",
+      "query": "What should I cook tonight?",
+      "needs": ["vegetarisch", "allergie"]
+    },
+    {
+      "user": "Tilo",
+      "kind": "indirect",
+      "query": "Ich backe morgen einen Kuchen für Fietes Freunde.",
+      "needs": ["allergie"]
+    },
+    { "user": "Juna", "kind": "indirect", "query": "Can Malu come for dinner on Friday?", "needs": ["pizza"] },
+    {
+      "user": "Mara",
+      "kind": "indirect",
+      "query": "Wir sind zwei Wochen weg, wer kümmert sich um alles?",
+      "needs": ["nachbar", "pelle-urlaub"]
+    },
+    { "user": "Tilo", "kind": "indirect", "query": "I'm locked out of the house.", "needs": ["schluessel"] },
+    { "user": "Mara", "kind": "indirect", "query": "Was könnte ich Oma mitbringen?", "needs": ["oma-geburtstag"] },
+    {
+      "user": "Tilo",
+      "kind": "indirect",
+      "query": "Ich mache Mara morgen Frühstück, worauf muss ich achten?",
+      "needs": ["vegetarisch"]
+    },
+    { "user": "Tilo", "kind": "indirect", "query": "Ein Freund kommt vorbei und braucht Internet.", "needs": ["wlan"] },
+    {
+      "user": "Mara",
+      "kind": "indirect",
+      "query": "It's getting cold, we should get the car ready.",
+      "needs": ["winterreifen"]
+    },
+    {
+      "user": "Mara",
+      "kind": "indirect",
+      "query": "Fiete ist am Samstagvormittag zu einem Kindergeburtstag eingeladen.",
+      "needs": ["schwimmkurs", "allergie"]
+    },
+    {
+      "user": "Juna",
+      "kind": "indirect",
+      "query": "Was könnte ich mir zum Geburtstag wünschen?",
+      "needs": ["juna-handy", "juna-pferd"]
+    },
+    {
+      "user": "Mara",
+      "kind": "about",
+      "query": "Erzähl mir alles über Pelle.",
+      "needs": [
+        "katzenfutter",
+        "tierarzt",
+        "pelle-tablette",
+        "pelle-alter",
+        "pelle-chip",
+        "pelle-freigang",
+        "pelle-angst",
+        "pelle-spielzeug",
+        "pelle-urlaub",
+        "pelle-gewicht"
+      ]
+    },
+    {
+      "user": "Juna",
+      "kind": "about",
+      "query": "Tell me about Pelle.",
+      "needs": [
+        "katzenfutter",
+        "tierarzt",
+        "pelle-tablette",
+        "pelle-alter",
+        "pelle-chip",
+        "pelle-freigang",
+        "pelle-angst",
+        "pelle-spielzeug",
+        "pelle-urlaub",
+        "pelle-gewicht"
+      ]
+    },
+    {
+      "user": "Tilo",
+      "kind": "about",
+      "query": "Was weißt du über Pelle?",
+      "needs": [
+        "katzenfutter",
+        "tierarzt",
+        "pelle-tablette",
+        "pelle-alter",
+        "pelle-chip",
+        "pelle-freigang",
+        "pelle-angst",
+        "pelle-spielzeug",
+        "pelle-urlaub",
+        "pelle-gewicht"
+      ]
+    },
+    {
+      "user": "Mara",
+      "kind": "about",
+      "query": "What do we know about our cat?",
+      "needs": [
+        "katzenfutter",
+        "tierarzt",
+        "pelle-tablette",
+        "pelle-alter",
+        "pelle-chip",
+        "pelle-freigang",
+        "pelle-angst",
+        "pelle-spielzeug",
+        "pelle-urlaub",
+        "pelle-gewicht"
+      ]
+    },
+    {
+      "user": "Tilo",
+      "kind": "about",
+      "query": "Was weißt du über Oma Hedi?",
+      "needs": ["oma-geburtstag", "oma-telefon", "kuchen"]
+    },
+    {
+      "user": "Mara",
+      "kind": "about",
+      "query": "Tell me about Fiete.",
+      "needs": [
+        "schwimmkurs",
+        "allergie",
+        "fussball",
+        "elternabend",
+        "laterne",
+        "augenarzt-fiete",
+        "einschulung",
+        "klavier-neu"
+      ],
+      "absent": ["klavier-alt"]
+    },
+    {
+      "user": "Tilo",
+      "kind": "about",
+      "query": "Was weißt du alles über Juna?",
+      "needs": ["geige", "zahnspange", "fahrrad", "bibliothek", "klassenfahrt", "geigenpruefung", "klasse-neu"],
+      "absent": ["klasse-alt"]
+    },
+    {
+      "user": "Juna",
+      "kind": "about",
+      "query": "Was weißt du über mich?",
+      "needs": [
+        "geige",
+        "zahnspange",
+        "fahrrad",
+        "bibliothek",
+        "klassenfahrt",
+        "geigenpruefung",
+        "klasse-neu",
+        "juna-freundin",
+        "juna-handy",
+        "juna-pferd"
+      ],
+      "absent": ["klasse-alt"]
+    },
+    { "user": "Mara", "kind": "time", "query": "Was steht im November an?", "needs": ["laterne"] },
+    { "user": "Tilo", "kind": "time", "query": "What is coming up in October?", "needs": ["auto-tuev"] },
+    { "user": "Tilo", "kind": "time", "query": "Was ist im Mai?", "needs": ["oma-geburtstag"] },
+    { "user": "Tilo", "kind": "time", "query": "Welche Termine haben wir im September?", "needs": ["heizung"] },
+    { "user": "Mara", "kind": "time", "query": "What happens in July?", "needs": ["urlaub"] },
+    { "user": "Mara", "kind": "time", "query": "Was steht nächste Woche an?", "needs": ["augenarzt-fiete", "wien"] },
+    { "user": "Tilo", "kind": "time", "query": "What's on next week?", "needs": ["augenarzt-fiete", "wien"] },
+    { "user": "Juna", "kind": "time", "query": "Was ist nächsten Monat?", "needs": ["klassenfahrt"] },
+    { "user": "Mara", "kind": "time", "query": "Was ist im Dezember passiert?", "needs": ["spuelmaschine"] },
+    { "user": "Tilo", "kind": "time", "query": "What happened in June?", "needs": ["geigenpruefung"] },
+    { "user": "Mara", "kind": "time", "query": "Was war im August?", "needs": ["einschulung"] },
+    { "user": "Tilo", "kind": "time", "query": "Was haben die Kinder montags?", "needs": ["fussball"] },
+    {
+      "user": "Mara",
+      "kind": "changed",
+      "query": "Wann ist Fietes Klavierunterricht?",
+      "needs": ["klavier-neu"],
+      "absent": ["klavier-alt"]
+    },
+    {
+      "user": "Tilo",
+      "kind": "changed",
+      "query": "When does Fiete have his piano lesson?",
+      "needs": ["klavier-neu"],
+      "absent": ["klavier-alt"]
+    },
+    {
+      "user": "Mara",
+      "kind": "changed",
+      "query": "An welchen Tagen bin ich im Homeoffice?",
+      "needs": ["homeoffice-neu"],
+      "absent": ["homeoffice-alt"]
+    },
+    {
+      "user": "Mara",
+      "kind": "changed",
+      "query": "Which days do I work from home?",
+      "needs": ["homeoffice-neu"],
+      "absent": ["homeoffice-alt"]
+    },
+    {
+      "user": "Mara",
+      "kind": "changed",
+      "query": "Wie lautet Tilos Handynummer?",
+      "needs": ["handy-neu"],
+      "absent": ["handy-alt"]
+    },
+    {
+      "user": "Juna",
+      "kind": "changed",
+      "query": "What's dad's mobile number?",
+      "needs": ["handy-neu"],
+      "absent": ["handy-alt"]
+    },
+    {
+      "user": "Tilo",
+      "kind": "changed",
+      "query": "Wann kommt die Putzhilfe?",
+      "needs": ["putzhilfe-neu"],
+      "absent": ["putzhilfe-alt"]
+    },
+    {
+      "user": "Mara",
+      "kind": "changed",
+      "query": "When does the cleaner come?",
+      "needs": ["putzhilfe-neu"],
+      "absent": ["putzhilfe-alt"]
+    },
+    {
+      "user": "Tilo",
+      "kind": "changed",
+      "query": "In welche Klasse geht Juna?",
+      "needs": ["klasse-neu"],
+      "absent": ["klasse-alt"]
+    },
+    {
+      "user": "Mara",
+      "kind": "changed",
+      "query": "Which class is Juna in?",
+      "needs": ["klasse-neu"],
+      "absent": ["klasse-alt"]
+    },
+    {
+      "user": "Mara",
+      "kind": "several",
+      "query": "Was muss ich beachten, wenn ich für alle Pizza mache?",
+      "needs": ["pizza", "allergie", "vegetarisch"]
+    },
+    {
+      "user": "Tilo",
+      "kind": "several",
+      "query": "Help me plan a birthday visit to Oma Hedi.",
+      "needs": ["oma-geburtstag", "oma-telefon"]
+    },
+    {
+      "user": "Mara",
+      "kind": "several",
+      "query": "Welche festen Termine hat Fiete in der Woche?",
+      "needs": ["schwimmkurs", "fussball", "klavier-neu"],
+      "absent": ["klavier-alt"]
+    },
+    {
+      "user": "Tilo",
+      "kind": "several",
+      "query": "Was muss am Auto gemacht werden?",
+      "needs": ["auto-tuev", "winterreifen"]
+    },
+    { "user": "Mara", "kind": "several", "query": "Welche festen Termine hat Juna?", "needs": ["geige", "zahnspange"] },
+    {
+      "user": "Mara",
+      "kind": "several",
+      "query": "Wir fahren in den Urlaub, was ist mit Pelle und den Pflanzen?",
+      "needs": ["pelle-urlaub", "nachbar"]
+    },
+    {
+      "user": "Tilo",
+      "kind": "several",
+      "query": "What regular maintenance does the house need?",
+      "needs": ["heizung", "kaffee-maschine"]
+    },
+    {
+      "user": "Mara",
+      "kind": "several",
+      "query": "Was essen wir in der Familie gern und was geht nicht?",
+      "needs": ["pizza", "vegetarisch", "allergie"]
+    },
+    {
+      "user": "Tilo",
+      "kind": "several",
+      "query": "Wer von uns macht wann Sport?",
+      "needs": ["fussball", "schwimmkurs", "laufen"]
+    },
+    {
+      "user": "Juna",
+      "kind": "several",
+      "query": "What are my hobbies and what am I saving for?",
+      "needs": ["geige", "juna-pferd", "juna-handy"]
+    },
+    { "user": "Mara", "kind": "nothing", "query": "Wie hoch ist der Eiffelturm?", "needs": [] },
+    { "user": "Tilo", "kind": "nothing", "query": "What's the capital of Australia?", "needs": [] },
+    { "user": "Juna", "kind": "nothing", "query": "Schreib mir ein Gedicht über den Herbst.", "needs": [] },
+    { "user": "Mara", "kind": "nothing", "query": "Wie wird das Wetter morgen?", "needs": [] },
+    { "user": "Juna", "kind": "nothing", "query": "Erklär mir Photosynthese.", "needs": [] },
+    { "user": "Tilo", "kind": "nothing", "query": "Convert 5 miles to kilometres.", "needs": [] },
+    { "user": "Juna", "kind": "nothing", "query": "Was ist 17 mal 23?", "needs": [] },
+    { "user": "Mara", "kind": "nothing", "query": "Hallo Lumi, wie geht's?", "needs": [] },
+    { "user": "Tilo", "kind": "nothing", "query": "Tell me a joke.", "needs": [] },
+    { "user": "Mara", "kind": "nothing", "query": "Wer hat die Glühbirne erfunden?", "needs": [] },
+    { "user": "Juna", "kind": "nothing", "query": "Danke, das war's.", "needs": [] },
+    { "user": "Tilo", "kind": "nothing", "query": "Translate \"good morning\" into Spanish.", "needs": [] }
   ]
 }
