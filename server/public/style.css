@@ -191,3 +191,30 @@ td {
 tfoot td {
   font-weight: 600;
 }
+
+#memories {
+  grid-column: 1 / -1;
+}
+
+#memory-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+
+#memory-list li {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 8px;
+}
+
+#memory-list li.new {
+  border-color: var(--fg);
+  background: var(--chip);
+}
+
+#voice-select {
+  padding: 4px 6px;
+}

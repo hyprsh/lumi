@@ -6,10 +6,16 @@ import {
   createPlaybackClock,
   createSseParser,
   median,
+  memoryRow,
+  nextMarks,
+  newMemoryIds,
   outputTime,
   parseAudioFrame,
   safeHref,
   shouldReattach,
+  VOICES,
+  voiceName,
+  voiceOptions,
 } from "../public/lib.js";
 
 // The worklet module registers its processor on load; outside a browser these two globals stand in.
@@ -205,4 +211,81 @@ test("the median of a column ignores missing values", () => {
   expect(median([3, 1, 2])).toBe(2);
   expect(median([4, undefined, 1, 2, 3])).toBe(2.5);
   expect(median([undefined])).toBeUndefined();
+});
+
+const memory = (id: number, extra = {}) => ({
+  id,
+  scope: "family",
+  mine: true,
+  content: `Fact ${id}`,
+  tags: [],
+  suggestedScope: null,
+  updatedAt: "2026-12-18T10:00:00.000Z",
+  ...extra,
+});
+
+test("a memory is new if its id was not in the last list; the first list marks nothing", () => {
+  expect(newMemoryIds(undefined, [memory(1), memory(2)])).toEqual(new Set());
+  const known = new Set([1, 2]);
+  expect(newMemoryIds(known, [memory(3), memory(2), memory(1)])).toEqual(new Set([3]));
+  // Edited (same id, other text and date) or deleted memories are not new.
+  expect(newMemoryIds(known, [memory(2, { content: "changed", updatedAt: "2026-12-19T10:00:00.000Z" })])).toEqual(
+    new Set(),
+  );
+});
+
+test("a memory row has its text, scope label, tags, local date and the sharing hint", () => {
+  const row = memoryRow(memory(7, { scope: "user", tags: ["pets", "home"], suggestedScope: "family" }));
+  expect(row).toEqual({
+    text: "Fact 7",
+    scope: "Private",
+    tags: ["pets", "home"],
+    date: new Date("2026-12-18T10:00:00.000Z").toLocaleString(),
+    suggestSharing: true,
+  });
+  expect(memoryRow(memory(8))).toMatchObject({ scope: "Family", suggestSharing: false });
+});
+
+test("voices show as capitalised words", () => {
+  expect(voiceName("eve")).toBe("Eve");
+  expect(voiceName("caro_davy")).toBe("Caro Davy");
+});
+
+test("the voice menu has the twelve voices and shows an unknown stored voice as an extra option", () => {
+  expect(VOICES).toEqual([
+    "anna",
+    "azelma",
+    "caro_davy",
+    "cosette",
+    "eponine",
+    "estelle",
+    "eve",
+    "fantine",
+    "jane",
+    "lola",
+    "mary",
+    "vera",
+  ]);
+  expect(voiceOptions(null)).toEqual({ voices: VOICES, selected: "eve" });
+  expect(voiceOptions("mary")).toEqual({ voices: VOICES, selected: "mary" });
+  expect(voiceOptions("marius")).toEqual({ voices: [...VOICES, "marius"], selected: "marius" });
+});
+
+test("a new memory stays marked through later refreshes until its time is up", () => {
+  let marks = nextMarks(new Map(), new Set([5]), 1000, 5000);
+  expect([...marks.keys()]).toEqual([5]);
+  // A second refresh a second later finds nothing new: the mark stays.
+  marks = nextMarks(marks, new Set(), 2000, 5000);
+  expect([...marks.keys()]).toEqual([5]);
+  // Another memory arrives; the first keeps its own expiry.
+  marks = nextMarks(marks, new Set([6]), 3000, 5000);
+  expect(marks).toEqual(
+    new Map([
+      [5, 6000],
+      [6, 8000],
+    ]),
+  );
+  marks = nextMarks(marks, new Set(), 6000, 5000);
+  expect([...marks.keys()]).toEqual([6]);
+  expect(nextMarks(marks, new Set(), 8000, 5000).size).toBe(0);
 });

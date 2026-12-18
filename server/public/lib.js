@@ -160,3 +160,69 @@ export function median(values) {
   const middle = Math.floor(sorted.length / 2);
   return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
 }
+
+// The female voices of Pocket TTS, as grouped on the owner's comparison page; the worker knows names only.
+export const VOICES = [
+  "anna",
+  "azelma",
+  "caro_davy",
+  "cosette",
+  "eponine",
+  "estelle",
+  "eve",
+  "fantine",
+  "jane",
+  "lola",
+  "mary",
+  "vera",
+];
+export const DEFAULT_VOICE = "eve";
+
+/** "caro_davy" → "Caro Davy". */
+export function voiceName(id) {
+  return id
+    .split("_")
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(" ");
+}
+
+/**
+ * The menu: the fixed voices, plus the stored one at the end if it is none of them, so the menu never lies.
+ * @param {string | null} stored `voice` of GET /api/me; null means the default
+ */
+export function voiceOptions(stored) {
+  const selected = stored ?? DEFAULT_VOICE;
+  return { voices: VOICES.includes(selected) ? VOICES : [...VOICES, selected], selected };
+}
+
+/**
+ * The ids in `memories` that were not in `known`, the ids of the last list. Without a last list (the first load)
+ * nothing is new; an edited memory keeps its id and is not new.
+ * @param {Set<number> | undefined} known
+ * @param {{ id: number }[]} memories
+ */
+export function newMemoryIds(known, memories) {
+  return new Set(known ? memories.filter((m) => !known.has(m.id)).map((m) => m.id) : []);
+}
+
+/** What a memory row shows. `scope` "user" is the caller's private memory. */
+export function memoryRow(memory) {
+  return {
+    text: memory.content,
+    scope: memory.scope === "family" ? "Family" : "Private",
+    tags: memory.tags,
+    date: new Date(memory.updatedAt).toLocaleString(),
+    suggestSharing: memory.suggestedScope === "family",
+  };
+}
+
+/**
+ * The marks of new memories: id → time the mark ends. Keeps the marks still running at `now` and adds `fresh`.
+ * @param {Map<number, number>} marks
+ * @param {Set<number>} fresh
+ */
+export function nextMarks(marks, fresh, now, ttl) {
+  const next = new Map([...marks].filter(([, end]) => end > now));
+  for (const id of fresh) next.set(id, now + ttl);
+  return next;
+}

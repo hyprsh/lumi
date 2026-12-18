@@ -6,10 +6,15 @@ import {
   createPlaybackClock,
   createSseParser,
   median,
+  memoryRow,
+  newMemoryIds,
+  nextMarks,
   outputTime,
   parseAudioFrame,
   safeHref,
   shouldReattach,
+  voiceName,
+  voiceOptions,
 } from "./lib.js";
 
 const $ = (id) => document.getElementById(id);
@@ -17,6 +22,8 @@ const DEVICE_NAME_KEY = "lumi.deviceName";
 const RUNNING_KEY = "lumi.runningReply";
 const JITTER_SECONDS = 0.08;
 const LATENCY_ROWS = 20;
+const MEMORY_POLL_MS = 30_000;
+const NEW_MARK_MS = 5000;
 
 class ApiError extends Error {
   constructor(status, code, message) {
@@ -70,9 +77,18 @@ async function start() {
   $("voice-start").addEventListener("click", startVoice);
   $("voice-end").addEventListener("click", () => stopVoice("Ended."));
   $("voice-mute").addEventListener("click", () => voice?.toggleMute());
+  $("memories-refresh").addEventListener("click", () => void refreshMemories());
+  $("voice-select").addEventListener("change", chooseVoice);
+  // Closed on a narrow screen, so the voice controls stay in view.
+  $("memories").open = matchMedia("(min-width: 801px)").matches;
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) stopVoice("Ended because the page was hidden.");
+    else if (signedIn) void refreshMemories();
   });
+  // The background extractor saves about a minute after a conversation goes quiet and sends no event.
+  setInterval(() => {
+    if (signedIn && !document.hidden) void refreshMemories();
+  }, MEMORY_POLL_MS);
   // The cheapest authenticated route tells whether the cookie is valid.
   let name;
   try {
@@ -106,9 +122,14 @@ async function pair(event) {
   }
 }
 
+let signedIn = false;
+
 async function showApp(name) {
   $("who").textContent = `Signed in as ${name}`;
   $("app").hidden = false;
+  signedIn = true;
+  void refreshMemories();
+  void loadVoiceMenu();
   // A reply that ran when the page was left. The entry stays until the reply ends, so a second reload attaches too.
   const running = JSON.parse(sessionStorage.getItem(RUNNING_KEY) ?? "null");
   try {
@@ -281,8 +302,106 @@ function sharedEvent(type, data, confirmations, answer) {
     addLine("meta", `tool ${data.name}: ${data.status}`);
     confirmations.tool(data);
   } else if (type === "confirm") confirmations.add(data, answer);
-  else if (type === "memory") addLine("").append(memoryChip(data));
-  else if (type === "sources") sourcesLine(data);
+  else if (type === "memory") {
+    addLine("").append(memoryChip(data));
+    void refreshMemories();
+  } else if (type === "sources") sourcesLine(data);
+}
+
+// --- Memories ---
+
+/** The ids of the last list, undefined before the first one. */
+let knownMemories;
+let memoriesBusy = false;
+let memoriesAgain = false;
+
+/** Reloads the memory panel. One request at a time: a call during a request runs once more after it. */
+async function refreshMemories() {
+  if (memoriesBusy) {
+    memoriesAgain = true;
+    return;
+  }
+  memoriesBusy = true;
+  try {
+    const memories = await (await api("GET", "/api/memories")).json();
+    const fresh = newMemoryIds(knownMemories, memories);
+    knownMemories = new Set(memories.map((m) => m.id));
+    marks = nextMarks(marks, fresh, Date.now(), NEW_MARK_MS);
+    renderMemories(memories);
+    $("memories-error").textContent = "";
+  } catch (error) {
+    // A revoked device: stop asking.
+    if (error.status === 401) signedIn = false;
+    $("memories-error").textContent = error.message;
+  } finally {
+    memoriesBusy = false;
+    if (memoriesAgain) {
+      memoriesAgain = false;
+      void refreshMemories();
+    }
+  }
+}
+
+/** Memory id → when its "new" mark ends. */
+let marks = new Map();
+let markTimer;
+
+function renderMemories(memories) {
+  clearTimeout(markTimer);
+  const now = Date.now();
+  marks = nextMarks(marks, new Set(), now, NEW_MARK_MS);
+  const list = $("memory-list");
+  list.replaceChildren();
+  if (memories.length === 0) list.append(el("li", "meta", "No memories yet."));
+  for (const memory of memories) {
+    const row = memoryRow(memory);
+    const item = el("li", marks.has(memory.id) ? "new" : "");
+    item.append(el("div", "text", row.text), el("span", "chip", row.scope));
+    for (const tag of row.tags) item.append(el("span", "chip", tag));
+    if (row.suggestSharing) item.append(el("span", "chip", "sharing suggested"));
+    item.append(el("div", "meta", row.date));
+    list.append(item);
+  }
+  // Draw again when the earliest mark ends.
+  if (marks.size > 0) markTimer = setTimeout(() => renderMemories(memories), Math.min(...marks.values()) - now + 10);
+}
+
+// --- Voice menu ---
+
+function fillVoiceMenu(stored) {
+  const { voices, selected } = voiceOptions(stored);
+  const select = $("voice-select");
+  select.replaceChildren(...voices.map((id) => new Option(voiceName(id), id)));
+  select.value = selected;
+}
+
+async function loadVoiceMenu() {
+  try {
+    fillVoiceMenu((await (await api("GET", "/api/me")).json()).voice);
+    updateVoiceControls();
+  } catch (error) {
+    notice(error.message);
+  }
+}
+
+let savingVoice = false;
+
+async function chooseVoice() {
+  const select = $("voice-select");
+  savingVoice = true;
+  updateVoiceControls();
+  $("voice-hint").textContent = "";
+  try {
+    const me = await (await api("PATCH", "/api/me", { voice: select.value })).json();
+    fillVoiceMenu(me.voice);
+    $("voice-hint").textContent = "Used from the next voice session.";
+  } catch (error) {
+    await loadVoiceMenu();
+    $("voice-hint").textContent = error.message;
+  } finally {
+    savingVoice = false;
+    updateVoiceControls();
+  }
 }
 
 // --- Text chat ---
@@ -327,6 +446,7 @@ async function streamChat(body) {
         bubble.scrollIntoView({ block: "end" });
       } else if (type === "done") {
         sessionStorage.removeItem(RUNNING_KEY);
+        void refreshMemories();
         if (data.finishReason !== "stop") addLine("meta", `done: ${data.finishReason}`);
       } else if (type === "error") {
         sessionStorage.removeItem(RUNNING_KEY);
@@ -371,10 +491,19 @@ let starting;
 const latencyRows = [];
 let turnCount = 0;
 
+let voiceState = "off";
+
+/** The session keeps the voice it started with, and a save must finish before one starts with it. */
+function updateVoiceControls() {
+  $("voice-select").disabled = voiceState !== "off" || savingVoice || $("voice-select").options.length === 0;
+  $("voice-start").disabled = voiceState !== "off" || savingVoice;
+}
+
 function setVoiceButtons(state) {
   $("voice-state").textContent = state;
-  $("voice-start").disabled = state !== "off";
   $("voice-end").disabled = state === "off";
+  voiceState = state;
+  updateVoiceControls();
   // Mute only from `ready`: before it, the server would not get the message.
   if (state === "off" || state === "connecting" || state === "starting") {
     $("voice-mute").disabled = true;
@@ -563,6 +692,7 @@ function openVoice(context, stream) {
       }
       case "response.end":
         if (fresh === data.response) fresh = undefined;
+        void refreshMemories();
         return finishWhenPlayed(data.response);
       case "speech.cancel":
         if (fresh === data.response) fresh = undefined;

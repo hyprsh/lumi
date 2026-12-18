@@ -50,6 +50,13 @@
           <button id="voice-end" type="button" disabled>End</button>
           <span id="voice-state" class="badge">off</span>
         </div>
+        <div class="row">
+          <label
+            >Voice
+            <select id="voice-select" disabled></select
+          ></label>
+          <span id="voice-hint" class="meta" role="status"></span>
+        </div>
         <p id="voice-message" role="status"></p>
         <table id="latency">
           <caption>
@@ -70,6 +77,15 @@
           <tfoot></tfoot>
         </table>
       </section>
+
+      <details id="memories">
+        <summary>Memories</summary>
+        <div class="row">
+          <button id="memories-refresh" type="button">Refresh</button>
+          <span id="memories-error" class="error" role="status"></span>
+        </div>
+        <ul id="memory-list"></ul>
+      </details>
     </main>
   </body>
 </html>
