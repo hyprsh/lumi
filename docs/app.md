@@ -16,6 +16,9 @@ The mockup sets the look, not the spec. It is drawn in HTML, so where it differs
 | Family thread in Chats | From M4 |
 | Routines in Reminders and their threads in Chats | From M4 |
 | Reminders tab | From M3 |
+| Lumi's face in a chat's title and the Home briefing | Issue 113 |
+| Lumi's face on every chat in the list | Open. Today the rows are text only |
+| The orb's eyes move on Talk | With Talk, issues 22 and 110 |
 
 ## Structure
 

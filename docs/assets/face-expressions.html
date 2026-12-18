@@ -1,0 +1,494 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lumi face expressions</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Manrope:wght@700&amp;display=swap">
+<style>
+/* Lumi's own palette: cream, peach, rose, night. Display in Manrope Bold, everything else in the system font.
+   Layout: one stage with the live face, beside it the controls, below a sheet of every expression. */
+:root {
+  --bg: #FFF6EE;
+  --surface: #FFFFFF;
+  --stage-a: #FFF6EE;
+  --stage-b: #FFDCCB;
+  --ink: #2C181F;
+  --muted: #76565D;
+  --line: #F1DACF;
+  --accent: #FFA18C;
+  --on-accent: #3A1108;
+  --accent-text: #A63B26;
+  --display: Manrope, -apple-system, "Segoe UI", sans-serif;
+  --body: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #170D11; --surface: #22141A; --stage-a: #2C181F; --stage-b: #120A0D;
+    --ink: #FFF6EE; --muted: #C9AFA9; --line: #3B262D; --accent-text: #FFA98F;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #170D11; --surface: #22141A; --stage-a: #2C181F; --stage-b: #120A0D;
+  --ink: #FFF6EE; --muted: #C9AFA9; --line: #3B262D; --accent-text: #FFA98F;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 var(--body); }
+main { max-width: 1040px; margin: 0 auto; padding: 32px 20px 56px; display: flex; flex-direction: column; gap: 28px; }
+header { display: flex; flex-direction: column; gap: 6px; }
+.wordmark { font: 700 15px/1 var(--display); letter-spacing: 0.02em; color: var(--accent-text); }
+h1 { margin: 0; font: 700 32px/1.15 var(--display); letter-spacing: -0.02em; text-wrap: balance; }
+h2 { margin: 0; font: 700 20px/1.2 var(--display); letter-spacing: -0.01em; }
+p { margin: 0; max-width: 65ch; color: var(--muted); }
+
+.top { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 4fr); gap: 20px; align-items: stretch; }
+.stage { border-radius: 28px; background: linear-gradient(180deg, var(--stage-a), var(--stage-b)); border: 1px solid var(--line);
+  padding: 36px 20px 28px; display: flex; flex-direction: column; align-items: center; gap: 22px; min-width: 0; }
+.say { font: 600 22px/1.2 var(--body); text-align: center; min-height: 27px; }
+.line { font-size: 15px; color: var(--muted); text-align: center; min-height: 45px; max-width: 34ch; }
+.panel { border-radius: 28px; background: var(--surface); border: 1px solid var(--line); padding: 24px; display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+dl { margin: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px 16px; font-size: 15px; }
+dt { color: var(--muted); }
+dd { margin: 0; }
+code { font: 13px/1.5 var(--mono); overflow-wrap: anywhere; }
+.controls { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: center; margin-top: auto; }
+button { font: inherit; color: inherit; cursor: pointer; }
+.play { border: 0; border-radius: 999px; padding: 12px 22px; background: var(--accent); color: var(--on-accent); font-weight: 600; }
+.check { display: flex; gap: 8px; align-items: center; font-size: 15px; }
+.check input { width: 18px; height: 18px; accent-color: var(--accent-text); }
+:focus-visible { outline: 3px solid var(--accent-text); outline-offset: 2px; }
+
+.sheet { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+.tile { border: 1px solid var(--line); border-radius: 20px; background: var(--surface); padding: 16px 10px 14px;
+  display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; min-width: 0; }
+.tile[aria-pressed="true"] { border-color: var(--accent-text); box-shadow: 0 0 0 2px var(--accent-text); }
+.tile b { font-weight: 600; font-size: 15px; line-height: 1.2; }
+.tile span { font-size: 13px; line-height: 1.35; color: var(--muted); }
+.group { display: flex; flex-direction: column; gap: 12px; }
+
+.face { position: relative; flex: none; width: var(--size); height: var(--size); border-radius: 50%; overflow: hidden; will-change: transform; }
+.face img { position: absolute; left: -27.576%; top: -27.576%; width: 155.152%; height: 155.152%; max-width: none; display: block; }
+.face svg { position: absolute; inset: 0; width: 100%; height: 100%; clip-path: circle(50%); }
+.defs { position: absolute; width: 0; height: 0; }
+
+@media (max-width: 720px) {
+  .top { grid-template-columns: minmax(0, 1fr); }
+  h1 { font-size: 26px; }
+  .sheet { grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); }
+}
+</style>
+</head>
+<body>
+<svg class="defs" aria-hidden="true"><defs>
+  <linearGradient id="eye" gradientUnits="userSpaceOnUse" x1="218" y1="188" x2="418" y2="338">
+    <stop offset="0" stop-color="#2C1220"></stop><stop offset="1" stop-color="#5A2440"></stop>
+  </linearGradient>
+</defs></svg>
+<main>
+  <header>
+    <div class="wordmark">Lumi</div>
+    <h1>Face expressions</h1>
+    <p>The face from the app icon, with eyes that show what Lumi is doing during a voice call. Pick an expression below or play a sample call.</p>
+  </header>
+
+  <section class="top" aria-label="Live face">
+    <div class="stage">
+      <div class="face" id="stage-face" style="--size: min(280px, 64vw)"></div>
+      <div class="say" id="say" aria-live="polite"></div>
+      <div class="line" id="line"></div>
+    </div>
+    <div class="panel">
+      <h2 id="name"></h2>
+      <dl>
+        <dt>When</dt><dd id="when"></dd>
+        <dt>Signal</dt><dd><code id="signal"></code></dd>
+        <dt>Eyes</dt><dd id="does"></dd>
+      </dl>
+      <div class="controls">
+        <button class="play" id="play" type="button">Play a call</button>
+        <label class="check" for="still"><input type="checkbox" id="still"> Reduce Motion</label>
+      </div>
+    </div>
+  </section>
+
+  <section class="group" aria-labelledby="h-states">
+    <h2 id="h-states">During a call</h2>
+    <div class="sheet" id="sheet-states"></div>
+  </section>
+
+  <section class="group" aria-labelledby="h-extras">
+    <h2 id="h-extras">Playful extras</h2>
+    <p>No signal is tied to these yet. Each plays once and then goes back to waiting.</p>
+    <div class="sheet" id="sheet-extras"></div>
+  </section>
+</main>
+
+<script>
+// ---- The face -------------------------------------------------------------------------------------------------------
+// Coordinates are the icon's, cropped to the orb: a 660 square. Each eye is two curves between its left and right
+// corner, one above (height ht) and one below (height hb), in units of the eye's own half height. An open eye is
+// ht 1, hb 1; a closed one is both near 0; a smile bends both curves upward (hb below 0).
+const EYES = [{ cx: 214, cy: 254, rx: 38, ry: 62, glint: 13 }, { cx: 358, cy: 260, rx: 46, ry: 66, glint: 15 }];
+const REST = { dx: 0, dy: 0, w: 1, ht: 1, hb: 1, o: 1 };
+// The eyes as if painted on the ball (radius 330 around 330/330), with the ball turned by an angle: sideways around
+// its upright axis, or forwards around its level axis. On the far side an eye is hidden.
+const R = 330;
+function turned(e, angle) {
+  const r = Math.sqrt(R * R - (e.cy - R) ** 2), a0 = Math.asin((e.cx - R) / r), c = Math.cos(a0 + angle);
+  return { dx: R + r * Math.sin(a0 + angle) - e.cx, w: Math.max(0.02, c) / Math.cos(a0), o: clamp(c * 5) };
+}
+function tipped(e, angle) {
+  const r = Math.sqrt(R * R - (e.cx - R) ** 2), a0 = Math.asin((e.cy - R) / r), c = Math.cos(a0 + angle), k = Math.max(0.02, c) / Math.cos(a0);
+  return { dy: R + r * Math.sin(a0 + angle) - e.cy, ht: k, hb: k, o: clamp(c * 5) };
+}
+const each = fn => ({ l: fn(EYES[0]), r: fn(EYES[1]) });
+const pose = (o = {}) => ({
+  l: { ...REST, ...o.both, ...o.l }, r: { ...REST, ...o.both, ...o.r },
+  s: o.s ?? 1, rot: o.rot ?? 0, y: o.y ?? 0,
+});
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const ease = x => { x = clamp(x); return x * x * (3 - 2 * x); };
+// A stand-in for the loudness of a voice, 0 to 1.
+const level = t => clamp(Math.abs(Math.sin(t * 7.1) + Math.sin(t * 11.7 + 1) + Math.sin(t * 3.3 + 2)) / 2.2);
+
+// Each expression gives the pose at time t (seconds since it began). `still` asks for its one resting pose.
+// once: it ends after that many seconds and `next` follows. blink: seconds between blinks, as [least, most].
+const X = {
+  waiting: {
+    name: 'Waiting', say: 'Listening', when: 'Talk is open and nobody speaks', signal: 'state: listening',
+    does: 'Look around slowly and blink every few seconds', blink: [2.2, 5.5],
+    at(t, f, still) {
+      if (still) return pose();
+      const m = f.mem;
+      if (m.until === undefined || t > m.until || t < m.from) {
+        const home = Math.random() < 0.35;
+        m.x = home ? 0 : (Math.random() * 2 - 1) * 34; m.y = home ? 0 : Math.random() * 30 - 18;
+        m.from = t; m.until = t + 1.2 + Math.random() * 2.6;
+      }
+      return pose({ both: { dx: m.x, dy: m.y } });
+    },
+  },
+  hearing: {
+    name: 'Hearing', say: 'Listening', when: 'You are speaking', signal: 'speech.started … speech.stopped',
+    does: 'Open wider and look straight at you; the orb swells with your voice', blink: [4, 7],
+    at: (t, f, still) => pose({ both: { w: 1.12, ht: 1.16, hb: 1.12, dy: -4 }, s: still ? 1 : 1 + 0.035 * level(t) }),
+  },
+  thinking: {
+    name: 'Thinking', say: 'Thinking', when: 'Lumi works out the answer', signal: 'state: thinking',
+    does: 'Look up and to the side, drifting slowly', blink: [3, 6],
+    at: (t, f, still) => pose({ both: { dx: 26 + (still ? 0 : 5 * Math.sin(t * 0.9)), dy: -30 + (still ? 0 : 4 * Math.cos(t * 0.7)) } }),
+  },
+  searching: {
+    name: 'Searching', say: 'Searching', when: 'A search of the web or of memories runs', signal: 'tool: running (web_search, search_memory …)',
+    does: 'Scan from side to side, line after line, as if reading', blink: [5, 9],
+    at(t, f, still) {
+      const x = t % 1.4, p = x < 1.15 ? x / 1.15 : 1 - ease((x - 1.15) / 0.25);
+      return pose({ both: { dx: still ? 18 : -34 + 68 * p, dy: 8, ht: 0.8, hb: 0.95 } });
+    },
+  },
+  working: {
+    name: 'Working', say: 'Working', when: 'Another tool runs, such as saving a reminder', signal: 'tool: running',
+    does: 'Narrow and look down, with small quick glances, focused', blink: null,
+    at: (t, f, still) => pose({
+      both: { dx: still ? 0 : [-10, 8, -4, 12, 0][Math.floor(t / 0.34) % 5], dy: 24, ht: 0.42, hb: 0.75 },
+      y: still ? 0 : 2 * Math.sin(t * 8),
+    }),
+  },
+  speaking: {
+    name: 'Speaking', say: 'Speaking', when: 'Lumi answers out loud', signal: 'state: speaking',
+    does: 'Relaxed and on you; the orb pulses with Lumi’s voice', blink: [2.5, 5],
+    at(t, f, still) {
+      const v = still ? 0 : level(t * 0.8);
+      return pose({ both: { ht: 1 - 0.14 * v, hb: 1 - 0.05 * v }, s: 1 + 0.055 * v });
+    },
+  },
+  asking: {
+    name: 'Asking', say: 'Yes or no?', when: 'Lumi waits for your yes or no', signal: 'state: confirming',
+    does: 'Wide open with one eye a little higher, like a tilted head', blink: [2.5, 4],
+    at: (t, f, still) => pose({ both: { w: 1.1, ht: 1.12, hb: 1.1 }, l: { dy: -10 }, r: { dy: 4 }, rot: -7 + (still ? 0 : Math.sin(t * 1.3)) }),
+  },
+  saved: {
+    name: 'Saved', say: 'Saved', when: 'Lumi saved or changed a memory', signal: 'memory', once: 1.6, next: null,
+    does: 'Smile for a moment, with the save sound',
+    at: (t, f, still) => pose({ both: { ht: 0.74, hb: -0.3 }, s: 1.03, y: still ? 0 : -12 * Math.sin(Math.PI * clamp(t / 0.45)) }),
+  },
+  interrupted: {
+    name: 'Interrupted', say: 'Listening', when: 'You speak while Lumi thinks or talks', signal: 'speech.cancel', once: 0.8, next: 'hearing',
+    does: 'One quick blink, then wide open',
+    at: (t, f, still) => !still && t < 0.14 ? pose({ both: { ht: 0.04, hb: 0.04 } }) : pose({ both: { w: 1.2, ht: 1.3, hb: 1.24, dy: -6 } }),
+  },
+  confused: {
+    name: 'Confused', say: 'Sorry?', when: 'Something failed or Lumi did not understand', signal: 'error (fatal: false), tool: error',
+    does: 'One eye big and one narrow, glancing left and right', blink: [3, 5],
+    at: (t, f, still) => pose({
+      both: { dx: still ? 0 : 20 * Math.sign(Math.sin(t * 2.6)) },
+      l: { w: 1.18, ht: 1.22, hb: 1.15, dy: -8 }, r: { w: 0.95, ht: 0.38, hb: 0.72, dy: 6 }, rot: 6,
+    }),
+  },
+  dizzy: {
+    name: 'Dizzy', say: 'Reconnecting', when: 'The connection dropped and comes back', signal: 'socket reconnects',
+    does: 'Roll around in circles, each eye its own way', blink: null,
+    at(t, f, still) {
+      if (still) return pose({ both: { ht: 0.5, hb: 0.8 }, l: { dx: -8, dy: 10 }, r: { dx: 8, dy: -6 } });
+      const a = t * 7;
+      return pose({
+        both: { ht: 0.82, hb: 0.9 }, l: { dx: 16 * Math.cos(a), dy: 16 * Math.sin(a) },
+        r: { dx: -16 * Math.cos(a), dy: 16 * Math.sin(a) }, rot: 3 * Math.sin(t * 2),
+      });
+    },
+  },
+  muted: {
+    name: 'Muted', say: 'Muted', when: 'Mute is on', signal: 'mute', blink: null,
+    does: 'Closed: two flat lines',
+    at: () => pose({ both: { ht: 0.07, hb: 0.07, dy: 6 } }),
+  },
+  asleep: {
+    name: 'Asleep', say: 'Connecting', when: 'Before the call is ready, and after it failed', signal: 'before ready, error (fatal: true)', blink: null,
+    does: 'Closed: two downward arcs, breathing slowly',
+    at: (t, f, still) => pose({ both: { ht: -0.3, hb: 0.66, dy: 10 }, s: still ? 1 : 1 + 0.012 * Math.sin(t * 1.3) }),
+  },
+  roll: {
+    name: 'Eye roll', say: '', when: 'Playful, for example after a declined question', signal: 'none yet', once: 1.3, next: 'waiting',
+    does: 'Both eyes roll once around, up and over',
+    at(t, f, still) {
+      if (still) return pose({ both: { dx: 16, dy: -46, ht: 0.9 } });
+      const a = 2 * Math.PI * ease(t / 1.15);
+      return pose({ both: { dx: 34 * Math.sin(a), dy: -28 * (1 - Math.cos(a)), ht: 0.9 } });
+    },
+  },
+  globe: {
+    name: 'Around the globe', say: '', when: 'Playful, for example while a long search runs', signal: 'none yet', once: 1.9, next: 'waiting',
+    does: 'The eyes slide off one side, travel around the back of the ball and come in from the other side',
+    at(t, f, still) {
+      if (still) return pose(each(e => turned(e, 0.9)));
+      return pose(each(e => turned(e, 2 * Math.PI * ease(t / 1.7))));
+    },
+  },
+  over: {
+    name: 'Over the top', say: '', when: 'Playful, for example after “never mind”', signal: 'none yet', once: 1.7, next: 'waiting',
+    does: 'The eyes tip up over the top of the ball and come back from below, like a somersault',
+    at(t, f, still) {
+      if (still) return pose(each(e => tipped(e, -0.7)));
+      return pose(each(e => tipped(e, -2 * Math.PI * ease(t / 1.5))));
+    },
+  },
+  peek: {
+    name: 'Peekaboo', say: '', when: 'Playful, for example when Talk opens', signal: 'none yet', once: 2.4, next: 'waiting',
+    does: 'The eyes sink below the edge, wait, and pop back up wide open',
+    at(t, f, still) {
+      if (still) return pose(each(e => tipped(e, 1.15)));
+      const down = t < 1.2 ? 1.85 * ease(t / 0.6) : 1.85 * (1 - ease((t - 1.2) / 0.22));
+      const wide = t > 1.4 ? 1.22 - 0.22 * ease((t - 1.7) / 0.5) : 1;
+      return pose(each(e => { const p = tipped(e, down); return { ...p, w: wide, ht: p.ht * wide, hb: p.hb * wide }; }));
+    },
+  },
+  cross: {
+    name: 'Cross-eyed', say: '', when: 'Playful, for example after a silly question', signal: 'none yet', once: 1.9, next: 'waiting',
+    does: 'Both eyes drift to the middle, hold, then shake back',
+    at(t, f, still) {
+      const k = still ? 1 : t < 1.3 ? ease(t / 0.45) : 1 - ease((t - 1.3) / 0.15);
+      const shake = !still && t > 1.3 ? 10 * Math.sin((t - 1.3) * 40) * (1 - ease((t - 1.3) / 0.5)) : 0;
+      return pose({ l: { dx: 26 * k + shake, dy: 8 * k }, r: { dx: -24 * k + shake, dy: 4 * k }, both: { w: 1 + 0.06 * k } });
+    },
+  },
+  doubletake: {
+    name: 'Double take', say: '', when: 'Playful, for example at a surprising answer', signal: 'none yet', once: 2.0, next: 'waiting',
+    does: 'A glance to the side, back, then a second look with wide eyes',
+    at(t, f, still) {
+      if (still) return pose({ both: { dx: -38, w: 1.18, ht: 1.25, hb: 1.2 } });
+      if (t < 0.35) return pose({ both: { dx: -30 } });
+      if (t < 0.75) return pose();
+      if (t < 1.6) return pose({ both: { dx: -40, dy: -4, w: 1.2, ht: 1.3, hb: 1.24 }, rot: -4 });
+      return pose();
+    },
+  },
+  giggle: {
+    name: 'Giggle', say: '', when: 'Playful, for example after a joke', signal: 'none yet', once: 1.6, next: 'waiting',
+    does: 'Smiling eyes while the ball shakes with laughter',
+    at: (t, f, still) => pose({
+      both: { ht: 0.74, hb: -0.3 },
+      y: still ? 0 : -5 * Math.abs(Math.sin(t * 17)), rot: still ? 0 : 3 * Math.sin(t * 17),
+    }),
+  },
+  nod: {
+    name: 'Nodding off', say: '', when: 'Playful, for example after a long silence', signal: 'none yet', once: 3.2, next: 'waiting',
+    does: 'The lids sink slowly, the eyes drop, then snap wide awake',
+    at(t, f, still) {
+      if (still) return pose({ both: { ht: 0.22, hb: 0.8, dy: 16 } });
+      if (t < 2.3) { const k = ease(t / 2.2); return pose({ both: { ht: 1 - 0.85 * k, hb: 1 - 0.25 * k, dy: 20 * k }, rot: 5 * k }); }
+      return pose({ both: { w: 1.14, ht: 1.24, hb: 1.16, dy: -6 } });
+    },
+  },
+  shy: {
+    name: 'Shy', say: '', when: 'Playful, for example after a thank-you', signal: 'none yet', once: 2.2, next: 'waiting',
+    does: 'Look down and away with lowered lids, then one glance back',
+    at(t, f, still) {
+      const peek = !still && t > 1.2 && t < 1.7;
+      return pose({ both: { dx: peek ? 6 : 30, dy: peek ? 10 : 26, ht: peek ? 0.8 : 0.55, hb: 0.9 }, rot: 6 });
+    },
+  },
+  wink: {
+    name: 'Wink', say: '', when: 'Playful, for example after an undo', signal: 'none yet', once: 1.0, next: 'waiting',
+    does: 'One eye closes into a smile',
+    at: (t, f, still) => still || (t > 0.12 && t < 0.75) ? pose({ r: { ht: 0.74, hb: -0.3 }, rot: 4 }) : pose({ rot: 4 * ease(t / 0.12) * (t < 0.75 ? 1 : 0) }),
+  },
+};
+const STATES = ['waiting', 'hearing', 'thinking', 'searching', 'working', 'speaking', 'asking', 'saved', 'interrupted', 'confused', 'dizzy', 'muted', 'asleep'];
+const EXTRAS = ['roll', 'globe', 'over', 'peek', 'wink', 'cross', 'doubletake', 'giggle', 'nod', 'shy'];
+
+const NS = 'http://www.w3.org/2000/svg';
+class Face {
+  constructor(el, expr, loop) {
+    this.el = el; this.loop = loop; this.mem = {}; this.cur = null; this.onEnd = null;
+    el.innerHTML = '<img src="../../apple-app/Lumi/AppIcon.icon/Assets/1-orb.png" alt=""><svg viewBox="0 0 660 660" aria-hidden="true"></svg>';
+    const svg = el.lastChild;
+    this.parts = EYES.map(() => {
+      const path = document.createElementNS(NS, 'path'), glint = document.createElementNS(NS, 'circle');
+      path.setAttribute('fill', 'url(#eye)'); path.setAttribute('stroke', 'url(#eye)');
+      path.setAttribute('stroke-width', '8'); path.setAttribute('stroke-linejoin', 'round');
+      glint.setAttribute('fill', '#FFF7E8');
+      svg.append(path, glint);
+      return { path, glint };
+    });
+    this.set(expr);
+  }
+  set(expr) { this.expr = expr; this.t0 = null; this.mem = {}; this.nextBlink = null; this.blinkAt = null; }
+  frame(now, still) {
+    const x = X[this.expr];
+    if (this.t0 === null) this.t0 = now;
+    let t = now - this.t0, target;
+    if (still) target = x.at(0, this, true);
+    else if (x.once && t > x.once) {
+      if (!this.loop) { const end = this.onEnd; if (end) end(x); return; }
+      if (t > x.once + 1.4) { this.t0 = now; t = 0; }
+      target = t ? pose() : x.at(0, this, false);
+    } else target = x.at(t, this, false);
+
+    // Ease towards the target, so every change between expressions is a movement and not a cut.
+    const k = still || !this.cur ? 1 : 1 - Math.exp(-(now - this.last) / 0.07);
+    this.last = now;
+    if (!this.cur) this.cur = target;
+    else {
+      for (const e of ['l', 'r']) for (const p in REST) this.cur[e][p] += (target[e][p] - this.cur[e][p]) * k;
+      for (const p of ['s', 'rot', 'y']) this.cur[p] += (target[p] - this.cur[p]) * k;
+    }
+
+    // Blinks sit on top and never run in a fixed rhythm.
+    let lid = 1;
+    if (!still && x.blink && !(x.once && t > x.once)) {
+      if (this.nextBlink === null) this.nextBlink = now + x.blink[0] * Math.random() + 0.6;
+      if (now > this.nextBlink) { this.blinkAt = now; this.nextBlink = now + x.blink[0] + Math.random() * (x.blink[1] - x.blink[0]); }
+      if (this.blinkAt !== null) { const p = (now - this.blinkAt) / 0.16; if (p < 1) lid = 1 - 0.96 * Math.sin(Math.PI * p); else this.blinkAt = null; }
+    }
+    this.draw(lid);
+  }
+  draw(lid) {
+    const c = this.cur, px = this.el.offsetWidth / 660;
+    this.el.style.transform = `translateY(${(c.y * px).toFixed(2)}px) rotate(${c.rot.toFixed(2)}deg) scale(${c.s.toFixed(4)})`;
+    EYES.forEach((e, i) => {
+      const p = i ? c.r : c.l, cx = e.cx + p.dx, cy = e.cy + p.dy, rx = e.rx * p.w;
+      const ht = e.ry * p.ht * lid, hb = e.ry * p.hb * lid, a = (cx - rx).toFixed(1), b = (cx + rx).toFixed(1), y = cy.toFixed(1);
+      const up = (cy - ht * 4 / 3).toFixed(1), down = (cy + hb * 4 / 3).toFixed(1);
+      this.parts[i].path.setAttribute('opacity', clamp(p.o).toFixed(2));
+      this.parts[i].path.setAttribute('d', `M${a} ${y}C${a} ${up} ${b} ${up} ${b} ${y}C${b} ${down} ${a} ${down} ${a} ${y}Z`);
+      const g = this.parts[i].glint;
+      g.setAttribute('cx', (cx - rx * 0.32).toFixed(1)); g.setAttribute('cy', (cy - ht * 0.45).toFixed(1)); g.setAttribute('r', e.glint);
+      g.setAttribute('opacity', (clamp(p.o) * clamp((p.ht * lid - 0.55) / 0.35) * clamp((p.hb * lid - 0.3) / 0.3)).toFixed(2));
+    });
+  }
+}
+
+// ---- The page -------------------------------------------------------------------------------------------------------
+const $ = id => document.getElementById(id);
+const state = { expr: 'waiting', still: matchMedia('(prefers-reduced-motion: reduce)').matches };
+const faces = [];
+const stage = new Face($('stage-face'), state.expr, false);
+faces.push(stage);
+let before = 'waiting', call = null;
+
+function show(expr, line = '') {
+  if (X[state.expr] && !X[state.expr].once) before = state.expr;
+  state.expr = expr; stage.set(expr);
+  const x = X[expr];
+  $('name').textContent = x.name; $('when').textContent = x.when; $('signal').textContent = x.signal; $('does').textContent = x.does;
+  $('say').textContent = x.say; $('line').textContent = line;
+  for (const b of document.querySelectorAll('.tile')) b.setAttribute('aria-pressed', b.dataset.expr === expr);
+  if (state.still) draw();
+}
+// A one-shot hands over to what follows it: its own `next`, or what was on before.
+stage.onEnd = x => { if (!call) show(x.next || before); };
+
+for (const [id, list] of [['sheet-states', STATES], ['sheet-extras', EXTRAS]]) {
+  for (const expr of list) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'tile'; b.dataset.expr = expr;
+    b.innerHTML = '<div class="face" style="--size: 92px"></div><b></b><span></span>';
+    b.children[1].textContent = X[expr].name; b.children[2].textContent = X[expr].when;
+    b.addEventListener('click', () => { stop(); show(expr); });
+    $(id).append(b);
+    faces.push(new Face(b.firstChild, expr, true));
+  }
+}
+
+// A sample call. Every line is invented.
+const CALL = [
+  ['asleep', 1.6, 'Talk opens.'],
+  ['waiting', 2.6, ''],
+  ['hearing', 2.8, 'You: “What’s the weather like on Saturday?”'],
+  ['thinking', 1.5, ''],
+  ['searching', 3.0, 'Lumi searches the web.'],
+  ['speaking', 3.2, 'Lumi: “Dry and 14 degrees, a little wind in the afternoon.”'],
+  ['hearing', 2.6, 'You: “Remind us to bring the picnic blanket.”'],
+  ['thinking', 1.2, ''],
+  ['working', 2.2, 'Lumi writes the reminder.'],
+  ['asking', 2.8, 'Lumi: “For the whole family?”'],
+  ['hearing', 1.4, 'You: “Yes.”'],
+  ['saved', 1.6, 'Saved for the family.'],
+  ['speaking', 2.4, 'Lumi: “Done. I’ll remind you on Saturday morning …”'],
+  ['interrupted', 0.8, 'You start talking over Lumi.'],
+  ['hearing', 2.0, 'You: “And what about … oh, never mind.”'],
+  ['confused', 2.6, 'Lumi did not catch that.'],
+  ['dizzy', 2.6, 'The connection drops and comes back.'],
+  ['waiting', 2.0, ''],
+  ['muted', 2.2, 'You tap Mute.'],
+  ['waiting', 1.5, 'The call goes on.'],
+];
+function stop() {
+  if (!call) return;
+  clearTimeout(call.timer); call = null; $('play').textContent = 'Play a call';
+}
+function step(i) {
+  if (i >= CALL.length) { stop(); return; }
+  const [expr, seconds, line] = CALL[i];
+  show(expr, line);
+  call.timer = setTimeout(() => step(i + 1), seconds * 1000);
+}
+$('play').addEventListener('click', () => {
+  if (call) { stop(); show('waiting'); return; }
+  call = {}; $('play').textContent = 'Stop'; step(0);
+});
+
+function draw() { const now = performance.now() / 1000; for (const f of faces) f.frame(now, state.still); }
+function tick() { if (!state.still) { draw(); requestAnimationFrame(tick); } }
+function setStill(on) {
+  state.still = on; $('still').checked = on;
+  for (const f of faces) { f.cur = null; f.t0 = null; }
+  if (on) draw(); else requestAnimationFrame(tick);
+}
+$('still').addEventListener('change', e => setStill(e.target.checked));
+addEventListener('resize', () => { if (state.still) draw(); });
+
+function start(saved) {
+  if (saved && X[saved.expr]) state.expr = saved.expr;
+  if (saved && typeof saved.still === 'boolean') state.still = saved.still;
+  show(state.expr); setStill(state.still);
+}
+const hot = window.claude?.hot;
+hot?.snapshot(() => ({ expr: state.expr, still: state.still }));
+if (hot?.ready) hot.ready(start); else start(hot?.data ?? {});
+</script>
+</body>
+</html>

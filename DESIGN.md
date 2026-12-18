@@ -108,7 +108,7 @@ Controls keep the system's shapes. The one shape of our own is the orb, a circle
 
 Nothing in the app moves on its own yet; everything uses the system's transitions.
 
-Planned for Talk (issue 22, the expressions in issue 110): the orb is the one thing that moves on its own. Its eyes show what Lumi is doing: they blink and look around while waiting, open wide while hearing you, look up while thinking, scan from side to side while searching, and close when muted. With Reduce Motion the orb stays still, and state is always also shown as text.
+Planned for Talk (issue 22, the expressions in issue 110): the orb is the one thing that moves on its own. Its eyes show what Lumi is doing, one expression at a time: thirteen for the states of a call, such as waiting, hearing, thinking, searching, speaking and muted, and ten playful extras that play once. Open `docs/assets/face-expressions.html` in a browser to see each one; its script holds the poses and timings. Changes between expressions are movements, never cuts, and blinks have no fixed rhythm. With Reduce Motion the orb shows each expression's still pose, and state is always also shown as text.
 
 ## Voice & Content Strategy
 
@@ -151,7 +151,7 @@ The mark is the orb with a face: a lit ball in dawn colours with two dark eyes t
 - **Check a change** without a device, in `apple-app/`: `"/Applications/Xcode.app/Contents/Applications/Icon Composer.app/Contents/Executables/ictool" Lumi/AppIcon.icon --export-image --output-file out.png --platform iOS --rendition Default --width 1024 --height 1024 --scale 1`, also with `Dark`, `ClearLight`, `ClearDark`, `TintedLight` and `TintedDark`.
 - **In the app:** the image `LumiFace` on the welcome screen: the two icon layers without the background, cropped to the orb (the square from 182 to 842 of the 1024 canvas). Make it again when the icon changes. Planned for Talk: the eyes become shapes on the orb so they can move (see Motion).
 - **Wordmark:** "Lumi" in Manrope Bold.
-- The face is not decoration and not on the launch screen ([branding](https://developer.apple.com/design/human-interface-guidelines/branding)). Its places are the welcome screen, the Talk symbol and, once built, Talk. Planned, as in the mockups: Lumi's picture in the chat list, a chat's title and the Home briefing.
+- The face stands for Lumi wherever Lumi is shown as a party: the welcome screen, the Talk symbol, Talk, a chat's title and the Home briefing. Talk, the title and the briefing are not built yet (issues 22 and 113). How the chat list shows it is open. It is not decoration and not on the launch screen ([branding](https://developer.apple.com/design/human-interface-guidelines/branding)).
 
 ## Do's and Don'ts
 
