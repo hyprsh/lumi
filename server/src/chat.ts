@@ -22,6 +22,7 @@ import {
   lastMessageAt,
   linkMemories,
   linkUrls,
+  markShown,
   memoriesInContext,
   type NewMessage,
   setContextMemories,
@@ -182,6 +183,7 @@ export function createChat(db: Database, options: ChatOptions) {
       autoFamily: options.autoFamily,
       memories: options.memories,
       publish: (event, data) => publish(reply, event, data),
+      roundMemoryIds: () => reply.round?.results.flatMap((result) => result.memoryIds ?? []) ?? [],
     };
     const started = performance.now();
     let firstTokenMs: number | undefined;
@@ -341,6 +343,8 @@ export function createChat(db: Database, options: ChatOptions) {
         } as const;
         const stored = appendMessage(db, reply.userId, reply.conversationId, message, now);
         linkMemories(db, stored.id, shown.memoryIds);
+        // The model saw them all, also the lines that changed meanwhile.
+        markShown(db, reply.conversationId, memoryIds);
         linkUrls(db, stored.id, urls);
       }
     })();

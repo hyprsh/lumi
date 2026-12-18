@@ -5,8 +5,8 @@ import { createPairingCode, pairDevice } from "../src/auth.ts";
 import { openDatabase } from "../src/db.ts";
 import type { Options } from "../src/routes.ts";
 import { startServer } from "../src/server.ts";
-import { createUser } from "../src/store.ts";
-import { defineTool } from "../src/tools.ts";
+import { createMemory, createUser, deleteMemory, linkMemories, markShown, updateMemory } from "../src/store.ts";
+import { defaultTools, defineTool } from "../src/tools.ts";
 import type { SearchProvider, SearchResult } from "../src/web-search.ts";
 import { startFakeEmbed } from "./fake-embed.ts";
 import { callTools, reply, startFakeLlm } from "./fake-llm.ts";
@@ -16,6 +16,7 @@ let llm: ReturnType<typeof startFakeLlm>;
 const embedder = startFakeEmbed();
 let server: ReturnType<typeof startServer>;
 let token: string;
+let anna: number;
 let saved: string[] = [];
 let asked: { query: string; lang: string }[] = [];
 let outcome: () => Promise<SearchResult[]> = () => Promise.resolve([]);
@@ -60,8 +61,8 @@ beforeEach(async () => {
   asked = [];
   outcome = () => Promise.resolve([]);
   restart();
-  const userId = createUser(db, { name: "Anna", role: "admin", locale: "de-DE", timeZone: "Europe/Berlin" }).id;
-  const paired = pairDevice(db, createPairingCode(db, userId, Date.now()).code, "Test", "ios", Date.now());
+  anna = createUser(db, { name: "Anna", role: "admin", locale: "de-DE", timeZone: "Europe/Berlin" }).id;
+  const paired = pairDevice(db, createPairingCode(db, anna, Date.now()).code, "Test", "ios", Date.now());
   if (!paired) throw new Error("pairing failed");
   token = paired.token;
 });
@@ -111,7 +112,8 @@ const post = (path: string, json: unknown) =>
     body: JSON.stringify(json),
   });
 let counter = 0;
-const chat = (text: string) => post("/api/chat", { clientMessageId: `m${++counter}`, text });
+const chat = (text: string, conversationId?: number) =>
+  post("/api/chat", { clientMessageId: `m${++counter}`, text, conversationId });
 const rows = (sql: string) => db.query<Record<string, unknown>, []>(sql).all();
 const search = (query = "apfelkuchen rezept", lang = "de") => callTools({ name: "web_search", args: { query, lang } });
 const results: SearchResult[] = [
@@ -249,4 +251,230 @@ test("a result that tries to close the marker or fake an entry stays inside the 
   expect(sent).toEndWith("\n</untrusted>");
   expect(sent.match(/^\[2\]/gm)).toBeNull();
   expect(sent.split("\n").filter((line) => line.startsWith("https://evil"))).toEqual([]);
+});
+
+// Words from sensitive memories. Names and texts are invented.
+
+const asking = (query: string) => `Search the web with private details: "${query}"`;
+const burnout = (owner = () => anna, extra: { sensitive?: boolean; tags?: string[] } = {}) =>
+  createMemory(db, owner(), {
+    scope: "user",
+    content: "Mara hatte ein Burnout und findet langsam zurück in den Alltag.",
+    createdBy: "user",
+    sensitive: true,
+    ...extra,
+  });
+const ALLTAG = "Ich brauche Tipps für den Alltag nach einer langen Pause";
+const statuses = (events: Event[]) => events.filter((e) => e.event === "tool").map((e) => e.data.status);
+/** Every log line of `run`, from console.log and console.error. */
+async function logged(run: () => Promise<unknown>): Promise<string> {
+  const log = spyOn(console, "log").mockImplementation(() => {});
+  const error = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    await run();
+    return [...log.mock.calls, ...error.mock.calls].map((call) => call.join(" ")).join("\n");
+  } finally {
+    log.mockRestore();
+    error.mockRestore();
+  }
+}
+/** One turn; a confirmation gets `approve`, or no answer. Returns the events and the conversation's id. */
+async function turn(text: string, approve?: boolean, conversationId?: number) {
+  const stream = sse(await chat(text, conversationId));
+  const events: Event[] = [];
+  for (let event = await stream.next(); event; event = await stream.next()) {
+    events.push(event);
+    if (event.event === "confirm" && approve !== undefined) {
+      expect(asked).toEqual([]);
+      await post(`/api/confirmations/${event.data.confirmationId as string}`, { approve });
+    }
+  }
+  return { events, conversationId: events[0]?.data.conversationId as number };
+}
+const confirms = (events: Event[]) => events.filter((e) => e.event === "confirm").map((e) => e.data.summary);
+
+test("a query with a word from a sensitive memory in the context block asks first; a yes sends it unchanged", async () => {
+  const memory = burnout();
+  outcome = () => Promise.resolve(results);
+  llm.script(search("Burnout Alltag Tipps"), reply("Hier sind Tipps."));
+  let events: Event[] = [];
+  const log = await logged(async () => {
+    ({ events } = await turn(ALLTAG, true));
+  });
+  expect(rows("SELECT memory_id FROM message_memories")).toEqual([{ memory_id: memory.id }]);
+  expect(confirms(events)).toEqual([asking("Burnout Alltag Tipps")]);
+  expect(statuses(events)).toEqual(["waiting", "running", "done"]);
+  const names = events.map((e) => e.event);
+  expect(names.indexOf("sources")).toBeGreaterThan(names.indexOf("confirm"));
+  expect(asked).toEqual([{ query: "Burnout Alltag Tipps", lang: "de" }]);
+  expect(log.toLowerCase()).not.toContain("burnout");
+});
+
+test("a no sends nothing and ends the reply as a declined call", async () => {
+  burnout();
+  llm.script(search("Burnout Alltag Tipps"));
+  let events: Event[] = [];
+  const log = await logged(async () => {
+    ({ events } = await turn(ALLTAG, false));
+  });
+  expect(asked).toEqual([]);
+  expect(events.some((e) => e.event === "sources")).toBe(false);
+  expect(statuses(events)).toEqual(["waiting", "declined"]);
+  expect(rows("SELECT content, untrusted FROM messages WHERE role = 'tool'")).toEqual([
+    { content: "The user declined.", untrusted: 0 },
+  ]);
+  expect(llm.requests).toHaveLength(1);
+  expect(log.toLowerCase()).not.toContain("burnout");
+});
+
+test("no answer in time sends nothing", async () => {
+  restart({ confirmMs: 30 });
+  burnout();
+  llm.script(search("Burnout Alltag Tipps"));
+  let events: Event[] = [];
+  await logged(async () => {
+    ({ events } = await turn(ALLTAG));
+  });
+  expect(asked).toEqual([]);
+  expect(statuses(events)).toEqual(["waiting", "declined"]);
+  expect(rows("SELECT content FROM messages WHERE role = 'tool'")).toEqual([
+    { content: "No answer. Nothing was done." },
+  ]);
+});
+
+test("a neutral query, one with a word the user wrote, and one with a private but not sensitive word do not ask", async () => {
+  burnout();
+  createMemory(db, anna, { scope: "user", content: "Mara mag keine Pilze im Alltag.", createdBy: "user" });
+  llm.script(search("Wiedereinstieg Alltag Tipps"), reply("ok"));
+  await turn(ALLTAG);
+  llm.script(search("Burnout Alltag Tipps"), reply("ok"));
+  await turn("Such Tipps für den Alltag nach einem Burnout");
+  llm.script(search("Alltag ohne Pilze Rezepte"), reply("ok"));
+  const { events } = await turn(ALLTAG);
+  expect(confirms(events)).toEqual([]);
+  expect(asked.map((a) => a.query)).toEqual([
+    "Wiedereinstieg Alltag Tipps",
+    "Burnout Alltag Tipps",
+    "Alltag ohne Pilze Rezepte",
+  ]);
+});
+
+test("a memory found by search_memory earlier in the same round asks too", async () => {
+  burnout();
+  restart({ tools: [saveNote, ...defaultTools] });
+  llm.script(
+    callTools(
+      { name: "search_memory", args: { query: "Burnout" } },
+      { name: "web_search", args: { query: "Burnout Pause", lang: "de" } },
+    ),
+  );
+  let events: Event[] = [];
+  await logged(async () => {
+    ({ events } = await turn("Wie komme ich nach einer Pause wieder rein?", false));
+  });
+  // Only the tool result shows the memory, not the context block.
+  expect(rows("SELECT m.role FROM message_memories l JOIN messages m ON m.id = l.message_id")).toEqual([
+    { role: "tool" },
+  ]);
+  expect(confirms(events)).toEqual([asking("Burnout Pause")]);
+  expect(asked).toEqual([]);
+});
+
+test("another user's sensitive memory does not ask, even if a broken write linked it to this conversation", async () => {
+  const ben = createUser(db, { name: "Ben", role: "member", locale: "de-DE", timeZone: "Europe/Berlin" }).id;
+  const memory = burnout(() => ben);
+  llm.script(reply("Hallo"));
+  const first = await turn("Hallo");
+  const userMessage = rows("SELECT id FROM messages WHERE role = 'user'")[0]?.id as number;
+  linkMemories(db, userMessage, [memory.id]);
+  llm.script(search("Burnout Alltag"), reply("ok"));
+  const { events } = await turn("Und sonst?", undefined, first.conversationId);
+  expect(confirms(events)).toEqual([]);
+  expect(asked).toEqual([{ query: "Burnout Alltag", lang: "de" }]);
+});
+
+test("a memory that is retagged, edited or updated by the extractor after it was shown still asks", async () => {
+  const memory = burnout(() => anna, { tags: ["gesundheit"] });
+  llm.script(reply("ok"));
+  const { conversationId } = await turn(ALLTAG);
+  // A no ends the reply without calling the model again.
+  const ask = async (query: string) => {
+    llm.script(search(query));
+    let events: Event[] = [];
+    await logged(async () => {
+      ({ events } = await turn("Und dann?", false, conversationId));
+    });
+    return confirms(events);
+  };
+  updateMemory(db, anna, memory.id, { tags: ["arbeit"] });
+  expect(rows("SELECT * FROM message_memories")).toEqual([]);
+  expect(await ask("Burnout Tipps")).toEqual([asking("Burnout Tipps")]);
+  // An edit: the old text stays protected through the previous text.
+  updateMemory(db, anna, memory.id, { content: "Mara macht eine lange Pause." });
+  expect(await ask("Burnout Tipps")).toEqual([asking("Burnout Tipps")]);
+  // The extractor's update: new text, tags and suggestion in one call.
+  updateMemory(db, anna, memory.id, {
+    content: "Mara arbeitet wieder halbtags.",
+    tags: ["mara"],
+    suggestedScope: null,
+  });
+  expect(await ask("halbtags arbeiten Tipps")).toEqual([asking("halbtags arbeiten Tipps")]);
+  expect(asked).toEqual([]);
+});
+
+test("what was shown keeps asking after a retag and after two edits (Codex's sequences)", async () => {
+  const memory = burnout(() => anna, { tags: ["asthma"] });
+  llm.script(reply("ok"));
+  const { conversationId } = await turn(ALLTAG);
+  const ask = async (query: string) => {
+    llm.script(search(query));
+    let events: Event[] = [];
+    await logged(async () => {
+      ({ events } = await turn("Und dann?", false, conversationId));
+    });
+    return confirms(events);
+  };
+  updateMemory(db, anna, memory.id, { tags: ["health"] });
+  expect(await ask("Asthma Tipps")).toEqual([asking("Asthma Tipps")]);
+  updateMemory(db, anna, memory.id, { content: "Mara ruht sich aus." });
+  updateMemory(db, anna, memory.id, { content: "Mara geht spazieren." });
+  expect(await ask("Burnout Tipps")).toEqual([asking("Burnout Tipps")]);
+  // The extractor's kind of update: new text and tags in one call.
+  updateMemory(db, anna, memory.id, { content: "Mara arbeitet halbtags.", tags: ["arbeit"], suggestedScope: null });
+  expect(await ask("Asthma Tipps")).toEqual([asking("Asthma Tipps")]);
+  expect(asked).toEqual([]);
+});
+
+test("the shown text grows only when a later showing differs", async () => {
+  const memory = burnout(() => anna, { tags: ["asthma"] });
+  llm.script(reply("ok"));
+  const { conversationId } = await turn(ALLTAG);
+  const shown = () => rows("SELECT shown FROM conversation_memories")[0]?.shown;
+  const first = shown();
+  expect(first).toBe("Mara hatte ein Burnout und findet langsam zurück in den Alltag. asthma");
+  markShown(db, conversationId, [memory.id]);
+  expect(shown()).toBe(first);
+  llm.script(reply("ok"));
+  await turn("Noch mehr zum Alltag", undefined, conversationId);
+  expect(shown()).toBe(first);
+  updateMemory(db, anna, memory.id, { tags: ["health"] });
+  llm.script(reply("ok"));
+  await turn("Und der Alltag?", undefined, conversationId);
+  expect(shown()).toBe(`${first as string}\nMara hatte ein Burnout und findet langsam zurück in den Alltag. health`);
+  llm.script(reply("ok"));
+  await turn("Wieder der Alltag", undefined, conversationId);
+  expect(rows("SELECT count(*) AS n FROM conversation_memories")).toEqual([{ n: 1 }]);
+  expect(String(shown()).split("\n")).toHaveLength(2);
+});
+
+test("limit: a deleted memory no longer asks", async () => {
+  const memory = burnout();
+  llm.script(reply("ok"));
+  const { conversationId } = await turn(ALLTAG);
+  deleteMemory(db, anna, memory.id);
+  expect(rows("SELECT * FROM conversation_memories")).toEqual([]);
+  llm.script(search("Burnout Tipps"), reply("ok"));
+  const { events } = await turn("Und dann?", undefined, conversationId);
+  expect(confirms(events)).toEqual([]);
+  expect(asked).toEqual([{ query: "Burnout Tipps", lang: "de" }]);
 });

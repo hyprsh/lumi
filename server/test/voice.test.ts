@@ -7,7 +7,7 @@ import { openDatabase } from "../src/db.ts";
 import type { Options } from "../src/routes.ts";
 import { startServer } from "../src/server.ts";
 import * as voiceModule from "../src/voice.ts";
-import { appendMessage, createConversation, createUser, cutAnswer } from "../src/store.ts";
+import { appendMessage, createConversation, createMemory, createUser, cutAnswer } from "../src/store.ts";
 import { defaultTools, defineTool } from "../src/tools.ts";
 import { startFakeEmbed } from "./fake-embed.ts";
 import { callTools, gate, reply, startFakeLlm } from "./fake-llm.ts";
@@ -671,6 +671,38 @@ test("a confirmation is passed on and asked out loud; a spoken yes runs the tool
     "Merk dir für alle, der Schornsteinfeger kommt am Montag",
     "Ja, bitte.",
   ]);
+});
+
+test("a web search with a word from a sensitive memory asks out loud without the query or the word", async () => {
+  const queries: string[] = [];
+  const search = { name: "fake", search: (query: string) => (queries.push(query), Promise.resolve([])) };
+  restart({ search: { providers: [search] } });
+  // Invented.
+  createMemory(db, anna, {
+    scope: "user",
+    content: "Anna hatte ein Burnout und übt wieder den Alltag.",
+    createdBy: "user",
+    sensitive: true,
+  });
+  const { d, w } = await open();
+  llm.script(
+    callTools({ name: "web_search", args: { query: "Burnout Alltag", lang: "de" } }),
+    reply("Hier sind Tipps."),
+  );
+  transcript(w, "Ich brauche Tipps für den Alltag nach einer Pause");
+  const response = (await d.next("response.start")).response as number;
+  expect((await d.next("confirm")).summary).toBe('Search the web with private details: "Burnout Alltag"');
+  await until(() => states(d).at(-1) === "confirming");
+  await until(() => spoken(w).length > 0);
+  const question = String(spoken(w).at(-1));
+  expect(question).toBe(
+    "Dafür müsste ich etwas Privates von dir an eine Suchmaschine schicken. Soll ich trotzdem suchen?",
+  );
+  expect(question.toLowerCase()).not.toContain("burnout");
+  expect(queries).toEqual([]);
+  await answer(w, d, response, "Ja, bitte.");
+  await until(() => queries.length === 1);
+  expect(queries).toEqual(["Burnout Alltag"]);
 });
 
 test("a spoken no saves it privately, and the fixed sentence is spoken and stored", async () => {
