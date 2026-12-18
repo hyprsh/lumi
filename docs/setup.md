@@ -116,7 +116,7 @@ GitHub Actions secrets for TestFlight, from M2. GitHub never shows stored values
 
 `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_PRIVATE_KEY_BASE64`, `APPLE_DIST_CERT_P12_BASE64`, `APPLE_DIST_CERT_PASSWORD`, `APPLE_TEAM_ID`
 
-The App Store Connect key, certificate and team ID are the same as for `slk`. The provisioning profiles are new, and the workflow can download them with the App Store Connect key.
+The App Store Connect key, certificate and team ID are the same as for `slk`. The provisioning profiles are new, and the workflow downloads them with the App Store Connect key. The App Store profile `Lumi App Store` for `sh.hypr.lumi.ios` was made through the App Store Connect API with the distribution certificate, after enabling Push Notifications on the bundle ID. A profile ends with its certificate, so both expire on 2027-12-16: renew the certificate, update `APPLE_DIST_CERT_P12_BASE64` and `APPLE_DIST_CERT_PASSWORD`, and make the profile again under the same name.
 
 ## Backups
 

@@ -76,6 +76,9 @@ apple-app/
   LumiKit/          Swift package, Foundation only: pairing link, device session, API client, SSE reader, voice socket, token store
   LumiTests/        tests that need the app's entitlements, such as the Keychain; run in the simulator
   check-strings.py  the String Catalog matches the strings in the code and uses typographic apostrophes
+  build.sh          simulator build; `build.sh testflight` archives, signs and uploads (see Distribution)
+  asc.ts            App Store Connect API call with the key, for the workflow's profile download
+  draw-icon.swift   draws the app icon: `swift draw-icon.swift` in apple-app/
 ```
 
 LumiKit holds everything that is not a view. As a package its tests run with `swift test` on a Mac without a simulator, and the later extensions and the macOS app share it.
@@ -118,12 +121,20 @@ German is informal ("du"). Interface language and conversation language are inde
 
 ## Distribution
 
-GitHub Actions builds and uploads to TestFlight for internal testing. Copy the approach from [`hyprsh/slk`](https://github.com/hyprsh/slk/blob/main/.github/workflows/ios-testflight.yml) and its [`ios/build.sh`](https://github.com/hyprsh/slk/blob/main/ios/build.sh):
+The `TestFlight` workflow (`.github/workflows/testflight.yml`) builds and uploads to TestFlight for internal testing, copied from [`hyprsh/slk`](https://github.com/hyprsh/slk/blob/main/.github/workflows/ios-testflight.yml):
 
-- Manual start, plus a run every two months, because TestFlight builds expire after 90 days.
+```sh
+gh workflow run testflight.yml        # manual start; it also runs on the 1st of every second month
+gh run watch                          # the log ends with "uploaded build <number>"
+```
+
+- It runs every two months because TestFlight builds expire after 90 days.
 - The GitHub-hosted `xcode-27` runner. Free, because this repo is public.
-- A temporary keychain, deleted afterwards. The build number is the UTC time.
-- **Manual signing.** An App Manager key cannot use Apple's cloud signing, so each target needs its own App Store profile: app, widgets and notification service. Create profiles after enabling push and the shared Keychain group, or they lack those capabilities.
+- It writes the App Store Connect key, puts the distribution certificate in a temporary keychain with a random password, downloads the profile `Lumi App Store` with `asc.ts`, and runs `apple-app/build.sh testflight`. A last step deletes the keychain, the key and the profile even when the job fails.
+- The build number is the UTC time (`YYYYMMDDHHMM`); `MARKETING_VERSION` in `project.yml` is the version.
+- The build appears in App Store Connect under the app's TestFlight tab after Apple has processed it, usually within minutes. It is for internal testing only. The owner adds internal testers there; they install it with the TestFlight app.
+- **Manual signing.** An App Manager key cannot use Apple's cloud signing, so each target needs its own App Store profile: app, widgets and notification service. Create profiles after enabling push and the shared Keychain group, or they lack those capabilities. A new target gets its profile name in `LUMI_PROFILE` in `project.yml` and in the export options of `build.sh`, and the workflow downloads it too.
+- The app icon is a placeholder from `draw-icon.swift` until the owner chooses one.
 - The later macOS app needs its own archive and its own profiles.
 
 Required repository secrets are in [setup.md](setup.md#accounts-and-secrets).
