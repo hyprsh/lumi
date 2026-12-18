@@ -432,12 +432,27 @@ export function fetchSources(
 /** A search hit. `untrusted` marks an answer written while content from outside was in its context. */
 export type MessageHit = Message & { untrusted: boolean };
 
-/** Keyword search over the user's own user and assistant messages. */
+/** The best `limit` of the user's messages that match, by score, ties newest first. */
+function rankedMessages(db: Database, userId: number, match: string, terms: string[], limit: number) {
+  const ranked = [...keywordScores(db, userId, match, terms, "messages")].sort((a, b) => b[1] - a[1] || b[0] - a[0]);
+  // As in SQL, a negative limit means no limit.
+  const ids = (limit < 0 ? ranked : ranked.slice(0, limit)).map(([id]) => id);
+  if (ids.length === 0) return [];
+  const rows = db
+    .query<Message & { untrusted: number }, number[]>(
+      `SELECT ${MESSAGE_COLUMNS}, m.untrusted FROM messages m WHERE m.id IN (${ids.map(() => "?").join(", ")})`,
+    )
+    .all(...ids);
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  return ids.flatMap((id) => byId.get(id) ?? []);
+}
+
+/** Keyword search over the user's own user and assistant messages, best first. */
 export function searchMessages(db: Database, userId: number, input: string, limit = 10): MessageHit[] {
   const query = buildSearchQuery(input);
   if (query.kind === "none") return [];
   type Row = Message & { untrusted: number };
-  const rows =
+  const rows: Row[] =
     query.kind === "like"
       ? db
           .query<Row, [number, string, number]>(
@@ -446,13 +461,7 @@ export function searchMessages(db: Database, userId: number, input: string, limi
              ORDER BY m.id DESC LIMIT ?`,
           )
           .all(userId, query.pattern, limit)
-      : db
-          .query<Row, [string, number, number]>(
-            `SELECT ${MESSAGE_COLUMNS}, m.untrusted FROM messages_fts JOIN messages m ON m.id = messages_fts.rowid
-             JOIN conversations c ON c.id = m.conversation_id
-             WHERE messages_fts MATCH ? AND c.user_id = ? ORDER BY messages_fts.rank, m.id DESC LIMIT ?`,
-          )
-          .all(query.match, userId, limit);
+      : rankedMessages(db, userId, query.match, query.terms, limit);
   return rows.map((row) => ({ ...row, untrusted: row.untrusted === 1 }));
 }
 
@@ -611,28 +620,62 @@ function occurrences(text: string, phrase: string): number {
 }
 
 /** Trigrams of a text, as the index counts them. */
-const trigrams = (text: string) => Math.max([...text].length - 2, 0);
+function trigrams(text: string): number {
+  // Code points: the length minus the second half of each surrogate pair.
+  let points = text.length;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        points--;
+        i++;
+      }
+    }
+  }
+  return Math.max(points - 2, 0);
+}
+
+/** What differs between the two indexes: the rows a user may get (`visible` takes the user id once). */
+const keywordSources = {
+  memories: { index: "memories_fts", table: "memories", join: "", visible: MEMORY_VISIBLE },
+  // The index holds only user and assistant messages.
+  messages: {
+    index: "messages_fts",
+    table: "messages",
+    join: "JOIN conversations c ON c.id = m.conversation_id",
+    visible: "c.user_id = ?",
+  },
+};
 
 /**
- * FTS5's `bm25` (k1 1.2, b 0.75, both columns weighted 1) of the visible memories that match `match` (made of
- * `terms`), by id, higher is better. Its counts are taken over the visible memories only: the built-in one counts every
- * row of the index, so another user's private memories would change the order (issue 127).
+ * FTS5's `bm25` (k1 1.2, b 0.75, both columns weighted 1) of the visible memories (or the user's own messages) that
+ * match `match` (made of `terms`), by id, higher is better. Its counts are taken over the visible rows only: the
+ * built-in one counts every row of the index, so another user's private memories or messages would change the order
+ * (issues 127 and 143).
  */
-export function keywordScores(db: Database, userId: number, match: string, terms: string[]): Map<number, number> {
+export function keywordScores(
+  db: Database,
+  userId: number,
+  match: string,
+  terms: string[],
+  from: keyof typeof keywordSources = "memories",
+): Map<number, number> {
+  const source = keywordSources[from];
   const k1 = 1.2;
   const b = 0.75;
   const phrases = terms.map(fold);
   const rows = db
     .query<{ id: number; content: string; normalized: string }, [string, number]>(
-      `SELECT m.id, f.content, f.normalized FROM memories_fts f JOIN memories m ON m.id = f.rowid
-       WHERE memories_fts MATCH ? AND ${MEMORY_VISIBLE}`,
+      `SELECT m.id, f.content, f.normalized FROM ${source.index} f JOIN ${source.table} m ON m.id = f.rowid
+       ${source.join} WHERE ${source.index} MATCH ? AND ${source.visible}`,
     )
     .all(match, userId);
   if (rows.length === 0) return new Map();
   const visible = db
     .query<{ count: number; tokens: number }, [number]>(
       `SELECT count(*) AS count, total(max(length(f.content) - 2, 0) + max(length(f.normalized) - 2, 0)) AS tokens
-       FROM memories m JOIN memories_fts f ON f.rowid = m.id WHERE ${MEMORY_VISIBLE}`,
+       FROM ${source.table} m ${source.join} JOIN ${source.index} f ON f.rowid = m.id WHERE ${source.visible}`,
     )
     .get(userId);
   if (!visible) throw new Error("Count returned no row");
@@ -640,10 +683,16 @@ export function keywordScores(db: Database, userId: number, match: string, terms
   const counted = rows.map((row) => {
     // Both columns in one text: a phrase has only letters and digits, so it cannot match across the line break.
     const text = fold(`${row.content}\n${row.normalized}`);
+    // Terms such as "Wetter" and "wetter" fold to one phrase: search the text for it once.
+    const found = new Map<string, number>();
     return {
       id: row.id,
       length: trigrams(row.content) + trigrams(row.normalized),
-      frequencies: phrases.map((phrase) => occurrences(text, phrase)),
+      frequencies: phrases.map((phrase) => {
+        let count = found.get(phrase);
+        if (count === undefined) found.set(phrase, (count = occurrences(text, phrase)));
+        return count;
+      }),
     };
   });
   const idf = phrases.map((_, i) => {
