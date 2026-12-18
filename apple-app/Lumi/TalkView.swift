@@ -134,12 +134,12 @@ private struct TalkSession: View {
                 // The state stays in view; the orb and the notice scroll with the transcript.
                 StateLine(talk: talk)
                 Transcript(talk: talk) {
-                    Orb(talk: talk)
+                    TalkFace(talk: talk)
                         .frame(width: 72, height: 72)
                     AINotice()
                 }
             } else {
-                Orb(talk: talk)
+                TalkFace(talk: talk)
                     .frame(width: 180, height: 180)
                 StateLine(talk: talk)
                 AINotice()
@@ -207,40 +207,69 @@ private struct Announcements: ViewModifier {
     }
 }
 
-/// Lumi's face, the one thing on the screen that moves: with the level while listening and speaking, slowly while
-/// thinking. Still with Reduce Motion, and dimmed while nobody listens; the state line says the same in words.
-private struct Orb: View {
+/// Lumi's face, the one thing on the screen that moves: its expression shows what Lumi does, the orb swells with the
+/// microphone's level while Lumi hears and pulses with the reply's while it speaks. With Reduce Motion each expression
+/// is a still pose and no extra plays. Dimmed while nobody listens; the state line says the same in words.
+private struct TalkFace: View {
     let talk: TalkModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// What is shown and since when, so an expression's movement runs from its start.
+    @State private var shown: (FaceShown, since: Date)?
+    /// Counts the wake-ups of a face at rest, at the moments it changes by itself.
+    @State private var wakes = 0
 
     var body: some View {
         let quiet = talk.isMuted || talk.phase != .running || talk.connection != .connected
-        Image("LumiFace")
-            .resizable()
-            .scaledToFit()
-            .scaleEffect(reduceMotion ? 1 : 1 + 0.1 * talk.level)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: talk.level)
-            .modifier(Pulse(active: !reduceMotion && talk.voiceState == .thinking && talk.phase == .running))
-            .saturation(quiet ? 0.2 : 1)
-            .opacity(quiet ? 0.6 : 1)
-            .accessibilityHidden(true)
-    }
-}
-
-/// Breathes in and out for as long as Lumi thinks.
-private struct Pulse: ViewModifier {
-    let active: Bool
-
-    func body(content: Content) -> some View {
-        if active {
-            content.phaseAnimator([1, 0.95]) { face, scale in
-                face.scaleEffect(scale)
-            } animation: { _ in
-                .easeInOut(duration: 0.8)
-            }
-        } else {
-            content
+        let _ = wakes
+        let start = Date.now
+        let rest = resting(at: start)
+        let next = wake(at: start)
+        // At rest nothing moves, so nothing is drawn until the inputs change or the face changes by itself.
+        TimelineView(.animation(paused: rest)) { context in
+            let date = rest ? start : context.date
+            let look = FaceLook(talk.face, at: date)
+            let now: FaceShown =
+                if let extra = look.extra, !reduceMotion { .extra(extra) } else { .expression(look.expression) }
+            let since =
+                if case .extra = now, let start = look.extraStart {
+                    start
+                } else if let shown, shown.0 == now {
+                    shown.since
+                } else {
+                    date
+                }
+            // At rest the level moves nothing, so it is not read.
+            LumiFaceView(shown: now, since: since, time: date, level: rest ? 0 : talk.level, still: reduceMotion)
+                .onChange(of: now, initial: true) { shown = (now, since) }
         }
+        .task(id: next) {
+            guard let next else { return }
+            // The sleep may end a moment before the date: then the same wake would be asked for again and never come.
+            while Date.now < next {
+                do { try await Task.sleep(for: .seconds(next.timeIntervalSinceNow)) } catch { return }
+            }
+            wakes += 1
+        }
+        .saturation(quiet ? 0.2 : 1)
+        .opacity(quiet ? 0.6 : 1)
+    }
+
+    /// With Reduce Motion, and once Muted's closed eyes have eased into place.
+    private func resting(at date: Date) -> Bool {
+        if reduceMotion { return true }
+        guard let settled = mutedSettles, FaceLook(talk.face, at: date).expression == .muted else { return false }
+        return date >= settled
+    }
+
+    private var mutedSettles: Date? {
+        guard let shown, shown.0 == .expression(.muted) else { return nil }
+        return shown.since.addingTimeInterval(0.5)
+    }
+
+    /// When a face at rest, or about to rest, must be drawn again.
+    private func wake(at date: Date) -> Date? {
+        if resting(at: date) { return talk.face.nextChange(after: date) }
+        return mutedSettles.flatMap { $0 > date ? $0 : nil }
     }
 }
 
