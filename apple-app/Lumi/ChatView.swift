@@ -10,6 +10,7 @@ struct ChatView: View {
     let running: String?
     @Environment(AppState.self) private var app
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var position = ScrollPosition()
     /// Whether the list shows its end. Only then does it follow a streaming reply.
     @State private var atBottom = true
@@ -89,6 +90,22 @@ struct ChatView: View {
         .navigationTitle(navigationTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                // The plain navigationTitle above stays for the back button's menu and VoiceOver's screen name.
+                HStack(spacing: 8) {
+                    // Past the largest standard text size the bar has no room for the face.
+                    if !dynamicTypeSize.isAccessibilitySize {
+                        Image("LumiFace")
+                            .resizable()
+                            .frame(width: 28, height: 28)
+                            .accessibilityHidden(true)
+                    }
+                    Text(navigationTitle)
+                        .font(.headline)
+                        .lineLimit(1)
+                        .accessibilityAddTraits(.isHeader)
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     app.talk(in: model.conversationId)

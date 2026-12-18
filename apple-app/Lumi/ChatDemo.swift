@@ -5,10 +5,10 @@
     /// Shows a chat in the simulator without a server, for screenshots: launch a debug build with `-chatDemo
     /// <scenario>`. `history` is a chat opened again, with a memory chip and sources from history; `share` a chat
     /// whose reply still ran when the app started, with the question its chip asks before sharing; `long` the same with
-    /// a long memory and five tags. The real chat model
+    /// a long memory and five tags; `longTitle` the history with a title that does not fit the bar. The real chat model
     /// loads from a stand-in server in this process. Debug builds only. All content is invented.
     nonisolated enum ChatDemo: String {
-        case history, share, long
+        case history, share, long, longTitle
 
         static var current: ChatDemo? {
             UserDefaults.standard.string(forKey: "chatDemo").flatMap(ChatDemo.init)
@@ -22,10 +22,14 @@
                 deviceName: "Demo iPhone", urlSession: URLSession(configuration: configuration))
         }
 
-        var running: String? { self == .history ? nil : "c-1" }
+        var running: String? { self == .history || self == .longTitle ? nil : "c-1" }
+
+        var title: String {
+            self == .longTitle ? "Where the spare key is and who to call if the neighbours are away" : "Spare key"
+        }
 
         var conversations: String {
-            #"[{"id":7,"title":"Spare key","updatedAt":"2026-12-18T09:30:00.000Z","running":"#
+            #"[{"id":7,"title":"\#(title)","updatedAt":"2026-12-18T09:30:00.000Z","running":"#
                 + (running.map { #""\#($0)""# } ?? "null") + #","preview":""}]"#
         }
 
@@ -34,7 +38,7 @@
                 #"{"id":40,"role":"user","modality":"text","#
                 + #""content":"Remember that the spare key is with the neighbours on the second floor.","#
                 + #""interrupted":false,"createdAt":"2026-12-18T09:30:00.000Z","memories":["#
-            guard self == .history else { return "[" + key + "]}]" }
+            guard self == .history || self == .longTitle else { return "[" + key + "]}]" }
             return "[" + key
                 + #"{"id":5,"scope":"family","mine":true,"#
                 + #""content":"The spare key is with the neighbours on the second floor.","previousContent":null,"#
