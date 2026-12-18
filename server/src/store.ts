@@ -407,15 +407,21 @@ function setTags(db: Database, memoryId: number, tags: string[]) {
     db.query("INSERT INTO memory_tags (memory_id, tag) VALUES (?, ?)").run(memoryId, tag);
 }
 
+/** True if the message is in one of the user's conversations. */
+function ownMessage(db: Database, userId: number, messageId: number): boolean {
+  return (
+    db
+      .query(
+        `SELECT 1 FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE m.id = ? AND c.user_id = ?`,
+      )
+      .get(messageId, userId) !== null
+  );
+}
+
 export function createMemory(db: Database, userId: number, memory: NewMemory, now = Date.now()): Memory {
   return db.transaction(() => {
-    if (memory.sourceMessageId !== undefined) {
-      const own = db
-        .query(
-          `SELECT 1 FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE m.id = ? AND c.user_id = ?`,
-        )
-        .get(memory.sourceMessageId, userId);
-      if (!own) throw new NotFoundError();
+    if (memory.sourceMessageId !== undefined && !ownMessage(db, userId, memory.sourceMessageId)) {
+      throw new NotFoundError();
     }
     const row = db
       .query<{ id: number }, [string, number, string, number, string | null, number | null, string, number]>(
@@ -518,19 +524,29 @@ export function memoriesFromMessages(
 }
 
 /**
- * Changes content, scope or tags. Any member may edit a family memory; only its author may make it private.
+ * Changes content, scope, tags, the sensitive mark or the source message. Any member may edit a family memory; only its
+ * author may make it private.
  * Throws NotFoundError if the memory is not visible to the user, ForbiddenError for the author rule.
  */
 export function updateMemory(
   db: Database,
   userId: number,
   id: number,
-  changes: { content?: string; scope?: Memory["scope"]; tags?: string[] },
+  changes: {
+    content?: string;
+    scope?: Memory["scope"];
+    tags?: string[];
+    sensitive?: boolean;
+    sourceMessageId?: number;
+  },
   now = Date.now(),
 ): Memory {
   return db.transaction(() => {
     const current = getMemory(db, userId, id);
     if (!current) throw new NotFoundError();
+    if (changes.sourceMessageId !== undefined && !ownMessage(db, userId, changes.sourceMessageId)) {
+      throw new NotFoundError();
+    }
     const scope = changes.scope ?? current.scope;
     if (current.scope === "family" && scope === "user" && current.ownerUserId !== userId) {
       throw new ForbiddenError("Only the author can make a family memory private");
@@ -545,13 +561,17 @@ export function updateMemory(
     const previous =
       current.scope === "user" && scope === "family" ? null : edited ? current.content : current.previousContent;
     // The WHERE repeats the access rule, so the write itself is scoped too. New text needs a new embedding.
+    const sensitive = changes.sensitive ?? current.sensitive;
     db.query(
-      `UPDATE memories SET content = ?, scope = ?, previous_content = ?, updated_at = ?,
+      `UPDATE memories SET content = ?, scope = ?, previous_content = ?, sensitive = ?, updated_at = ?,
          embedding = CASE WHEN ? THEN NULL ELSE embedding END,
          embedding_model = CASE WHEN ? THEN NULL ELSE embedding_model END
        WHERE id = ? AND (scope = 'family' OR owner_user_id = ?)`,
-    ).run(content, scope, previous, now, edited, edited, id, userId);
+    ).run(content, scope, previous, sensitive ? 1 : 0, now, edited, edited, id, userId);
     if (changes.tags) setTags(db, id, changes.tags);
+    if (changes.sourceMessageId !== undefined) {
+      db.query("UPDATE memories SET source_message_id = ? WHERE id = ?").run(changes.sourceMessageId, id);
+    }
     const updated = getMemory(db, userId, id);
     if (!updated) throw new Error("Updated memory is not readable");
     return updated;
@@ -725,4 +745,65 @@ export function setContextMemories(
 /** Keyword search over family memories and the user's own. */
 export function searchMemories(db: Database, userId: number, input: string, limit = 10): Memory[] {
   return listMemories(db, userId, { q: input, limit });
+}
+
+/**
+ * Conversations with messages after their extraction marker whose newest message is from `idleBefore` or earlier,
+ * the longest idle first. Across all users: only the extractor uses it, and it reads each one as its owner.
+ */
+export function dueConversations(db: Database, idleBefore: number): { id: number; userId: number }[] {
+  return db
+    .query<{ id: number; userId: number }, [number]>(
+      `SELECT c.id, c.user_id AS userId FROM conversations c JOIN messages m ON m.conversation_id = c.id
+       GROUP BY c.id
+       HAVING max(m.id) > coalesce(c.extracted_until_message_id, 0) AND max(m.created_at) <= ?
+       ORDER BY max(m.created_at), c.id`,
+    )
+    .all(idleBefore);
+}
+
+export type ExtractMessage = {
+  id: number;
+  role: Message["role"];
+  content: string;
+  hasToolCalls: boolean;
+  untrusted: boolean;
+};
+
+/** Up to `limit` messages of the user's conversation after its extraction marker, oldest first. */
+export function messagesToExtract(
+  db: Database,
+  userId: number,
+  conversationId: number,
+  limit: number,
+): ExtractMessage[] {
+  return db
+    .query<Omit<ExtractMessage, "hasToolCalls" | "untrusted"> & { hasToolCalls: number; untrusted: number }, number[]>(
+      `SELECT m.id, m.role, m.content, m.tool_calls IS NOT NULL AS hasToolCalls, m.untrusted
+       FROM messages m JOIN conversations c ON c.id = m.conversation_id
+       WHERE m.conversation_id = ? AND c.user_id = ? AND m.id > coalesce(c.extracted_until_message_id, 0)
+       ORDER BY m.id LIMIT ?`,
+    )
+    .all(conversationId, userId, limit)
+    .map((row) => ({ ...row, hasToolCalls: row.hasToolCalls === 1, untrusted: row.untrusted === 1 }));
+}
+
+/** Id of the conversation's newest message, or undefined if it has none or is not the user's. */
+export function newestMessageId(db: Database, userId: number, conversationId: number): number | undefined {
+  return (
+    db
+      .query<{ id: number | null }, [number, number]>(
+        `SELECT max(m.id) AS id FROM messages m JOIN conversations c ON c.id = m.conversation_id
+         WHERE m.conversation_id = ? AND c.user_id = ?`,
+      )
+      .get(conversationId, userId)?.id ?? undefined
+  );
+}
+
+export function setExtractedUntil(db: Database, userId: number, conversationId: number, messageId: number) {
+  db.query("UPDATE conversations SET extracted_until_message_id = ? WHERE id = ? AND user_id = ?").run(
+    messageId,
+    conversationId,
+    userId,
+  );
 }

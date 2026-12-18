@@ -125,6 +125,22 @@ describe("memories", () => {
     expect(searchMemories(db, ben, "Familienurlaub")).toHaveLength(1);
   });
 
+  test("updateMemory takes a source message of the user's own only", () => {
+    const mine = memory(anna, "Anna mag Tee");
+    const own = createConversation(db, anna, "A");
+    const bens = createConversation(db, ben, "B");
+    const ownMessage = appendMessage(db, anna, own.id, { role: "user", content: "Tee" }).id;
+    const bensMessage = appendMessage(db, ben, bens.id, { role: "user", content: "Tee" }).id;
+    expect(() => updateMemory(db, anna, mine.id, { content: "x", sourceMessageId: bensMessage })).toThrow(
+      NotFoundError,
+    );
+    expect(getMemory(db, anna, mine.id)?.content).toBe("Anna mag Tee");
+    updateMemory(db, anna, mine.id, { content: "Anna mag grünen Tee", sourceMessageId: ownMessage });
+    expect(db.query("SELECT source_message_id AS s FROM memories WHERE id = ?").get(mine.id)).toEqual({
+      s: ownMessage,
+    });
+  });
+
   test("user B cannot update or delete user A's private memory", () => {
     const secret = memory(anna, "Annas Geheimnis");
     expect(() => updateMemory(db, ben, secret.id, { content: "gehackt" })).toThrow(NotFoundError);
