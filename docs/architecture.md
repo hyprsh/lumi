@@ -20,7 +20,7 @@ Everything left of APNs and web search stays on the host. Only the Bun server is
 | LLM server | OpenAI-compatible chat and embeddings | Anything Lumi-specific |
 | `apple-app/` SwiftUI | UI, microphone, playback, echo cancellation, notifications | Business rules |
 
-The LLM server is a third-party process. Chat and embeddings have separate URLs in the config, because `mlx_lm.server` has no embeddings and would need a second process for them.
+The LLM server is a third-party process. Chat and embeddings have separate URLs in the config, because they are two processes: `mlx-serve` holds one model per process, and the fallback `mlx_lm.server` has no embeddings.
 
 - **Bun, not Swift, for the server:** fast to change while prompts, memory and latency are still experiments, and a model crash cannot take it down. The app depends only on [api.md](api.md), so this can change later.
 - **Python for the voice worker:** `mlx-audio` gets new models there first, and Pocket TTS has German only there.

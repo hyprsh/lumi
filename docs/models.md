@@ -7,7 +7,8 @@ Checked 2026-12-18. Vendor and community numbers below are not our measurements.
 | Role | Model | Size | License | Runs on |
 |---|---|---|---|---|
 | LLM | [mlx-community/gemma-4-26B-A4B-it-heretic-4bit](https://huggingface.co/mlx-community/gemma-4-26B-A4B-it-heretic-4bit) | 15.6 GB | Apache 2.0 | GPU |
-| STT | [mlx-community/nemotron-3.5-asr-streaming-0.6b](https://huggingface.co/mlx-community/nemotron-3.5-asr-streaming-0.6b) | 1.3 GB | OpenMDW 1.1 upstream | GPU |
+| STT (planned) | [mlx-community/nemotron-3.5-asr-streaming-0.6b](https://huggingface.co/mlx-community/nemotron-3.5-asr-streaming-0.6b) | 1.3 GB | OpenMDW 1.1 upstream | GPU |
+| STT (recommended after measuring, owner decides) | [mlx-community/parakeet-tdt-0.6b-v3](https://huggingface.co/mlx-community/parakeet-tdt-0.6b-v3) | 2.5 GB | CC BY 4.0 | GPU |
 | VAD | [mlx-community/silero-vad](https://huggingface.co/mlx-community/silero-vad) | tiny | MIT | GPU or CPU |
 | End of turn | [mlx-community/smart-turn-v3](https://huggingface.co/mlx-community/smart-turn-v3) | tiny | BSD 2-Clause | GPU or CPU |
 | TTS | [kyutai/pocket-tts-without-voice-cloning](https://huggingface.co/kyutai/pocket-tts-without-voice-cloning), `german` and `english` | 100M parameters each | CC BY 4.0 | CPU |
@@ -87,36 +88,49 @@ Gemma 4 uses a 1,024-token sliding window in most layers, so its cache cannot be
 
 ## Speech to text
 
-[Nemotron 3.5 ASR](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b): true streaming, punctuation, 40 language-locales, automatic language detection.
-- Word error rate on FLEURS at 1.12 s chunks: German 8.31 %, English 7.91 %. Smaller chunks trade accuracy for latency.
-- Streaming delays in `mlx-audio`: 80, 320, 560 or 1120 ms. Start with 320.
-- Automatic detection may be unreliable on very short utterances. Test "ja", "stop" and "okay".
+Measured on the host on 2026-12-18. Word errors on four sets of invented sentences spoken by TTS voices (German, German with English words, English, short replies such as "ja", "stop", "okay") and on real speech from FLEURS (German 471 words, English 537 words). "Wait" is the time from the end of speech to the final text.
 
-**Alternatives:** Nemotron Unified 0.6B (25 European languages), Parakeet TDT 0.6B v3, Whisper Large v3 Turbo. Whisper is not a streaming model.
+| Recogniser | German | German with English words | English | Short replies | German, real speech | English, real speech | Wait |
+|---|---|---|---|---|---|---|---|
+| [Parakeet TDT 0.6B v3](https://huggingface.co/mlx-community/parakeet-tdt-0.6b-v3), whole utterance | 12.3 % | 19.6 % | 0.8 % | 4 of 10 wrong | **6.6 %** | **5.8 %** | 23–47 ms |
+| Apple SpeechTranscriber, right language set | 11.4 % | 25.5 % | 5.0 % | **0 of 10 wrong** | 7.2 % | 9.1 % | 56–144 ms |
+| [Nemotron 3.5 ASR](https://huggingface.co/mlx-community/nemotron-3.5-asr-streaming-0.6b), streaming, 320 ms | 27.2 % | 37.3 % | 11.6 % | 4 of 10 wrong | 15.3 % | 10.4 % | 45 ms |
+| Nemotron, streaming, 560 ms | 35.1 % | 39.2 % | 8.3 % | 3 of 10 wrong | 15.5 % | 8.6 % | 46 ms |
 
-### Apple SpeechTranscriber
+- **Parakeet is the most accurate, and streaming buys no time:** it transcribes a whole utterance in under 50 ms, so the text is ready as soon as the end of the turn is known. It detects German and English by itself.
+- **Nemotron streaming** makes about twice as many errors in German. Telling it the language did not help (German 30.7 %).
+- **Apple** is close to Parakeet and the only one that got every short reply right, but it needs the language up front: with the wrong one, German had 84 % errors and English 39 %. It also needs a Swift helper on the host and changes with OS updates.
+- **Short replies are the weak spot** of both open models. Test spoken "ja", "nein" and "stop" in the voice loop before relying on them for confirmations.
+- **While the LLM writes:** Nemotron's wait rose from 45 to 57 ms with the same errors, and the LLM slowed from 81 to 74 tokens/s. Apple did not slow the LLM (80.5 tokens/s).
 
-The [on-device transcriber](https://developer.apple.com/documentation/speech/speechtranscriber) built into macOS and iOS 26 or later. A candidate to measure against Nemotron. Checked 2026-12-18.
+**Recommended:** Parakeet at the end of each utterance. The plan named Nemotron streaming, so the switch is the owner's decision.
 
-- **For:** streaming, with tentative results that are corrected until final. Nothing to host and no model license: Apple downloads and updates the models. On the host it is available for `de-DE`, `de-AT`, `de-CH` and nine English locales. German needs a one-time download.
-- **No language detection:** one locale per transcriber. Lumi would run a German and an English transcriber on the same audio and choose by confidence, or use the user's language as a fixed setting. German with English words is the case to test.
-- **Swift only:** the Python worker can't call it. The host needs a small Swift helper that takes PCM and returns transcripts. It also runs on the iPhone, but VAD, Smart Turn and barge-in need the audio on the server anyway.
-- **Not pinned:** the model changes with OS updates, so results can change without a commit.
-- **Accuracy (community, English only):** 14.0 % word errors on earnings calls, between Whisper base.en (15.2) and small.en (12.8), measured by [Argmax](https://www.argmaxinc.com/blog/apple-and-argmax), a competitor. On one podcast, 5–10 % against about 1 % for Whisper Large v3 Turbo ([9to5Mac](https://9to5mac.com/2025/07/03/how-accurate-is-apples-new-transcription-ai-we-tested-it-against-whisper-and-parakeet/)). No German figures found.
-- **Unknown:** whether it competes with the LLM for the GPU, and how soon the final result arrives after speech ends. Measure both.
+**End of turn:** [Smart Turn v3](https://huggingface.co/mlx-community/smart-turn-v3) takes 2 ms. It judged 40 of 44 whole utterances as finished and 25 of 29 cut mid-sentence as unfinished, but only 1 of 4 that were cut in a pause. It needs a silence timeout beside it.
 
 ## Text to speech
 
-[Pocket TTS](https://github.com/kyutai-labs/pocket-tts) 4.0.1
-- Vendor figures: about 200 ms to first audio and 6× real time on a MacBook Air M4 CPU, using two cores.
-- Output is 24 kHz.
-- **One model per language**: load `german` and `english`, choose per sentence. `german_24l` is slower and better.
-- `mlx-community/pocket-tts` is English only. Use Kyutai's own Python package for German.
-- Voices have [individual licenses](https://huggingface.co/kyutai/tts-voices).
+[Pocket TTS](https://github.com/kyutai-labs/pocket-tts) 4.0.1, measured on the host on 2026-12-18. It runs on the CPU, output is 24 kHz.
 
-**Alternatives**
-- [Chatterbox Multilingual v3](https://huggingface.co/mlx-community/chatterbox-multilingual-v3): MIT, 23 languages, 2.7 GB. It uses the GPU, so it competes with the LLM.
-- Gradium Phonon 40M German: gated and **non-commercial** (CC BY-NC).
+| Model | First audio | Speed | First audio while the LLM writes | Speed while the LLM writes |
+|---|---|---|---|---|
+| `german` | 22 ms | 12.7× real time | 36 ms | 7.4× |
+| `german_24l` (slower, better) | 63 ms | 4.7× | 108 ms | 2.5× |
+| `english` | 22 ms | 12.8× | 37 ms | 7.2× |
+| [Chatterbox Multilingual v3](https://huggingface.co/mlx-community/chatterbox-multilingual-v3) (GPU, for comparison) | 1.40 s | 2.6× | 1.93 s | 1.5× |
+
+- **One model per language:** load `german` or `german_24l`, and `english`, and choose per sentence. Each loads in under 1 s.
+- The LLM kept 69 of 81 tokens/s while Pocket TTS spoke. Chatterbox pushed it to 50 and alone uses the whole first-audio budget, so it is out.
+- `mlx-community/pocket-tts` is English only. Use Kyutai's own Python package for German. Its voice files are pinned to a revision; download `languages/<model>/embeddings/` of that revision once, then it runs offline.
+- Gradium Phonon 40M German is gated and **non-commercial** (CC BY-NC), so it is out.
+
+**Voices:** 27 built-in voices, each usable with every language model. Which voice Lumi uses is the owner's decision. Licenses, from [kyutai/tts-voices](https://huggingface.co/kyutai/tts-voices):
+
+| License | Voices |
+|---|---|
+| CC0 | `javert`, `marius` (voice donations); `bill_boerst`, `caro_davy`, `peter_yearsley`, `stuart_bell` (Voice Zero); `estelle` (Kyutai's own recording) |
+| CC BY 4.0 (name the source) | `alba`; `anna`, `azelma`, `charles`, `eponine`, `eve`, `fantine`, `george`, `jane`, `mary`, `michael`, `paul`, `vera` (VCTK) |
+| CC BY-NC 4.0 (non-commercial) | `cosette` (Expresso), `jean` (EARS) |
+| Not stated there | `juergen`, `rafael`; `giovanni`, `lola` (file names point to Common Voice, which is CC0); `daan` (file name points to CML-TTS, which is CC BY 4.0) |
 
 ## Embeddings
 
@@ -128,6 +142,8 @@ title: none | text: <text>
 ```
 
 Store the model name with each vector. Changing the model or dimension means re-embedding everything.
+
+Measured on the host on 2026-12-18 (8-bit build, a second `mlx-serve` process with `--no-plugins` on its own port): 863 MB of memory, 6 ms for a query, 32 texts in 0.03 s. Similarities sit in a narrow band, see [memory.md](memory.md) for the cut-off.
 
 ## Platform libraries
 
