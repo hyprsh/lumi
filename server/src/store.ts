@@ -666,10 +666,35 @@ function scrubMemoryLines(db: Database, memoryId: number) {
   db.query("DELETE FROM message_memories WHERE memory_id = ?").run(memoryId);
 }
 
-/** Records which memories a stored message shows, so a later change can scrub them. */
+/**
+ * Records which memories a stored message shows, so a later change can scrub them, and that its conversation showed
+ * them (see markShown).
+ */
 export function linkMemories(db: Database, messageId: number, memoryIds: number[]) {
   for (const memoryId of new Set(memoryIds)) {
     db.query("INSERT INTO message_memories (message_id, memory_id) VALUES (?, ?)").run(messageId, memoryId);
+  }
+  const conversation = db
+    .query<{ id: number }, [number]>("SELECT conversation_id AS id FROM messages WHERE id = ?")
+    .get(messageId);
+  if (conversation) markShown(db, conversation.id, memoryIds);
+}
+
+/**
+ * Records that the conversation showed these memories, with their current text and tags as one line, added only if
+ * that line is new; skips memories deleted meanwhile. Kept through edits and retags; gone with the memory or the
+ * conversation.
+ */
+export function markShown(db: Database, conversationId: number, memoryIds: number[]) {
+  for (const memoryId of new Set(memoryIds)) {
+    db.query(
+      `INSERT INTO conversation_memories (conversation_id, memory_id, shown)
+       SELECT ?, m.id, replace(m.content, char(10), ' ')
+         || coalesce(' ' || (SELECT group_concat(tag, ' ') FROM (SELECT tag FROM memory_tags WHERE memory_id = m.id ORDER BY tag)), '')
+       FROM memories m WHERE m.id = ?
+       ON CONFLICT (conversation_id, memory_id) DO UPDATE SET shown = shown || char(10) || excluded.shown
+       WHERE instr(char(10) || shown || char(10), char(10) || excluded.shown || char(10)) = 0`,
+    ).run(conversationId, memoryId);
   }
 }
 
@@ -751,6 +776,16 @@ export function memoriesInContext(db: Database, userId: number, conversationId: 
       .all(conversationId, userId, exceptMessageId)
       .map((row) => row.id),
   );
+}
+
+/** Memories the conversation showed in a context block or a tool result, with the text and tags as shown. */
+export function memoriesShownIn(db: Database, userId: number, conversationId: number): { id: number; shown: string }[] {
+  return db
+    .query<{ id: number; shown: string }, [number, number]>(
+      `SELECT s.memory_id AS id, s.shown FROM conversation_memories s JOIN conversations c ON c.id = s.conversation_id
+       WHERE s.conversation_id = ? AND c.user_id = ?`,
+    )
+    .all(conversationId, userId);
 }
 
 /** True if it is the user's own user message and no row follows it in its conversation. */

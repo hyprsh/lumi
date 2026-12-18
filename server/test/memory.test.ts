@@ -534,6 +534,7 @@ describe("memory tools for someone else's private memory", () => {
       autoFamily: false,
       memories: service(),
       publish: (event: string, data: unknown) => events.push({ event, data }),
+      roundMemoryIds: () => [],
     } satisfies ToolContext;
     const calls = [
       [updateMemoryTool, (id: number) => ({ id, content: "neu" })],

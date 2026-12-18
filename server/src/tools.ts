@@ -8,12 +8,15 @@ import {
   createMemory,
   deleteMemory,
   fetchSources,
+  getMemories,
   getMemory,
+  memoriesShownIn,
   searchMessages,
   updateMemory,
   type Memory,
   type User,
 } from "./store.ts";
+import { allowedWords, privateWords, protectedWords } from "./private-words.ts";
 import { FetchError, fetchPage, type FetchOptions } from "./web-fetch.ts";
 import { searchWeb, type SearchProvider } from "./web-search.ts";
 
@@ -31,6 +34,8 @@ export type ToolContext = {
   memories: Memories;
   /** Sends an event to the reply's stream. */
   publish: (event: string, data: unknown) => void;
+  /** Memories shown by earlier results of the running round, which are not stored yet. */
+  roundMemoryIds: () => number[];
 };
 
 /**
@@ -302,6 +307,21 @@ export const shareMemory = defineTool({
   },
 });
 
+/**
+ * Words of the query from sensitive memories shown in this conversation (also by this round's results) that the user
+ * did not write in it. Decided from the database, never from what the model says.
+ */
+function privateQueryWords(ctx: ToolContext, query: string): string[] {
+  const shown = new Map(memoriesShownIn(ctx.db, ctx.user.id, ctx.conversationId).map((row) => [row.id, row.shown]));
+  // Only memories that still exist and that the user can see; for them also the text and tags as shown.
+  const memories = getMemories(ctx.db, ctx.user.id, [...shown.keys(), ...ctx.roundMemoryIds()]).map((memory) => ({
+    ...memory,
+    shown: shown.get(memory.id) ?? "",
+  }));
+  const { userTexts } = fetchSources(ctx.db, ctx.user.id, ctx.conversationId);
+  return privateWords(query, protectedWords(memories), allowedWords(userTexts));
+}
+
 /** Registered only when a provider is configured, so the tool list is fixed from start-up. */
 export const webSearchTool = ({ providers, timeoutMs }: { providers: SearchProvider[]; timeoutMs?: number }) =>
   defineTool({
@@ -314,6 +334,14 @@ export const webSearchTool = ({ providers, timeoutMs }: { providers: SearchProvi
     }),
     writes: false,
     external: true,
+    // The prompt asks for neutral queries too, but that alone failed when an unrelated prompt sentence changed (#57).
+    confirm: ({ query }, ctx) => privateQueryWords(ctx, query).length > 0,
+    summary: ({ query }) => `Search the web with private details: "${query}"`,
+    // Others may be in the room, so the spoken question names neither the query nor the words.
+    question: (_args, _ctx, lang) =>
+      lang === "de"
+        ? "Dafür müsste ich etwas Privates von dir an eine Suchmaschine schicken. Soll ich trotzdem suchen?"
+        : "For that, I'd have to send something private about you to a search engine. Should I search anyway?",
     run: async (ctx, { query, lang }) => {
       const found = await searchWeb(providers, query, lang, { timeoutMs, signal: ctx.signal });
       ctx.publish("sources", { query, items: found.map(({ title, url }) => ({ title, url })) });

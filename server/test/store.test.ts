@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { beforeEach, describe, expect, test } from "bun:test";
 import { openDatabase } from "../src/db.ts";
 import { buildSearchQuery } from "../src/search.ts";
+import { webSearchTool, type ToolContext } from "../src/tools.ts";
 import {
   ForbiddenError,
   NotFoundError,
@@ -17,6 +18,7 @@ import {
   fetchSources,
   getConversation,
   getMemory,
+  getUser,
   listConversations,
   listMemories,
   linkUrls,
@@ -88,6 +90,66 @@ describe("migrations", () => {
     ]);
     current.exec("UPDATE memories SET suggested_scope = 'family'");
     expect(() => current.exec("UPDATE memories SET suggested_scope = 'user'")).toThrow();
+    current.close();
+  });
+
+  test("004 records, for each old conversation, every sensitive memory its owner can see, also one whose links are gone", () => {
+    const dir = mkdtempSync(join(tmpdir(), "lumi-mig-"));
+    for (const name of ["001_init.sql", "002_suggested_scope.sql", "003_message_urls.sql"]) {
+      cpSync(new URL(`../migrations/${name}`, import.meta.url), join(dir, name));
+    }
+    const path = join(dir, "test.db");
+    const old = openDatabase(path, new URL(`file://${dir}/`));
+    const annaId = createUser(old, { name: "Anna", role: "admin", locale: "de-DE", timeZone: "UTC" }).id;
+    const benId = createUser(old, { name: "Ben", role: "member", locale: "de-DE", timeZone: "UTC" }).id;
+    const conversation = createConversation(old, annaId, "Alt", 1).id;
+    const message = appendMessage(old, annaId, conversation, { role: "user", content: "Hallo", contextBlock: "" }, 1);
+    // Invented. The orchid memory was shown and then retagged, which erased its link before 004 existed.
+    const orchid = createMemory(old, annaId, {
+      scope: "user",
+      content: "Orchidee",
+      createdBy: "user",
+      sensitive: true,
+    });
+    const family = createMemory(old, benId, {
+      scope: "family",
+      content: "Tinnitus",
+      createdBy: "user",
+      sensitive: true,
+    });
+    createMemory(old, benId, { scope: "user", content: "Bens Geheimnis", createdBy: "user", sensitive: true });
+    createMemory(old, annaId, { scope: "user", content: "Anna mag Tee", createdBy: "user" });
+    const shown = createMemory(old, annaId, { scope: "user", content: "Anna mag Kaffee", createdBy: "user" });
+    old.query("INSERT INTO message_memories (message_id, memory_id) VALUES (?, ?)").run(message.id, shown.id);
+    old.close();
+    const current = openDatabase(path);
+    expect(
+      current
+        .query("SELECT conversation_id AS c, memory_id AS m, shown FROM conversation_memories ORDER BY memory_id")
+        .all(),
+    ).toEqual([
+      { c: conversation, m: orchid.id, shown: "Orchidee" },
+      { c: conversation, m: family.id, shown: "Tinnitus" },
+      { c: conversation, m: shown.id, shown: "Anna mag Kaffee" },
+    ]);
+    const user = getUser(current, annaId);
+    if (!user) throw new Error("no user");
+    const ctx = {
+      db: current,
+      user,
+      conversationId: conversation,
+      userMessageId: message.id,
+      signal: new AbortController().signal,
+      clock: () => 0,
+      autoFamily: false,
+      memories: {} as ToolContext["memories"],
+      publish: () => {},
+      roundMemoryIds: () => [],
+    } satisfies ToolContext;
+    const confirm = webSearchTool({ providers: [] }).confirm;
+    expect(confirm?.({ query: "Orchidee pflegen", lang: "de" }, ctx)).toBe(true);
+    expect(confirm?.({ query: "Tinnitus Hilfe", lang: "de" }, ctx)).toBe(true);
+    expect(confirm?.({ query: "Bens Geheimnis", lang: "de" }, ctx)).toBe(false);
     current.close();
   });
 
