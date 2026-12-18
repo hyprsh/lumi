@@ -7,49 +7,16 @@
 import { openDatabase } from "../src/db.ts";
 import { embed } from "../src/embed.ts";
 import { BEST_MARGIN, MIN_SIMILARITY, searchMemoriesHybrid } from "../src/memory.ts";
-import { createMemory, createUser, setEmbedding } from "../src/store.ts";
-
-type EvalSet = {
-  users: string[];
-  memories: { id: string; user: string; scope: "family" | "user"; content: string; tags: string[]; saved?: string }[];
-  queries: { user: string; kind: string; query: string; expected: string | null }[];
-  context: { user: string; kind: string; query: string; needs: string[]; absent?: string[] }[];
-};
+import { ASKED_AT, TIME_ZONE, loadMemorySet, readMemorySet } from "./memory-set.ts";
 
 const model = process.env.LUMI_EMBED_MODEL;
 if (!model) throw new Error("LUMI_EMBED_MODEL is not set");
 const config = { url: process.env.LUMI_EMBED_URL ?? "http://127.0.0.1:8082/v1", model, timeoutMs: 60_000 };
-const set = (await Bun.file(new URL("memories.json", import.meta.url)).json()) as EvalSet;
+const set = await readMemorySet();
 
 const db = openDatabase(":memory:");
-const timeZone = "Europe/Berlin";
-const users = new Map(
-  set.users.map((name) => [name, createUser(db, { name, role: "member", locale: "de-DE", timeZone }).id]),
-);
-// Every question is asked at 10:00 on the day the set states, so "next week" has the same meaning in every run.
-const asked = { now: Date.parse("2027-01-08T10:00:00+01:00"), timeZone };
-const userId = (name: string) => {
-  const id = users.get(name);
-  if (id === undefined) throw new Error(`Unknown user ${name}`);
-  return id;
-};
-const names = new Map<number, string>();
-const vectors = await embed(
-  config,
-  set.memories.map((memory) => memory.content),
-  "document",
-);
-for (const [i, memory] of set.memories.entries()) {
-  const saved = createMemory(
-    db,
-    userId(memory.user),
-    { ...memory, createdBy: "user" },
-    // Without a day of its own a memory was saved when the set was written, so a run gives the same result on any day.
-    Date.parse(memory.saved ?? "2026-12-18"),
-  );
-  setEmbedding(db, saved.id, saved.content, model, vectors[i] as Float32Array);
-  names.set(saved.id, memory.id);
-}
+const { userId, names } = await loadMemorySet(db, set, config);
+const asked = { now: ASKED_AT, timeZone: TIME_ZONE };
 
 let at1 = 0;
 let at5 = 0;

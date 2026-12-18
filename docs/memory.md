@@ -10,6 +10,7 @@ The prompt is **append-only**, so the model server can reuse its cache:
 
 - The **system prompt** holds only stable things: persona, rules, user name, tools. No time, no memories.
 - The **context block** goes with the newest user message, rendered as `<context>\n{block}\n</context>\n\n{text}`. It holds the current local time and up to 8 memories found for the message text, one line each: `- #<id> [family|private] <content on one line> (tags: a, b; <YYYY-MM-DD of the last change>)`, without `tags: …; ` if there are none. Save it with the message so later turns produce an identical prefix, and record its memory IDs in `message_memories`.
+- **Two memories that disagree:** the system prompt has one sentence, "When two memories disagree, the one with the newer date at the end of its line counts", because the model otherwise sometimes offers both; it reads the date at the end of each line. `bun run eval:changed` asks the 10 changed-fact questions through the real chat and counts answers that use the old fact or both.
 - The message is stored with the time line only; the reply task adds the memories before its first model call, and only while nothing follows the message, so a resumed turn keeps its prompt.
 - Skip memories that are already in the active context.
 - A spoken message has a second context line, `Spoken through speech recognition`. When the user goes on talking before Lumi's first audio, the new words are added to that earlier user message ([voice.md](voice.md#states)): the one exception to append-only, which loses the prefix cache from that message on, once.
@@ -107,7 +108,7 @@ A query that names the fact works. Questions as a family member asks them often 
 | About a person or pet ("Tell me about Pelle", 10 memories) | 1 of 8 (41 of 68 memories) | 5 of the 8 need more than the 8 lines; "our cat" and "about me" carry no name to match | #104 |
 | By time ("next week", "What happened in August?") | 11 of 12 (8 of 12 before the time leg) | A whole month in which most memories were saved: 50 of the 63 are from December, the newest come first, and the one needed is older | |
 | A date without a year (a birthday, "am 3.3.") | not measured | It is read as one year only, the nearest to the day of saving, so it is not found for the same month a year later | |
-| Changed fact (the old and the corrected memory both exist) | 0 of 10 | Both are shown. The chat model then used the current one in 27 of 30 answers (the 10 questions, 3 runs) and offered both in 3 | #106 |
+| Changed fact (the old and the corrected memory both exist) | 0 of 10 | Both are shown, and the prompt sentence decides: 30 of 30 answers used the current fact (`bun run eval:changed`, the 10 questions, 3 runs on 2026-12-18; 28 of 30 without the sentence). The claims and judging evaluations did not move with it | #106 |
 | Several memories at once | 4 of 10 | The second topic of a question scores below the floor of 0.66, or more than 0.05 below the best one | #107 |
 | Nothing to find (small talk, general knowledge) | 5 of 12 | Short everyday questions reach a similarity of 0.71, and the trigram index matches parts of words ("mal" in "einmal") | #108 |
 

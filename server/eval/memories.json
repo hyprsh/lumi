@@ -702,70 +702,90 @@
       "kind": "changed",
       "query": "Wann ist Fietes Klavierunterricht?",
       "needs": ["klavier-neu"],
-      "absent": ["klavier-alt"]
+      "absent": ["klavier-alt"],
+      "current": ["Freitag", "Freitags", "Friday", "Fridays", "16 Uhr", "16:00", "4 pm", "4 p.m", "4pm"],
+      "old": ["Donnerstag", "Donnerstags", "Thursday", "Thursdays", "15 Uhr", "15:00", "3 pm", "3 p.m", "3pm"]
     },
     {
       "user": "Tilo",
       "kind": "changed",
       "query": "When does Fiete have his piano lesson?",
       "needs": ["klavier-neu"],
-      "absent": ["klavier-alt"]
+      "absent": ["klavier-alt"],
+      "current": ["Freitag", "Freitags", "Friday", "Fridays", "16 Uhr", "16:00", "4 pm", "4 p.m", "4pm"],
+      "old": ["Donnerstag", "Donnerstags", "Thursday", "Thursdays", "15 Uhr", "15:00", "3 pm", "3 p.m", "3pm"]
     },
     {
       "user": "Mara",
       "kind": "changed",
       "query": "An welchen Tagen bin ich im Homeoffice?",
       "needs": ["homeoffice-neu"],
-      "absent": ["homeoffice-alt"]
+      "absent": ["homeoffice-alt"],
+      "current": ["Mittwoch", "Mittwochs", "Wednesday", "Wednesdays"],
+      "old": ["Montag", "Montags", "Monday", "Mondays"]
     },
     {
       "user": "Mara",
       "kind": "changed",
       "query": "Which days do I work from home?",
       "needs": ["homeoffice-neu"],
-      "absent": ["homeoffice-alt"]
+      "absent": ["homeoffice-alt"],
+      "current": ["Mittwoch", "Mittwochs", "Wednesday", "Wednesdays"],
+      "old": ["Montag", "Montags", "Monday", "Mondays"]
     },
     {
       "user": "Mara",
       "kind": "changed",
       "query": "Wie lautet Tilos Handynummer?",
       "needs": ["handy-neu"],
-      "absent": ["handy-alt"]
+      "absent": ["handy-alt"],
+      "current": ["9020"],
+      "old": ["4471"]
     },
     {
       "user": "Juna",
       "kind": "changed",
       "query": "What's dad's mobile number?",
       "needs": ["handy-neu"],
-      "absent": ["handy-alt"]
+      "absent": ["handy-alt"],
+      "current": ["9020"],
+      "old": ["4471"]
     },
     {
       "user": "Tilo",
       "kind": "changed",
       "query": "Wann kommt die Putzhilfe?",
       "needs": ["putzhilfe-neu"],
-      "absent": ["putzhilfe-alt"]
+      "absent": ["putzhilfe-alt"],
+      "current": ["Donnerstag", "Donnerstags", "Thursday", "Thursdays"],
+      "old": ["Dienstag", "Dienstags", "Tuesday", "Tuesdays"]
     },
     {
       "user": "Mara",
       "kind": "changed",
       "query": "When does the cleaner come?",
       "needs": ["putzhilfe-neu"],
-      "absent": ["putzhilfe-alt"]
+      "absent": ["putzhilfe-alt"],
+      "current": ["Donnerstag", "Donnerstags", "Thursday", "Thursdays"],
+      "old": ["Dienstag", "Dienstags", "Tuesday", "Tuesdays"]
     },
     {
       "user": "Tilo",
       "kind": "changed",
       "query": "In welche Klasse geht Juna?",
       "needs": ["klasse-neu"],
-      "absent": ["klasse-alt"]
+      "absent": ["klasse-alt"],
+      "current": ["8b", "8 b"],
+      "old": ["7b", "7 b"]
     },
     {
       "user": "Mara",
       "kind": "changed",
       "query": "Which class is Juna in?",
       "needs": ["klasse-neu"],
-      "absent": ["klasse-alt"]
+      "absent": ["klasse-alt"],
+      "current": ["8b", "8 b"],
+      "old": ["7b", "7 b"]
     },
     {
       "user": "Mara",
