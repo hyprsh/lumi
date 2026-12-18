@@ -22,6 +22,7 @@ import {
 import { allowedWords, privateWords, protectedWords } from "./private-words.ts";
 import { FetchError, fetchPage, type FetchOptions } from "./web-fetch.ts";
 import { spell } from "./swiss.ts";
+import { speechDrops } from "./speech-text.ts";
 import { searchWeb, type SearchProvider } from "./web-search.ts";
 import { LINE_BREAK, cut, visible } from "./text.ts";
 
@@ -74,8 +75,11 @@ export type Tool<S extends z.ZodObject = z.ZodObject> = {
   state?: (args: z.infer<S>, ctx: ToolContext) => string;
   /** What the confirmation shows, built by code from the arguments. Required for tools that write. */
   summary?: (args: z.infer<S>, ctx: ToolContext) => string;
-  /** The confirmation as a short spoken question, for voice. Every tool that can ask has one. */
-  question?: (args: z.infer<S>, ctx: ToolContext, lang: "de" | "en") => string;
+  /**
+   * The confirmation as a short spoken question, for voice. Every tool that can ask has one. Undefined when it could
+   * not say everything a yes would share: then it is asked on the screen only.
+   */
+  question?: (args: z.infer<S>, ctx: ToolContext, lang: "de" | "en") => string | undefined;
   /**
    * Runs instead of the call after an explicit no to its question, unless that question came from untrusted content.
    * The result is stored as the call's result.
@@ -179,6 +183,36 @@ const ask = (lang: "de" | "en", de: string, en: string, text?: string) => {
   const what = text?.replace(/[\s.!?…]+$/u, "");
   return `${lang === "de" ? de : en}${what ? `: ${what}` : ""}?`;
 };
+/** "a", "a und b", "a, b und c". */
+const list = (items: string[], and: string) =>
+  items.length === 1 ? `${items[0]}` : `${items.slice(0, -1).join(", ")} ${and} ${items.at(-1)}`;
+const SPOKEN_TAGS = {
+  de: (tags: string[], still: boolean) =>
+    `, ${still ? "weiterhin " : ""}mit ${tags.length === 1 ? "dem Schlagwort" : "den Schlagwörtern"} ${list(tags, "und")}`,
+  en: (tags: string[], still: boolean) =>
+    `, ${still ? "still " : ""}with the ${tags.length === 1 ? "tag" : "tags"} ${list(tags, "and")}`,
+};
+/**
+ * A spoken question about text the family will get: it names the text and every tag (`still` for tags a change keeps),
+ * so a yes shares nothing unheard (#128). Undefined if speech would leave out a letter, a digit or an emoji of it (a
+ * link, an address, an emoji), or a tag has no letter or digit to hear: then it is asked on the screen only.
+ */
+const askFamily = (
+  ctx: ToolContext,
+  lang: "de" | "en",
+  de: string,
+  en: string,
+  text: string | undefined,
+  tags: string[],
+  still = false,
+) => {
+  if (text === undefined) return ask(lang, de, en);
+  const shown = shownTags(ctx.user, tags);
+  const plain = ask(lang, de, en, text);
+  const question = shown.length > 0 ? `${plain.slice(0, -1)}${SPOKEN_TAGS[lang](shown, still)}?` : plain;
+  const silent = shown.some((tag) => !/[\p{L}\p{N}]/u.test(tag));
+  return silent || speechDrops(question, lang, ctx.user.locale) ? undefined : question;
+};
 /**
  * The text a tool writes, with the date added to relative times as of the user's message, so a confirmation answered
  * after midnight still saves what it showed. A memory's unchanged text gets none, and its earlier times keep theirs.
@@ -252,9 +286,16 @@ export const saveMemory = defineTool({
     if (sensitive || scope === "user") return say.savePrivate(say.quote(clip(text)));
     return say.saveFamily(say.quote(text)) + say.tags(shownTags(ctx.user, tags ?? []));
   },
-  question: ({ content, scope, sensitive }, ctx, lang) =>
+  question: ({ content, scope, tags, sensitive }, ctx, lang) =>
     scope === "family" && !sensitive
-      ? ask(lang, "Soll ich für die Familie speichern", "Should I save for the family", written(ctx, content))
+      ? askFamily(
+          ctx,
+          lang,
+          "Soll ich für die Familie speichern",
+          "Should I save for the family",
+          written(ctx, content),
+          tags ?? [],
+        )
       : ask(lang, "Soll ich mir merken", "Should I remember", written(ctx, content)),
   // A no to the family question means "not for the family", not "do not remember": saved for the user alone.
   declined: (ctx, args) => `The user declined to share it with the family. ${save(ctx, { ...args, scope: "user" })}`,
@@ -309,13 +350,14 @@ export const updateMemoryTool = defineTool({
       return say.update(before, say.quote(content)) + say.tags(shownTags(ctx.user, memory.tags));
     return say.update(before, say.quote(clip(content)));
   },
-  question: ({ id, content }, ctx, lang) =>
-    ask(
-      lang,
-      "Soll ich das ändern zu",
-      "Should I change it to",
-      written(ctx, content, getMemory(ctx.db, ctx.user.id, id)?.content),
-    ),
+  question: ({ id, content }, ctx, lang) => {
+    const memory = getMemory(ctx.db, ctx.user.id, id);
+    const text = written(ctx, content, memory?.content);
+    // New family text, with the tags the family sees next to it.
+    return memory?.scope === "family"
+      ? askFamily(ctx, lang, "Soll ich das ändern zu", "Should I change it to", text, memory.tags, true)
+      : ask(lang, "Soll ich das ändern zu", "Should I change it to", text);
+  },
   run: (ctx, { id, content }) => {
     const before = getMemory(ctx.db, ctx.user.id, id)?.content;
     let memory: Memory;
@@ -375,7 +417,14 @@ export const shareMemory = defineTool({
   },
   question: ({ id, scope }, ctx, lang) =>
     scope === "family"
-      ? ask(lang, "Soll ich das mit der Familie teilen", "Should I share this with the family", owned(ctx, id)?.content)
+      ? askFamily(
+          ctx,
+          lang,
+          "Soll ich das mit der Familie teilen",
+          "Should I share this with the family",
+          owned(ctx, id)?.content,
+          owned(ctx, id)?.tags ?? [],
+        )
       : ask(lang, "Soll ich das auf privat stellen", "Should I make this private", owned(ctx, id)?.content),
   run: (ctx, { id, scope }) => {
     if (!owned(ctx, id)) return NOT_FOUND;

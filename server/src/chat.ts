@@ -105,7 +105,7 @@ type Confirmation = {
   /** What a no does: `keep_private` if the tool's `declined` hook then saves the memory for the user alone. */
   decline: "keep_private" | "nothing";
   /** The spoken question, in `lang`. */
-  question?: (lang: "de" | "en") => string;
+  question?: (lang: "de" | "en") => string | undefined;
   /** False once what the question shows is no longer true, such as a memory that became private. */
   current: () => boolean;
   answer: (answer: Answer) => void;

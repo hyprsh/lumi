@@ -43,6 +43,8 @@ export type VoiceData = {
 // A filler helped at 4 s and gave nothing at 1.5 s (arXiv 2507.22352); to be settled by ear.
 const WAIT_SENTENCE_MS = 2_500;
 const ONE_MOMENT = { de: "Ich schaue kurz nach.", en: "Let me check." };
+// For a question that speech would shorten (a link, an emoji): only the screen can show all of it (#128).
+const ON_SCREEN = { de: "Bitte bestätige das auf dem Bildschirm.", en: "Please confirm that on the screen." };
 const SLOW_TOOLS = new Set(["web_search", "web_fetch"]);
 // After this, words that follow a dropped reply are a new message: the user has moved on.
 const CONTINUE_MS = 10_000;
@@ -78,8 +80,11 @@ type Turn = {
   ended: boolean;
   /** The user said something else to a question: nothing more of this reply is spoken. */
   silent: boolean;
-  /** The open question: its segment, and when its first audio reached the device. */
-  question?: { id: string; segment: number; audioAt?: number };
+  /**
+   * The open question: its segment, and when its first audio reached the device. `screenOnly` if it could not be
+   * spoken: it counts as asked when it came, and a spoken yes approves nothing.
+   */
+  question?: { id: string; segment: number; audioAt?: number; screenOnly?: boolean };
   /** The language of the waiting sentence: that of the words just spoken (the recogniser does not report one). */
   waitLang: Lang;
   /** The one waiting sentence of this turn, set by its first slow tool; reply text, a question and the turn's end clear it. */
@@ -307,7 +312,12 @@ export function createVoice(db: Database, chat: Chat, options: VoiceOptions & { 
           t.spoken = true;
           setState("confirming");
           const question = chat.question(user.id, id, lang);
-          const segment = question ? say(t, question) : undefined;
+          if (!question) {
+            say(t, ON_SCREEN[lang]);
+            t.question = { id, segment: t.segments.length, audioAt: performance.now(), screenOnly: true };
+            return;
+          }
+          const segment = say(t, question);
           t.question = { id, segment: segment ?? t.segments.length };
           return;
         }
@@ -442,6 +452,8 @@ export function createVoice(db: Database, chat: Chat, options: VoiceOptions & { 
         const isAnswer = question.audioAt !== undefined && speechStartedAt > question.audioAt;
         const answer = isAnswer ? yesOrNo(text) : "other";
         send({ type: "transcript", text, final: true, ...(transcriptLang && { lang: transcriptLang }) });
+        // Only the tap can say yes to what was not spoken: the sentence again, and the question stays.
+        if (question.screenOnly && answer === "yes") return void say(t, ON_SCREEN[lang]);
         if (answer === "other") {
           // Something else declines, silently, and becomes the next turn once this reply has ended.
           stopAudio(t);
