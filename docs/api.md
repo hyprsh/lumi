@@ -93,10 +93,15 @@ Local only, one socket per voice session, between server and worker. Same audio 
 
 | Server → worker | Worker → server |
 |---|---|
-| `start { lang? }` | `ready { outputSampleRate }` |
+| `start { lang?, voice? }` | `ready { outputSampleRate }` |
 | binary microphone audio | `speech.started`, `speech.stopped` |
-| `speak { response, segment, text, lang }`, one sentence each | `transcript { text, final, lang }` |
+| `speak { response, segment, text, lang }`, one sentence each | `transcript { text, final, lang? }` |
 | `speak.end { response }` | binary speech audio, `segment.done { response, segment, durationMs }`, `speak.done { response }` |
 | `cancel { response }` | `error { message }` |
 
-`transcript` with `final: true` means Smart Turn decided the user is finished.
+- `start` comes first; audio before it is an `error`. `ready` comes at once; the voice loads on the TTS thread before the session's first segment. `voice` is a Pocket TTS voice, default `alba`; an unknown one is an `error` and no `ready`. `lang` (`de` or `en`) is copied into each `transcript`, because the recogniser does not report a language; without it `transcript` has no `lang`.
+- `speech.started` after 64 ms of speech (two Silero chunks in a row), so a click does not count. `speech.stopped` and then `transcript` when the turn ended: Smart Turn said finished after about 200 ms of silence, or about 600 ms of silence passed (224 and 608 ms exactly, because silence is counted in 32 ms chunks), or the utterance reached 30 s. Speech before that continues the same utterance. Nothing recognised gives `speech.stopped` without `transcript`.
+- `transcript` is always `final: true`: the worker recognises the whole utterance once, so it sends no partial transcripts.
+- `response` is an integer from 0 to 2³²−1, never reused within a session (a cancelled number stays cancelled), and `lang` is `de` or `en`. `speak.end` comes once, after the last `speak` of the response. Each binary speech frame starts with the 4-byte unsigned little-endian `response`, like the device socket, so the server can forward it unchanged and drop late audio.
+- Segments of all sessions share one TTS thread and are synthesised one at a time, in order, so a session's first audio waits for every segment other sessions have already queued (about 0.3–0.5 s per sentence). `cancel` stops synthesis within one audio chunk (80 ms of audio), drops queued segments, and nothing more is sent for that response, not even `speak.done`. Speech is detected and reported while audio is synthesised.
+- Malformed messages and odd-length audio frames get an `error` and the session stays open. A model failure closes the session with code 1011; the log names only the exception type and where it happened, never its message.

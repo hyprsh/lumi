@@ -3,15 +3,14 @@
 ## Pipeline
 
 ```
-mic → echo cancellation (device) → WebSocket → server → voice worker: VAD → STT
-                                                                      └→ Smart Turn: finished?
-speaker ← WebSocket ← server ← TTS ← sentence splitter ← LLM stream ←──────┘
+mic → echo cancellation (device) → WebSocket → server → voice worker: VAD → Smart Turn: finished? → STT
+speaker ← WebSocket ← server ← TTS ← sentence splitter ← LLM stream ←────────────────────────────────┘
 ```
 
 1. The device streams 16 kHz mono PCM all the time, including while Lumi speaks.
 2. Silero VAD detects speech. Keep about 300 ms of audio from before detection so the first sound isn't cut off.
-3. STT runs while the user speaks and sends partial transcripts.
-4. After about 200 ms of silence, Smart Turn decides if the user is finished. If not, wait for more speech, up to about 1.5 s.
+3. After about 200 ms of silence, Smart Turn decides if the user is finished. If not, the turn ends after about 600 ms of silence, and any utterance ends at 30 s. Speech before that continues the same utterance.
+4. STT runs once on the whole utterance and sends the final transcript. No partial transcripts: Parakeet needs about 60 ms for a whole utterance, so streaming buys nothing. Which recogniser to use is still the owner's decision (issue #3, see [models.md](models.md#speech-to-text)).
 5. The server retrieves memories and calls the LLM with thinking off.
 6. Each finished sentence goes to TTS at once. Audio is streamed, not collected.
 
@@ -73,7 +72,7 @@ Log a timestamp for each step in every turn, and cached and uncached prompt toke
 
 ## German and English
 
-- STT detects the language. Use the detected language as a hint, not a switch: the LLM answers in the language of the user's message.
+- Parakeet recognises German and English without being told, but does not report which one it heard. The worker copies the session's `lang` from `start` into each transcript. Use it as a hint, not a switch: the LLM answers in the language of the user's message.
 - TTS language is chosen per sentence. English words inside a German sentence stay with the German voice.
 - Use voices that sound like the same person in both languages.
 - Prepare text for speech: no Markdown, emoji or URLs. Write out times, dates, units and abbreviations per language, such as "7:30 Uhr" or "z. B.".

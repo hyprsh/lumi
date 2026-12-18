@@ -2,7 +2,12 @@
 name = "voice-worker"
 version = "0.0.0"
 requires-python = "==3.13.*"
-dependencies = ["numpy>=2.5"]
+dependencies = [
+    "mlx-audio>=0.6.12 ; sys_platform == 'darwin'",
+    "numpy>=2.5",
+    "pocket-tts>=4.0.1 ; sys_platform == 'darwin'",
+    "websockets>=17.4",
+]
 
 [dependency-groups]
 dev = ["pytest>=9.2", "ruff>=0.17", "ty>=1.5"]
@@ -19,3 +24,9 @@ select = ["E", "F", "I", "B", "UP", "ASYNC"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "-m 'not models'"
+markers = ["models: needs the real models on the host, run with `uv run pytest -m models`"]
+
+[tool.ty.analysis]
+# The model packages exist only on macOS; CI checks on Linux without them
+allowed-unresolved-imports = ["mlx.**", "mlx_audio.**", "pocket_tts.**", "torch.**"]
