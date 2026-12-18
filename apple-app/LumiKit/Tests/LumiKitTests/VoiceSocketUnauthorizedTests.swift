@@ -29,10 +29,10 @@ struct VoiceSocketUnauthorizedTests {
         var it = ready.makeAsyncIterator()
         let port = await it.next()!
         let socket = VoiceSocket(server: URL(string: "http://127.0.0.1:\(port)")!, token: "t", sleep: { _ in })
-        var states = socket.states.makeAsyncIterator()
+        var states = socket.events.makeAsyncIterator()
         await socket.start()
         var seen: [VoiceSocket.State] = []
-        while let state = await states.next() { seen.append(state) }
+        while let state = await states.nextState() { seen.append(state) }
         #expect(seen == [.connecting, .unauthorized])
         try await Task.sleep(for: .milliseconds(300))
         #expect(connections.values.withLock { $0.count } == 1)
@@ -42,16 +42,16 @@ struct VoiceSocketUnauthorizedTests {
 
 /// An HTTP answer to the upgrade that is not a switch of protocols is final: the socket ends and does not reconnect.
 struct VoiceSocketRefusedUpgradeTests {
-    @Test(.timeLimit(.minutes(1)), arguments: [403, 404, 500])
-    func aRefusedUpgradeEndsTheSocket(_ status: Int) async throws {
+    @Test(.timeLimit(.minutes(1)), arguments: [(403, VoiceSocket.State.closed), (404, .notFound), (500, .closed)])
+    func aRefusedUpgradeEndsTheSocket(_ status: Int, _ end: VoiceSocket.State) async throws {
         let server = try await RawServer.start(
             reply: "HTTP/1.1 \(status) Refused\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
         let socket = VoiceSocket(server: server.url, token: "t", sleep: { _ in })
-        var states = socket.states.makeAsyncIterator()
+        var states = socket.events.makeAsyncIterator()
         await socket.start()
         var seen: [VoiceSocket.State] = []
-        while let state = await states.next() { seen.append(state) }
-        #expect(seen == [.connecting, .closed])
+        while let state = await states.nextState() { seen.append(state) }
+        #expect(seen == [.connecting, end])
         try await Task.sleep(for: .milliseconds(300))
         #expect(server.connectionCount == 1)
         server.stop()
@@ -64,10 +64,10 @@ struct VoiceSocketRefusedUpgradeTests {
             reply: "HTTP/1.1 307 Temporary Redirect\r\nLocation: \(other.url.absoluteString)/api/voice\r\n"
                 + "Content-Length: 0\r\nConnection: close\r\n\r\n")
         let socket = VoiceSocket(server: server.url, token: "t", sleep: { _ in })
-        var states = socket.states.makeAsyncIterator()
+        var states = socket.events.makeAsyncIterator()
         await socket.start()
         var seen: [VoiceSocket.State] = []
-        while let state = await states.next() { seen.append(state) }
+        while let state = await states.nextState() { seen.append(state) }
         #expect(seen == [.connecting, .closed])
         #expect(other.connectionCount == 0)
         server.stop()

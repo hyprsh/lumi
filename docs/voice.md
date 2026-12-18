@@ -113,7 +113,7 @@ A device plays a short sound as soon as a `memory` event arrives during a voice 
 - Play Lumi's voice through the **same engine**, or the canceller has no reference signal.
 - macOS has no `AVAudioSession`. Voice processing on the engine still applies.
 - Enable voice processing before reading formats. It can change the input channel count ([report](https://developer.apple.com/forums/thread/771530)). Convert to 16 kHz mono with `AVAudioConverter`.
-- Echo cancellation needs a moment to adapt ([report](https://developer.apple.com/forums/thread/829784)). Be stricter about barge-in during the first second of playback.
+- Echo cancellation needs a moment to adapt ([report](https://developer.apple.com/forums/thread/829784)). A stricter barge-in during the first second of playback would need a socket message from the device and is not built; it becomes a server issue if echo shows on a real iPhone.
 - Different input and output devices on macOS can fail with voice processing ([report](https://developer.apple.com/forums/thread/810129)).
 - AirPods use the Bluetooth hands-free profile in this mode. The newer high-quality recording option only works in `.default` mode and is [not available in the EU](https://developer.apple.com/documentation/avfaudio/avaudiosession/categoryoptions-swift.struct/bluetoothhighqualityrecording).
 - Handle interruptions such as calls, route changes and reconnects.
@@ -122,6 +122,7 @@ The engine is `AudioEngine` in LumiKit ([app.md](app.md#project)). It sends 20 m
 
 Found on 2026-12-18 (macOS 27.2, Xcode 27.3, no iPhone yet):
 
+- **The app never creates `AudioEngine` in the simulator or as an iPhone app on a Mac**, and no test reaches the hardware: `AudioEngineTests` call `start()` only with a refused or pending permission. The app uses the silent stand-in `SilentAudioEngine` there, and on a Mac Talk says that it needs an iPhone for now. Reason below.
 - **Never start voice processing in the iOS simulator on a Mac whose microphone and speakers are separate devices.** Here it deadlocked in CoreAudio, the app aborted after 9 s, and afterwards every program on the Mac hung when it opened the microphone, until `coreaudiod` was restarted (`sudo killall coreaudiod`). Possibly the engine's restart inside a synchronously delivered notification played a part (since fixed); not confirmed. Check voice processing on a phone.
 - **On a Mac, voice processing turns the input from 1 channel to 10** (48 kHz, Float32). The engine keeps the first, which should carry the processed voice; not yet checked against the others.
 - **A Mac with separate microphone and speakers fails** (here an external display's microphone and speakers): the engine's start throws `-10875` when the output unit initialises.

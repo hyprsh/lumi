@@ -4,11 +4,20 @@ public enum VoiceSocketError: Error, Equatable, Sendable {
     case notConnected
 }
 
+/// What the Talk model uses of the voice socket, so its tests can pass a fake.
+public protocol VoiceConnection: AnyObject, Sendable {
+    var events: AsyncStream<VoiceSocket.Event> { get }
+    func start() async
+    /// Sends on the `connection`-th connection (counted by its `connected` states from 1), and on no other.
+    func send(_ frame: VoiceSocket.Frame, connection: Int?) async throws
+    func stop() async
+}
+
 /// The transport of the voice socket `WS /api/voice` (docs/api.md): connects with the device token, sends and receives
 /// text and binary frames. A transport failure reconnects with backoff; a close from the server or a refused upgrade ends
 /// the socket, because the server does both on purpose (another session replaced this one, revoked, failed, or not
 /// found). Ends too on `stop()` and when nothing holds the socket any more.
-public actor VoiceSocket {
+public actor VoiceSocket: VoiceConnection {
     public enum State: Equatable, Sendable {
         case connecting
         case connected
@@ -16,6 +25,8 @@ public actor VoiceSocket {
         case waiting(Duration)
         /// The server refused the token or revoked the device: pair again. The socket stays closed.
         case unauthorized
+        /// The upgrade was answered 404: the conversation was deleted. The socket stays closed.
+        case notFound
         case closed
     }
 
@@ -24,16 +35,23 @@ public actor VoiceSocket {
         case binary(Data)
     }
 
-    public nonisolated let states: AsyncStream<State>
-    public nonisolated let frames: AsyncStream<Frame>
+    /// What happens to the socket and what it receives, in one stream, so the frames of a connection always come
+    /// between its `connected` and the state that ends it.
+    public enum Event: Equatable, Sendable {
+        case state(State)
+        case frame(Frame)
+    }
+
+    public nonisolated let events: AsyncStream<Event>
     nonisolated let request: URLRequest
-    private let stateSink: AsyncStream<State>.Continuation
-    private let frameSink: AsyncStream<Frame>.Continuation
+    private let sink: AsyncStream<Event>.Continuation
     private let session: URLSession
     private let sleep: @Sendable (Duration) async throws -> Void
     private var backoff: Backoff
     private var task: URLSessionWebSocketTask?
     private var connected = false
+    /// The number of the current connection, counted by its `connected` states.
+    private var connection = 0
     private var loop: Task<Void, Never>?
 
     public init(
@@ -47,8 +65,7 @@ public actor VoiceSocket {
         self.session = session
         self.backoff = backoff
         self.sleep = sleep
-        (states, stateSink) = AsyncStream.makeStream(bufferingPolicy: .unbounded)
-        (frames, frameSink) = AsyncStream.makeStream(bufferingPolicy: .unbounded)
+        (events, sink) = AsyncStream.makeStream(bufferingPolicy: .unbounded)
     }
 
     public static func url(server: URL, conversationId: Int?) -> URL {
@@ -63,8 +80,7 @@ public actor VoiceSocket {
     deinit {
         loop?.cancel()
         task?.cancel(with: .goingAway, reason: nil)
-        stateSink.finish()
-        frameSink.finish()
+        sink.finish()
     }
 
     public func start() {
@@ -88,8 +104,11 @@ public actor VoiceSocket {
         }
     }
 
-    public func send(_ frame: Frame) async throws {
-        guard connected, let task else { throw VoiceSocketError.notConnected }
+    /// `connection` nil sends on the current one.
+    public func send(_ frame: Frame, connection: Int? = nil) async throws {
+        guard connected, let task, connection == nil || connection == self.connection else {
+            throw VoiceSocketError.notConnected
+        }
         switch frame {
         case .text(let text): try await task.send(.string(text))
         case .binary(let data): try await task.send(.data(data))
@@ -104,7 +123,7 @@ public actor VoiceSocket {
     }
 
     private func connect() -> URLSessionWebSocketTask {
-        stateSink.yield(.connecting)
+        sink.yield(.state(.connecting))
         let task = session.webSocketTask(with: request)
         task.delegate = NoRedirects.shared
         self.task = task
@@ -123,14 +142,15 @@ public actor VoiceSocket {
 
     private func connected(_ task: URLSessionWebSocketTask) {
         connected = true
+        connection += 1
         backoff.reset()
-        stateSink.yield(.connected)
+        sink.yield(.state(.connected))
     }
 
     private func deliver(_ message: URLSessionWebSocketTask.Message) {
         switch message {
-        case .string(let text): frameSink.yield(.text(text))
-        case .data(let data): frameSink.yield(.binary(data))
+        case .string(let text): sink.yield(.frame(.text(text)))
+        case .data(let data): sink.yield(.frame(.binary(data)))
         @unknown default: break
         }
     }
@@ -147,6 +167,10 @@ public actor VoiceSocket {
             finish(.unauthorized)
             return nil
         }
+        if status == 404 {
+            finish(.notFound)
+            return nil
+        }
         if let status, status != 101 {
             finish(.closed)
             return nil
@@ -156,15 +180,14 @@ public actor VoiceSocket {
             return nil
         }
         let delay = backoff.next()
-        stateSink.yield(.waiting(delay))
+        sink.yield(.state(.waiting(delay)))
         return delay
     }
 
     private func finish(_ state: State) {
         connected = false
         task = nil
-        stateSink.yield(state)
-        stateSink.finish()
-        frameSink.finish()
+        sink.yield(.state(state))
+        sink.finish()
     }
 }

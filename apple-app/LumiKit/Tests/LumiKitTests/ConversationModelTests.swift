@@ -327,7 +327,10 @@ struct ConversationModelTests {
 
     func confirmationServer(answered: Flag, then rest: Events) -> URL {
         let waiting = ("tool", #"{"id":"c1","name":"save_memory","status":"waiting"}"#)
-        let confirm = ("confirm", #"{"confirmationId":"f-1","tool":"save_memory","summary":"Save memory (family)"}"#)
+        let confirm = (
+            "confirm",
+            #"{"confirmationId":"f-1","tool":"save_memory","summary":"Save memory (family)","decline":"keep_private"}"#
+        )
         return server(
             [
                 .stream(parts: [
@@ -382,7 +385,7 @@ struct ConversationModelTests {
         await model.answer(try #require(model.reply?.confirmations.first), approve: false)
         await model.streamTask?.value
         #expect(try json(requests(server, "/api/confirmations/f-1").first) == ["approve": false])
-        #expect(model.entries.last?.confirmations.map(\.state) == [.declined])
+        #expect(model.entries.last?.confirmations.map(\.state) == [.keptPrivate])
         #expect(model.entries.first?.memories.map(\.scope) == [.user])
     }
 
@@ -437,13 +440,17 @@ struct ConversationModelTests {
         #expect(model.entries.last?.confirmations.map(\.state) == [.declined])
     }
 
-    // The outcome can arrive before the answer's own request returns: a no must never show as done.
+    // The outcome can arrive before the answer's own request returns: a no must never show as done. A no to a family
+    // save keeps the memory privately (memory, then done).
     @Test func anOutcomeWhileTheAnswerIsOnItsWayShowsTheAnswer() async throws {
         let received = Flag()
         let returned = Flag()
         let mine = ChatFixtures.memory(id: 6, content: "Bins go out on Tuesday")
         let waiting = ("tool", #"{"id":"c1","name":"save_memory","status":"waiting"}"#)
-        let confirm = ("confirm", #"{"confirmationId":"f-1","tool":"save_memory","summary":"Save memory (family)"}"#)
+        let confirm = (
+            "confirm",
+            #"{"confirmationId":"f-1","tool":"save_memory","summary":"Save memory (family)","decline":"keep_private"}"#
+        )
         let server = server(
             [
                 .stream(parts: [
@@ -468,11 +475,11 @@ struct ConversationModelTests {
         let answering = Task { await model.answer(confirmation, approve: false) }
         // The answer's request takes 0.5 s; the outcome comes before it returns.
         try await waitUntil { model.reply?.confirmations.first?.isFinal == true }
-        #expect(model.reply?.confirmations.first?.state == .declined)
+        #expect(model.reply?.confirmations.first?.state == .keptPrivate)
         await answering.value
         returned.set()
         await model.streamTask?.value
-        #expect(model.entries.last?.confirmations.map(\.state) == [.declined])
+        #expect(model.entries.last?.confirmations.map(\.state) == [.keptPrivate])
     }
 
     // The server writes a failed reply again from the start: nothing of the first try stays on it.

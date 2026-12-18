@@ -7,7 +7,6 @@ struct ChatsView: View {
     @Environment(AppState.self) private var app
     @State private var conversations: [ConversationSummary]?
     @State private var loadError: String?
-    @State private var path: [Route] = []
     @State private var pendingDelete: ConversationSummary?
     /// A refresh or delete that failed while the list is shown.
     @State private var failure: Failure?
@@ -24,7 +23,8 @@ struct ChatsView: View {
     }
 
     var body: some View {
-        NavigationStack(path: $path) {
+        @Bindable var app = app
+        NavigationStack(path: $app.chatsPath) {
             List(conversations ?? []) { conversation in
                 NavigationLink(value: Route.conversation(id: conversation.id, title: conversation.title)) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -51,7 +51,7 @@ struct ChatsView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        path.append(.new(UUID()))
+                        app.chatsPath.append(.new(UUID()))
                     } label: {
                         Label("New Chat", systemImage: "square.and.pencil")
                     }
@@ -93,7 +93,7 @@ struct ChatsView: View {
             } description: {
                 Text("Start a chat with Lumi, and it will appear here.")
             } actions: {
-                Button("New Chat") { path.append(.new(UUID())) }
+                Button("New Chat") { app.chatsPath.append(.new(UUID())) }
             }
         } else if conversations == nil, let loadError {
             ContentUnavailableView {
@@ -127,6 +127,7 @@ struct ChatsView: View {
         do {
             try await device.call { try await $0.deleteConversation(conversation.id) }
             app.chats.remove(conversation.id)
+            if app.talk.conversationId == conversation.id { app.talk.show(conversation: nil) }
             conversations?.removeAll { $0.id == conversation.id }
         } catch APIError.cancelled, APIError.unauthorized {
             return

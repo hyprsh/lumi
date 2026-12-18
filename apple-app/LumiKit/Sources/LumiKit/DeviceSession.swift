@@ -91,17 +91,22 @@ public final class DeviceSession {
         do {
             return try await request(APIClient(baseURL: used.server, token: used.token, session: urlSession))
         } catch APIError.unauthorized {
-            // The token is gone either way; when the Keychain fails, the welcome screen shows the storage error.
-            if credentials == used {
-                credentials = nil
-                do {
-                    try store.delete()
-                    unpairedByServer = true
-                } catch {
-                    storeError = error
-                }
-            }
+            refused(used)
             throw APIError.unauthorized
+        }
+    }
+
+    /// The server refused `used`: a 401, or a voice socket that ended `.unauthorized`. Unpairs, but only if the
+    /// credentials are still the ones that were refused.
+    public func refused(_ used: Credentials) {
+        guard credentials == used else { return }
+        // The token is gone either way; when the Keychain fails, the welcome screen shows the storage error.
+        credentials = nil
+        do {
+            try store.delete()
+            unpairedByServer = true
+        } catch {
+            storeError = error
         }
     }
 

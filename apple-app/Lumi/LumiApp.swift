@@ -4,7 +4,14 @@ import UIKit
 
 @main
 struct LumiApp: App {
-    @State private var device = DeviceSession(store: KeychainTokenStore(), deviceName: UIDevice.current.name)
+    @State private var device = Self.makeDevice()
+
+    private static func makeDevice() -> DeviceSession {
+        #if DEBUG
+            if TalkDemo.current != nil { return TalkDemo.device() }
+        #endif
+        return DeviceSession(store: KeychainTokenStore(), deviceName: UIDevice.current.name)
+    }
 
     var body: some Scene {
         WindowGroup {

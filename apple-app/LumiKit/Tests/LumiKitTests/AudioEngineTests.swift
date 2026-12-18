@@ -229,7 +229,6 @@ struct PlaybackQueueTests {
         var queue = attached()
         _ = queue.add(response: 3, samples: audio(2400), now: 0)
         #expect(queue.playedMs(response: 3, at: 50_000) == 100)
-        #expect(queue.runStart(at: 50_000) == nil)
         #expect(starts(queue.add(response: 3, samples: audio(2400), now: 50_000)) == [51_920])
         #expect(queue.playedMs(response: 3, at: 51_920 + 240) == 110)
     }
@@ -265,7 +264,6 @@ struct PlaybackQueueTests {
         // 150 ms heard, then the hardware stops; more audio comes while it restarts.
         queue.detach(at: 1920 + 3600)
         #expect(queue.add(response: 3, samples: audio(480, from: 4800), now: 0).isEmpty)
-        #expect(queue.runStart(at: 0) == nil)
         #expect(queue.finish(response: 3, at: 99_999) == nil)
         #expect(queue.playedMs(response: 3, at: 0) == 150)
         // The new player's clock starts at 0.
@@ -329,22 +327,6 @@ struct PlaybackQueueTests {
         queue.forget()
         #expect(queue.dropAll(at: 0).isEmpty)
         #expect(starts(queue.add(response: 1, samples: audio(10), now: 0)) == [1920])
-    }
-
-    @Test func knowsWhenTheCurrentRunOfPlaybackStarted() {
-        var queue = attached()
-        #expect(queue.runStart(at: 0) == nil)
-        _ = queue.add(response: 3, samples: audio(2400), now: 0)
-        _ = queue.add(response: 3, samples: audio(2400), now: 3000)
-        #expect(queue.runStart(at: 3000) == 1920)
-        // A new response that follows without a gap continues the run.
-        _ = queue.add(response: 4, samples: audio(2400), now: 5000)
-        #expect(queue.runStart(at: 8000) == 1920)
-        #expect(queue.runStart(at: 9120) == nil)
-        _ = queue.add(response: 4, samples: audio(2400), now: 20_000)
-        #expect(queue.runStart(at: 20_000) == 21_920)
-        queue.detach(at: 20_000)
-        #expect(queue.runStart(at: 20_000) == nil)
     }
 }
 

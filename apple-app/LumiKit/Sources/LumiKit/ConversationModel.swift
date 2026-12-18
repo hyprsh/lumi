@@ -46,6 +46,8 @@ public struct Confirmation: Identifiable, Equatable, Sendable {
         case answering(approve: Bool)
         case approved
         case declined
+        /// A no to a family save: the server saved it for the user alone (docs/memory.md).
+        case keptPrivate
         case failed
         /// No answer before the question ended: timed out, stopped or the reply ended.
         case unanswered
@@ -60,10 +62,17 @@ public struct Confirmation: Identifiable, Equatable, Sendable {
     var callId: String?
     /// Where the question came in the answer's text, in UTF-8 bytes: the card stays between the text before and after.
     public internal(set) var offset = 0
+    /// Its reply or voice connection ended: an answer whose outcome never came stays answered, without a spinner.
+    public internal(set) var isEnded = false
+    /// A no saves the memory for the user alone instead of nothing, as the server says in `decline`; the card's buttons
+    /// and outcome say so.
+    public internal(set) var keepsPrivateOnNo = false
+    /// A private memory was saved while this question waited for its outcome: a spoken no.
+    var savedPrivately = false
 
     public var isFinal: Bool {
         switch state {
-        case .approved, .declined, .failed, .unanswered: true
+        case .approved, .declined, .keptPrivate, .failed, .unanswered: true
         case .open, .answering: false
         }
     }
@@ -137,7 +146,7 @@ public final class StreamingReply {
 /// unpairs.
 @MainActor
 @Observable
-public final class ConversationModel {
+public final class ConversationModel: MemoryChipHost {
     public static let pageSize = 50
 
     /// Nil for a new chat until the server named it.
@@ -160,7 +169,7 @@ public final class ConversationModel {
     /// A turn that has not ended: it can be retried or attached to again.
     public var canRetry: Bool { turn != nil && !isReplying }
 
-    private let device: DeviceSession
+    let device: DeviceSession
     private var turn: Turn?
     /// The id of a send that failed before the server answered, reused for the same text: the server may have stored
     /// it, and the same id is never stored twice.
@@ -168,6 +177,7 @@ public final class ConversationModel {
     private var isLoadingEarlier = false
     /// A new number makes the events of an older stream be dropped.
     private var generation = 0
+    private(set) var chipEpoch = 0
     /// Tells the store a new chat's conversation id, once the server named it.
     var named: ((Int) -> Void)?
     private(set) var streamTask: Task<Void, Never>?
@@ -262,6 +272,7 @@ public final class ConversationModel {
 
     /// Stops listening, such as when the chat was deleted or the device unpaired. The server finishes the reply anyway.
     public func close() {
+        chipEpoch += 1
         generation += 1
         streamTask?.cancel()
     }
@@ -358,19 +369,21 @@ public final class ConversationModel {
             if let index = reply.confirmations.firstIndex(where: { $0.callId == id }) {
                 reply.confirmations[index].settle(status)
             }
-        case .confirm(let id, let tool, let summary):
+        case .confirm(let id, let tool, let summary, let keepsPrivate):
             // Attaching again repeats an open question.
             if let index = reply.confirmations.firstIndex(where: { $0.id == id }) {
                 reply.confirmations[index].callId = reply.waitingCall
             } else {
                 var confirmation = Confirmation(
                     id: id, tool: tool, summary: summary, state: .open, callId: reply.waitingCall)
+                confirmation.keepsPrivateOnNo = keepsPrivate
                 confirmation.offset = reply.text.utf8.count
                 reply.confirmations.append(confirmation)
                 reply.startFormat(at: confirmation.offset)
             }
         case .memory(let change):
             updateEntry(turn.entryID) { $0.add(change) }
+            reply.confirmations.noteSaved(change)
         case .sources(let sources):
             reply.sources.append(sources)
         case .done(let messageId, let finishReason):
@@ -427,7 +440,47 @@ public final class ConversationModel {
 
     // MARK: Memory chips
 
-    public func undo(_ chip: MemoryChip) async {
+    public func undo(_ chip: MemoryChip) async { await undoChip(chip) }
+    /// Shares it with the family or makes it private.
+    public func setScope(_ chip: MemoryChip, _ scope: MemoryScope) async { await setChipScope(chip, scope) }
+    public func edit(_ chip: MemoryChip, _ content: String) async { await editChip(chip, content) }
+    /// Dismisses the suggestion to share it.
+    public func keepPrivate(_ chip: MemoryChip) async { await keepChipPrivate(chip) }
+
+    func updateChip(_ id: String, _ memory: Memory?, _ update: (inout MemoryChip) -> Void) {
+        entries.updateChip(id, memory, update)
+    }
+
+    // MARK: Helpers
+
+    private func updateEntry(_ id: String, _ change: (inout ChatEntry) -> Void) {
+        guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
+        change(&entries[index])
+    }
+
+    /// A 401 unpaired the device inside `DeviceSession.call`, and a cancelled request belongs to a screen that left:
+    /// neither is shown here.
+    func fail(_ error: any Error) {
+        if error as? APIError == .cancelled || error is CancellationError { return }
+        self.error = error
+    }
+}
+
+/// A model that shows memory chips: the chat's and Talk's. Undo, scope and edit are requests through the device
+/// session, applied to the chip the same way on both screens.
+@MainActor protocol MemoryChipHost: AnyObject {
+    var device: DeviceSession { get }
+    /// Changes when the screen's model is closed: a request that finishes after that changes nothing.
+    var chipEpoch: Int { get }
+    /// Applies the memory a request returned, if any, then `update`, to the chip with this id.
+    func updateChip(_ id: String, _ memory: Memory?, _ update: (inout MemoryChip) -> Void)
+    func fail(_ error: any Error)
+}
+
+extension MemoryChipHost {
+    /// Saved: delete it. Updated: restore the earlier text. Shared: set the scope back. Sends `ifUpdatedAt`, so a
+    /// memory that changed elsewhere since is left alone (`changed`).
+    func undoChip(_ chip: MemoryChip) async {
         guard chip.canUndo else { return }
         switch chip.action {
         case .saved:
@@ -456,20 +509,18 @@ public final class ConversationModel {
         }
     }
 
-    /// Shares it with the family or makes it private.
-    public func setScope(_ chip: MemoryChip, _ scope: MemoryScope) async {
+    func setChipScope(_ chip: MemoryChip, _ scope: MemoryScope) async {
         guard chip.canChangeScope else { return }
         await change(chip) { try await $0.updateMemory(chip.memoryId, .scope(scope)) }
     }
 
-    public func edit(_ chip: MemoryChip, _ content: String) async {
+    func editChip(_ chip: MemoryChip, _ content: String) async {
         let content = content.trimmingCharacters(in: .whitespacesAndNewlines)
         guard chip.canEdit, !content.isEmpty, content != chip.content else { return }
         await change(chip) { try await $0.updateMemory(chip.memoryId, .content(content)) }
     }
 
-    /// Dismisses the suggestion to share it.
-    public func keepPrivate(_ chip: MemoryChip) async {
+    func keepChipPrivate(_ chip: MemoryChip) async {
         guard chip.suggestsSharing else { return }
         await change(chip) { try await $0.updateMemory(chip.memoryId, .dismissSuggestion) }
     }
@@ -479,30 +530,25 @@ public final class ConversationModel {
         _ chip: MemoryChip, _ request: (APIClient) async throws -> Memory?,
         update: (inout MemoryChip) -> Void = { _ in }
     ) async {
+        let epoch = chipEpoch
         do {
             let memory = try await device.call(request)
-            for entryIndex in entries.indices {
-                guard let index = entries[entryIndex].memories.firstIndex(where: { $0.id == chip.id }) else { continue }
-                if let memory { entries[entryIndex].memories[index].show(memory) }
-                update(&entries[entryIndex].memories[index])
-            }
+            guard epoch == chipEpoch else { return }
+            updateChip(chip.id, memory, update)
         } catch {
+            guard epoch == chipEpoch else { return }
             fail(error)
         }
     }
+}
 
-    // MARK: Helpers
-
-    private func updateEntry(_ id: String, _ change: (inout ChatEntry) -> Void) {
-        guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
-        change(&entries[index])
-    }
-
-    /// A 401 unpaired the device inside `DeviceSession.call`, and a cancelled request belongs to a screen that left:
-    /// neither is shown here.
-    private func fail(_ error: any Error) {
-        if error as? APIError == .cancelled || error is CancellationError { return }
-        self.error = error
+extension [ChatEntry] {
+    mutating func updateChip(_ id: String, _ memory: Memory?, _ update: (inout MemoryChip) -> Void) {
+        for entryIndex in indices {
+            guard let index = self[entryIndex].memories.firstIndex(where: { $0.id == id }) else { continue }
+            if let memory { self[entryIndex].memories[index].show(memory) }
+            update(&self[entryIndex].memories[index])
+        }
     }
 }
 
@@ -515,8 +561,24 @@ extension StreamingReply {
     /// The reply ended: an open question can no longer be answered. An answered one keeps `.answering`, because
     /// attaching again does not repeat the outcome.
     func endQuestions() {
-        for index in confirmations.indices where confirmations[index].state == .open {
-            confirmations[index].state = .unanswered
+        confirmations.end()
+    }
+}
+
+extension [Confirmation] {
+    /// The question can no longer be answered: an open one is unanswered, an answered one stays answered.
+    mutating func end() {
+        for index in indices {
+            if self[index].state == .open { self[index].state = .unanswered }
+            self[index].isEnded = true
+        }
+    }
+
+    /// A private save while a family save waits for its outcome is that save, kept private.
+    mutating func noteSaved(_ change: MemoryChange) {
+        guard case .saved(let memory) = change, memory.scope == .user else { return }
+        for index in indices where self[index].keepsPrivateOnNo && !self[index].isFinal {
+            self[index].savedPrivately = true
         }
     }
 }
@@ -525,7 +587,8 @@ extension Confirmation {
     /// Applies the `status` of the call's `tool` event.
     mutating func settle(_ status: String) {
         switch (status, state) {
-        // A no to a family save saves it privately and ends with `done`.
+        // A no to a family save, tapped or spoken, saves it privately and ends with `done`.
+        case ("done", .answering(false)) where keepsPrivateOnNo, ("done", _) where savedPrivately: state = .keptPrivate
         case ("done", .answering(false)): state = .declined
         case ("running", _), ("done", _): state = .approved
         case ("declined", .answering(false)): state = .declined

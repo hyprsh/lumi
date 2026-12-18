@@ -88,7 +88,8 @@ public enum ChatEvent: Equatable, Sendable {
     case delta(String)
     /// `status` is `running`, `waiting`, `done`, `error` or `declined`.
     case tool(id: String, name: String, status: String)
-    case confirm(confirmationId: String, tool: String, summary: String)
+    /// `keepsPrivateOnNo`: a no saves the memory for the user alone (`decline: keep_private`); else a no does nothing.
+    case confirm(confirmationId: String, tool: String, summary: String, keepsPrivateOnNo: Bool = false)
     case memory(MemoryChange)
     case sources(Sources)
     /// `finishReason` is `stop`, `cancelled`, `none` or what the model reported.
@@ -131,9 +132,12 @@ public enum ChatEvent: Equatable, Sendable {
                 let confirmationId: String
                 let tool: String
                 let summary: String
+                let decline: String?
             }
             let confirm = try decode(Confirm.self)
-            self = .confirm(confirmationId: confirm.confirmationId, tool: confirm.tool, summary: confirm.summary)
+            self = .confirm(
+                confirmationId: confirm.confirmationId, tool: confirm.tool, summary: confirm.summary,
+                keepsPrivateOnNo: confirm.decline == "keep_private")
         case "memory":
             struct Action: Decodable {
                 struct Deleted: Decodable { let id: Int }

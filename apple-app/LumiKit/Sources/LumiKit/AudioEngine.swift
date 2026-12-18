@@ -11,24 +11,46 @@ public enum AudioEngineError: Error, Equatable, Sendable {
     case unsupportedFormat(String)
 }
 
+/// What the Talk model uses of the audio engine: `AudioEngine` on a device, `SilentAudioEngine` in the simulator, a fake
+/// in tests.
+@MainActor public protocol VoiceEngine: AnyObject {
+    /// The microphone of the current start; read it after `start()` returned or threw `CancellationError`.
+    var frames: AsyncStream<Data> { get }
+    /// What happens to the current start, a new stream with each start, so events of an earlier one never reach it.
+    var events: AsyncStream<AudioEngineEvent> { get }
+    func start(outputSampleRate: Double) async throws
+    func stop()
+    func forgetResponses()
+    func play(_ frame: Data)
+    func finishedPlayback(response: UInt32) -> Double?
+    func dropPlayback(response: UInt32) -> Double?
+    /// Mixed over the speech, outside the playback reports.
+    func playSound(_ sound: SaveSound)
+}
+
 /// Microphone and speech playback for a voice session (docs/voice.md#apple-audio): one `AVAudioEngine` with voice
 /// processing, so the echo canceller hears what Lumi says. `frames` delivers the microphone as the server takes it,
 /// `play` takes the server's audio, `events` tells about interruptions and restarts. The engine gives timing and frames;
-/// the Talk screen talks to the socket and applies the first-second rule of barge-in.
+/// `TalkModel` talks to the socket.
 ///
 /// Each start of the hardware (the first, a restart, a resume) builds a new engine and player and sets up the session;
 /// the life cycle is `AudioEngineMachine`, the playback accounting `PlaybackQueue` and `PlayerClock`.
-@MainActor public final class AudioEngine {
+@MainActor public final class AudioEngine: VoiceEngine {
     /// The microphone of the current start, a new stream for each `start()` (read it after `start()` returned): 20 ms
     /// frames of 16 kHz mono 16-bit little-endian PCM, as the browser page sends. Keeps the newest second when nobody
     /// reads; ends when the engine stops for good.
     public private(set) var frames: AsyncStream<Data>
-    public nonisolated let events: AsyncStream<AudioEngineEvent>
+    /// A new stream for each `start()`, made with its `frames`.
+    public private(set) var events: AsyncStream<AudioEngineEvent>
 
     private let permission: @Sendable () async -> Bool
     private var frameSink: AsyncStream<Data>.Continuation
-    private let eventSink: AsyncStream<AudioEngineEvent>.Continuation
+    private var eventSink: AsyncStream<AudioEngineEvent>.Continuation
     private var hardware: (engine: AVAudioEngine, player: AVAudioPlayerNode)?
+    /// Plays the save sound beside the speech.
+    private var effects: AVAudioPlayerNode?
+    /// A save sound that came while the hardware restarted, played once it runs.
+    private var pendingSound: SaveSound?
     private var machine = AudioEngineMachine()
     private var queue = PlaybackQueue(rate: 24_000)
     private var clock = PlayerClock()
@@ -75,6 +97,8 @@ public enum AudioEngineError: Error, Equatable, Sendable {
         queue = PlaybackQueue(rate: outputSampleRate)
         frameSink.finish()
         (frames, frameSink) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(50))
+        eventSink.finish()
+        (events, eventSink) = AsyncStream.makeStream(bufferingPolicy: .unbounded)
         startError = nil
         apply(.start)
         while machine.state == .starting, let task = startTask {
@@ -119,12 +143,20 @@ public enum AudioEngineError: Error, Equatable, Sendable {
         return dropped.playedMs
     }
 
-    /// When the current stretch of speech started or starts to be heard, nil when none plays. The Talk screen is
-    /// stricter about barge-in in its first second: the echo canceller is still adapting (docs/voice.md#apple-audio).
-    public var playbackStartedAt: ContinuousClock.Instant? {
-        let now = heardTime()
-        guard let start = queue.runStart(at: now) else { return nil }
-        return .now + .seconds(Double(start - now) / queue.rate)
+    /// Plays the save sound now, mixed over the speech without stopping it. While the hardware restarts or the audio
+    /// is interrupted, the newest one waits and plays once it runs again; nothing after a stop.
+    public func playSound(_ sound: SaveSound) {
+        guard machine.state != .stopped else { return }
+        guard machine.state == .running, let effects, hardware?.engine.isRunning == true else {
+            pendingSound = sound
+            return
+        }
+        let samples = sound.samples(rate: SaveSound.rate)
+        let format = AVAudioFormat(standardFormatWithSampleRate: SaveSound.rate, channels: 1)!
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count))!
+        buffer.frameLength = buffer.frameCapacity
+        for (i, sample) in samples.enumerated() { buffer.floatChannelData![0][i] = sample }
+        effects.scheduleBuffer(buffer)
     }
 
     // MARK: Life cycle
@@ -139,6 +171,7 @@ public enum AudioEngineError: Error, Equatable, Sendable {
                     eventSink.yield(.playbackDropped(response: dropped.response, playedMs: dropped.playedMs))
                 }
             case .finish:
+                pendingSound = nil
                 frameSink.finish()
                 deactivateSession()
             case .emit(let event): eventSink.yield(event)
@@ -160,6 +193,10 @@ public enum AudioEngineError: Error, Equatable, Sendable {
             return apply(.failed(life: life, String(describing: error)))
         }
         apply(.started(life: life))
+        if isRunning, let sound = pendingSound {
+            pendingSound = nil
+            playSound(sound)
+        }
     }
 
     private func activateSession() async throws {
@@ -200,9 +237,16 @@ public enum AudioEngineError: Error, Equatable, Sendable {
         try engine.connectNode(
             player, to: engine.mainMixerNode,
             format: AVAudioFormat(standardFormatWithSampleRate: queue.rate, channels: 1))
+        let effects = AVAudioPlayerNode()
+        self.effects = effects
+        engine.attach(effects)
+        try engine.connectNode(
+            effects, to: engine.mainMixerNode,
+            format: AVAudioFormat(standardFormatWithSampleRate: SaveSound.rate, channels: 1))
         engine.prepare()
         try engine.start()
         try player.playAudio()
+        try effects.playAudio()
         outputLatency = engine.outputNode.presentationLatency
         clock.started(at: hostSeconds())
         schedule(queue.attach(now: 0))
@@ -213,10 +257,12 @@ public enum AudioEngineError: Error, Equatable, Sendable {
         if let (engine, player) = hardware {
             // A start that failed early never attached the player, and a node without an engine must not be stopped.
             if player.engine != nil { player.stop() }
+            if let effects, effects.engine != nil { effects.stop() }
             engine.inputNode.removeTap(onBus: 0)
             engine.stop()
         }
         hardware = nil
+        effects = nil
     }
 
     /// Unschedules everything on the player; what is still queued and not dropped is scheduled again from now.
