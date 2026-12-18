@@ -137,7 +137,7 @@ components:
 Components are the standard SwiftUI ones: bars, tabs, lists, menus, sheets and alerts. Don't draw your own.
 
 - **Main button:** `.borderedProminent` with `AccentFill` and `OnAccent`, large. Other buttons are `.bordered` or plain.
-- **Tab bar:** custom tab bars are not allowed. Talk is a standard tab with the [prominent role](https://developer.apple.com/documentation/swiftui/tabrole/prominent), which the system sets apart. The text field above the tab bar is the tab view's [bottom accessory](https://developer.apple.com/documentation/swiftui/view/tabviewbottomaccessory(content:)). Not tried yet: a text field in the accessory that changes with the screen. If that fails, each screen gets its own bar above the tab bar.
+- **Tab bar:** custom tab bars are not allowed. Talk is a standard tab with the [prominent role](https://developer.apple.com/documentation/swiftui/tabrole/prominent), which the system sets apart. The text field above the tab bar is the tab view's [bottom accessory](https://developer.apple.com/documentation/swiftui/view/tabviewbottomaccessory(content:)). Not tried yet: a text field in the accessory that changes with the screen. For now the chat has its own bar above the tab bar, and the overview has no "Ask Lumi" field.
 - **Glass controls:** Mute, Chat and the status pill on Talk, and nothing else.
 
 ## Icon and Face

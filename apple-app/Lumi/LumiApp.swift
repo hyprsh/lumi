@@ -12,7 +12,7 @@ struct LumiApp: App {
                 if device.credentials == nil {
                     WelcomeView()
                 } else {
-                    MainView()
+                    MainView(device: device)
                 }
             }
             .environment(device)
