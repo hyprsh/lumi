@@ -18,7 +18,7 @@
     "fmt": "bun fmt",
     "lint": "bun lint --no-script --type-aware --max-warnings=0",
     "check": "bun check",
-    "verify": "bun fmt --check && bun run lint && bun run check && bun test"
+    "verify": "bun fmt --check && bun run lint && bun run check && bun test --parallel"
   },
   "devDependencies": {
     "@types/bun": "1.4.5",
