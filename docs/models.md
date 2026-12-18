@@ -1,6 +1,6 @@
 # Models and libraries
 
-Checked 2026-12-17. Vendor and community numbers below are not our measurements.
+Checked 2026-12-18. Vendor and community numbers below are not our measurements.
 
 ## Starting set
 
@@ -17,58 +17,73 @@ Total is about 20 GB before caches, so memory is not the limit on this host. Ban
 
 ## LLM
 
-[Gemma 4 26B-A4B](https://huggingface.co/google/gemma-4-26B-A4B-it): mixture of experts, 256K context, text and image input, tool calling, optional thinking. Recommended sampling is `temperature 1.0, top_p 0.95, top_k 64`.
+[Gemma 4 26B-A4B](https://huggingface.co/google/gemma-4-26B-A4B-it): mixture of experts, 256K context, text and image input, tool calling, optional thinking.
 
 **Heretic build:** the owner's choice for every user. Made by [coder3101](https://huggingface.co/coder3101/gemma-4-26B-A4B-it-heretic). It refused 11 of 100 test prompts, against 100 of 100 for the original, with a KL divergence of 0.05. Treat it as having no reliable built-in safety. Lumi's own rules in [tools.md](tools.md#untrusted-content) matter more because of it.
 
-**Alternatives to compare**
-- `mlx-community/gemma-4-26B-A4B-it-qat-4bit`: the standard model, trained for 4-bit. Use it as the quality baseline.
-- `zecanard/gemma-4-26B-A4B-it-uncensored-heretic-ara-MLX-8bit-int8-affine`: 29.6 GB. Its chat template forces thinking on, which must be changed for voice.
+**Builds compared** on the host, 2026-12-17, with 30 tool-choice requests in German and English:
 
-**Speed on M5 Pro (community, oMLX):** 70 tok/s output with [1,339 tok/s](https://omlx.ai/benchmarks/euzh3v4s) to [1,908 tok/s](https://omlx.ai/benchmarks/n3ij52bj) prompt processing, depending on context and machine. Reading 16k uncached tokens therefore takes roughly 8–12 s. **Prompt caching decides whether voice feels fast.**
+| Build | Right tool | Note |
+|---|---|---|
+| **heretic 4-bit** (`mlx-community`, chosen) | 30/30 | 67 tok/s, 26 GB peak |
+| heretic 6-bit, own conversion of the bf16 weights | 29/30 | 57 tok/s, 30 GB peak. Fewer broken German words, but in the same one-hour test the first sentence came after 0.58–0.69 s median, against 0.49–0.55 s for 4-bit |
+| heretic, QAT-aligned v2 | 20/30 | |
+| oQ4e, oMLX's own quantization | 21–24/30 | |
+| Google's standard QAT 4-bit, not heretic | 17/30 | |
+
+**Sampling:** `temperature 1.0, top_p 0.8, top_k 20`. Google recommends `top_p 0.95, top_k 64`. The stricter values halve the broken German words and keep tool choice at 30/30.
+
+**Known weakness:** about one German word in 2,000 comes out broken, such as "lacsen" for "lachen" or "Zuerant" for "zuerst" (one in 1,000 with Google's sampling values). The same words break in Google's standard build and on every server, so it comes from the model, not from the quantization. Temperature shows no clear effect.
+
+**Speed on the host:** 65–70 tok/s output, 58 at 32k context. Reading a prompt that is not cached runs at about 2,100 tok/s: 16k tokens take 7 s, 32k take 17 s. **Prompt caching decides whether voice feels fast.**
 
 **Thinking**
-- A `<|think|>` token at the start of the system prompt turns it on. Switching it changes the prompt prefix, so the next turn misses the cache.
-- With thinking off, this model may still emit an empty thought block. Strip it before display and TTS.
-- Keep past thinking out of the history, except during tool-call turns.
+- `enable_thinking` in the request switches it. The model's template then differs, so a turn with thinking reads the whole prompt again (4 of 829 tokens came from the cache). The next turn without thinking hits the cache again.
+- The server delivers thinking apart from the answer, in `reasoning_content`. Lumi drops it. In 1,159 answers with thinking off, no stray marker reached the answer text.
+- Keep past thinking out of the history.
 
 ## LLM server
 
-| | [`mlx_lm.server`](https://github.com/ml-explore/mlx-lm/blob/main/mlx_lm/SERVER.md) 0.32.2 | [`mlx_vlm.server`](https://github.com/Blaizzy/mlx-vlm) 0.8.5 |
-|---|---|---|
-| Chat, streaming, tools | Yes | Yes |
-| Embeddings | No | Yes, `--embedding-model` |
-| Prompt cache | In memory, on by default | **Off by default**, see below |
-| Gemma 4 speculative decoding | [Open PR](https://github.com/ml-explore/mlx-lm/pull/1276) | Yes, `--draft-kind mtp` |
-| JSON schema output | [Open request](https://github.com/ml-explore/mlx-lm/issues/1007) | Yes, but not together with speculative decoding |
-| Default bind | localhost | **0.0.0.0**. Always pass `--host 127.0.0.1` |
+**[mlx-serve](https://github.com/ddalcu/mlx-serve) 26.12.4**, MIT, OpenAI-compatible. Chosen because a second user barely waits while it reads someone else's long prompt.
 
-Both projects say or imply these are not hardened servers. Never expose them.
+First sentence in seconds, fresh servers, heretic 4-bit:
+
+| Server | Alone | Another user chats | Another user sends 16k uncached tokens |
+|---|---|---|---|
+| **mlx-serve 26.12.4** | 0.49 | 0.42 | **1.02** |
+| [`mlx_lm.server`](https://github.com/ml-explore/mlx-lm/blob/main/mlx_lm/SERVER.md) 0.32.2 | 0.50 | 0.54 | 9.1 |
+| Rapid-MLX 1.2.0 | 0.53 | 0.62 | 6.8 |
+| vMLX 1.6.98 | 0.61 | 0.65 | 6.1 |
+
+Dropped earlier: vllm-mlx 0.6.0 (no cache reuse: a 16k conversation costs 7.7 s every turn), oMLX 0.8.5 (6.6 s behind another user's prompt), vllm-metal 0.35.0 (sometimes loses the cache on long prompts, 8–23 s), MTPLX 3.1.0 (no cache reuse when batching, 22/30 tools). Rapid-MLX, vMLX and MTPLX answer one request at a time by default; the figures above are with batching switched on.
+
+**Start it with:**
+
+```
+mlx-serve --serve --host 127.0.0.1 --port 8081 --model <model dir> \
+  --no-drafter --no-plugins \
+  --no-pld --prefill-chunk 1024 --prefill-decode-share 0.5 --max-concurrent 4 \
+  --prefix-cache-disk 100GB
+```
+
+| Flag | Why |
+|---|---|
+| `--host 127.0.0.1` | It binds `0.0.0.0` by default. It is not a hardened server: never expose it |
+| `--no-drafter`, `--no-plugins` | Google's drafter gave no gain with the heretic model. Plugins are not needed |
+| `--no-pld --prefill-chunk 1024 --prefill-decode-share 0.5 --max-concurrent 4` | Together they share the GPU between reading one user's prompt and writing another's answer. On a busy server with a 16k prompt arriving: first sentence 0.67 s instead of 1.15 s, longest pause in an answer 0.5 s instead of 1.9 s. `--prefill-chunk 1024` alone only shortens the pauses, and `--no-pld` alone makes both worse |
+| `--prefix-cache-disk 100GB` | Keeps caches across restarts: after a restart, a 15.5k-token conversation answered in 0.16 s instead of 7.4 s. It lives in `~/.mlx-serve/kv-cache`, fills to the cap within half an hour of heavy use, and holds model state computed from private prompts. The cap counts per model, so a second model adds its own 100 GB. Delete the folder to clear it |
+
+Always set `max_tokens`.
+
+**One hour under load** (final settings, several simulated users, about 190 answers per 10 minutes, most of them voice turns): 1,159 answers, none empty or with stray markers. Voice turns: first word 0.20–0.26 s median, first sentence 0.49–0.55 s median and 0.87–1.23 s p95, longest pause in an answer 0.77 s. Server memory 20–22 GB. The 6-bit build passed the same hour with 1,127 answers and none faulty, at 19–27 GB.
+
+**The 1,000-token rule:** a request gets in beside someone else's long prompt only if its own uncached part is small. With 150–1,000 uncached tokens the first sentence came after 0.33–1.0 s, with 1,500 or more after 7–8 s. So a voice turn must add little to a cached prefix: warm the cache after a trim and when a voice session opens. See [memory.md](memory.md#context).
 
 ### Prompt cache
 
-Checked in the source of both servers and the model's chat template:
+Gemma 4 uses a 1,024-token sliding window in most layers, so its cache cannot be rewound further than that. mlx-serve keeps checkpoints instead. In a 10-turn conversation with a tool call it read a median of 210 new tokens per turn, and the first word came after 0.16 s.
 
-- Gemma 4 uses a 1,024-token sliding window in most layers. Its cache **cannot be rewound** further than that. If a prompt differs from the cached one, the server falls back to an earlier saved checkpoint, not to the point where they differ.
-- With thinking off, the template adds an empty thought block before a reply but not in the history. So the state after a reply never matches the next prompt exactly, and everything depends on those checkpoints.
-- `mlx_lm.server` saves one before the reply only if the last message is from the user. After a tool call, the tool results are read again on the next turn.
-- `mlx_vlm.server` needs `APC_ENABLED=1`. It then **also writes prompts to disk** by default. Set `APC_DISK_ENABLED=0`, or private and deleted memories stay in cache files. Raise `APC_CHECKPOINT_ENTRIES` from 2, since several people share the cache.
-
-Benchmark a 10-turn conversation including a tool call, and check the cached token count each turn.
-
-**Known `mlx_lm.server` issues**
-
-| Issue | Effect |
-|---|---|
-| [#1493](https://github.com/ml-explore/mlx-lm/issues/1493) | Reported hang on 22–26k-token streaming requests with this model family, on 0.31.3 |
-| [#2179](https://github.com/ml-explore/mlx-lm/issues/2179) | Gemma 4 tool-call parser fails on some whitespace |
-| [#1909](https://github.com/ml-explore/mlx-lm/issues/1909) | Generation thread can die while the port still answers |
-| [#1803](https://github.com/ml-explore/mlx-lm/issues/1803) | Per-request `chat_template_kwargs` may bypass the prompt cache. Others could not reproduce it |
-| [#2173](https://github.com/ml-explore/mlx-lm/issues/2173) | A wrong model name unloads the running model |
-
-`max_tokens` defaults to 512 in `mlx_lm.server`. Always set it.
-
-The speculative decoding speedup published for 26B-A4B (3.94×) is for four parallel requests with greedy sampling. The benefit for one user at temperature 1.0, with a heretic target and a standard drafter, is unknown. Measure it.
+**Risks:** mostly one maintainer, and a young project. **Fallback:** `mlx_lm.server` 0.32.2 speaks the same API and is as fast for one user. It has no embeddings, and its known issues are a reported hang on 22–26k-token streaming requests ([#1493](https://github.com/ml-explore/mlx-lm/issues/1493)), a generation thread that can die while the port still answers ([#1909](https://github.com/ml-explore/mlx-lm/issues/1909)), and a tool-call parser that fails on some whitespace ([#2179](https://github.com/ml-explore/mlx-lm/issues/2179)).
 
 ## Speech to text
 
