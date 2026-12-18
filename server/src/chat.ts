@@ -36,7 +36,11 @@ const TOOL_LIMIT = "Tool limit reached. Answer with what you have.";
 const DECLINED = "The user declined.";
 // Measured with the real model: after a no it asked again or claimed it had done it anyway, whatever the tool result
 // said. So after a no the server ends the reply itself with this sentence, in the language of the user's profile.
-const LEFT_AS_IS = { de: "Okay, das lasse ich so.", en: "Okay, I've left that as it is." };
+// The same holds after a write that failed: it was reported as done in 5 of 16 tries.
+const CLOSING = {
+  declined: { de: "Okay, das lasse ich so.", en: "Okay, I've left that as it is." },
+  failed: { de: "Das hat leider nicht geklappt.", en: "Sorry, that didn't work." },
+};
 const CANCELLED = "Cancelled.";
 const CANCELLED_RUNNING = "Cancelled while running. It may have taken effect.";
 const CHANGED = "It changed while waiting. Nothing was done.";
@@ -62,7 +66,7 @@ type Subscriber = { send: (event: string, data: unknown) => void; close: () => v
 type Confirmation = { id: string; call: ToolCall; summary: string; answer: (approve: boolean) => void };
 type ToolResult = { content: string; untrusted: boolean; memoryIds?: number[]; urls?: string[] };
 /** The tool round in progress: the calls the model asked for, the results so far, and whether the next one runs. */
-type Round = { calls: ToolCall[]; results: ToolResult[]; running: boolean; declined?: boolean };
+type Round = { calls: ToolCall[]; results: ToolResult[]; running: boolean; ended?: keyof typeof CLOSING };
 /** A reply being generated. It runs independently of any HTTP request. */
 type Running = {
   id: string;
@@ -191,6 +195,7 @@ export function createChat(db: Database, options: ChatOptions) {
           if (round === MAX_TOOL_ROUNDS) {
             publish(reply, "tool", { id: call.id, name: call.function.name, status: "error" });
             current.results.push({ content: TOOL_LIMIT, untrusted: false });
+            if (tools.get(call.function.name)?.writes) current.ended ??= "failed";
             continue;
           }
           const result = await runTool(reply, ctx, call, current);
@@ -198,8 +203,8 @@ export function createChat(db: Database, options: ChatOptions) {
           current.results.push(result);
         }
         storeRound(reply, current);
-        if (current.declined) {
-          const text = LEFT_AS_IS[user.locale.startsWith("de") ? "de" : "en"];
+        if (current.ended) {
+          const text = CLOSING[current.ended][user.locale.startsWith("de") ? "de" : "en"];
           const delta = reply.text ? `\n\n${text}` : text;
           reply.text += delta;
           publish(reply, "delta", { text: delta });
@@ -212,7 +217,7 @@ export function createChat(db: Database, options: ChatOptions) {
             options.clock(),
           );
           finish(reply, "done", { messageId: message.id, finishReason: "stop" });
-          console.log(`${log} declined`);
+          console.log(`${log} ${current.ended}`);
           trim(user, reply.conversationId, done.usage, thinking);
           return;
         }
@@ -334,11 +339,14 @@ export function createChat(db: Database, options: ChatOptions) {
         status("waiting");
         if (!(await confirm(reply, call, summary))) {
           status("declined");
-          round.declined = true;
+          round.ended ??= "declined";
           return { content: DECLINED, untrusted: false };
         }
         // The yes was for what the user saw. If that changed meanwhile, the call does not run.
-        if (tool.summary(args, ctx) !== summary || tool.state?.(args, ctx) !== state) return fail(CHANGED);
+        if (tool.summary(args, ctx) !== summary || tool.state?.(args, ctx) !== state) {
+          round.ended ??= "failed";
+          return fail(CHANGED);
+        }
       }
       status("running");
       round.running = true;
@@ -360,6 +368,7 @@ export function createChat(db: Database, options: ChatOptions) {
       // The arguments may hold private text, so they are never logged.
       console.error(`reply ${reply.id} tool ${name} failed: ${error instanceof Error ? error.message : "unknown"}`);
       status("error");
+      if (tool.writes) round.ended ??= "failed";
       return {
         content: `Tool failed. ${error instanceof Error ? error.message : ""}`.trim(),
         untrusted: tool.external ?? false,
