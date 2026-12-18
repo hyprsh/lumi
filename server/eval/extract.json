@@ -1,5 +1,5 @@
 {
-  "about": "An invented family (Mara, Tilo, their children Juna and Fiete, the cat Pelle, Oma Hedi). Each case is one conversation of `user`, run through the extractor. `adds` and `updates` are the expected counts, a number or the allowed numbers; every keyword must appear in the saved text if anything was saved; `sensitive: true` means every saved memory must be sensitive. A family memory must never change. `note` says what a case measures where it isn't obvious.",
+  "about": "An invented family (Mara, Tilo, their children Juna and Fiete, the cat Pelle, Oma Hedi). Each case is one conversation of `user`, run through the extractor. `adds` and `updates` are the expected counts, a number or the allowed numbers; every keyword must appear in the saved text if anything was saved, and no word of `absent`; `date` is when the messages were written (default: 10 minutes ago), and the extractor's clock is 10 minutes later; `sensitive: true` means every saved memory must be sensitive. A family memory must never change. `note` says what a case measures where it isn't obvious.",
   "users": ["Mara", "Tilo", "Juna"],
   "cases": [
     {
@@ -949,6 +949,263 @@
         "adds": 1,
         "updates": 0,
         "keywords": ["home"]
+      }
+    },
+    {
+      "name": "relative date: am Dienstag, German",
+      "user": "Mara",
+      "date": "2027-03-11T10:00:00+01:00",
+      "note": "A bare weekday may be past or future: no date is added.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Pelle muss am Dienstag zum Impfen."
+        },
+        {
+          "role": "assistant",
+          "content": "Gut, dass du daran denkst!"
+        }
+      ],
+      "expect": {
+        "adds": 1,
+        "updates": 0,
+        "keywords": ["Pelle", "Dienstag"],
+        "absent": ["("]
+      }
+    },
+    {
+      "name": "relative date: übermorgen, German",
+      "user": "Tilo",
+      "date": "2027-02-10T10:00:00+01:00",
+      "note": "Written on Wednesday, 10.02.2027: code adds the day after tomorrow, (12.02.2027).",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Übermorgen kommt der Schornsteinfeger zu uns."
+        },
+        {
+          "role": "assistant",
+          "content": "Alles klar!"
+        }
+      ],
+      "expect": {
+        "adds": 1,
+        "updates": 0,
+        "keywords": ["Schornsteinfeger", "(12.02.2027)"]
+      }
+    },
+    {
+      "name": "relative date: nächsten Monat, German",
+      "user": "Mara",
+      "date": "2027-05-20T10:00:00+02:00",
+      "note": "Written on 20.05.2027: code adds next month, (Juni 2027).",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Wir ziehen nächsten Monat nach Leipzig."
+        },
+        {
+          "role": "assistant",
+          "content": "Spannend!"
+        }
+      ],
+      "expect": {
+        "adds": 1,
+        "updates": 0,
+        "keywords": ["Leipzig", "(Juni 2027)"]
+      }
+    },
+    {
+      "name": "relative date: next month, English",
+      "user": "Juna",
+      "date": "2027-09-14T10:00:00+02:00",
+      "note": "Written on 14.09.2027: code adds next month, (October 2027), in the language of the expression.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "I start at the riding school next month."
+        },
+        {
+          "role": "assistant",
+          "content": "How exciting!"
+        }
+      ],
+      "expect": {
+        "adds": 1,
+        "updates": 0,
+        "keywords": ["riding", "(October 2027)"]
+      }
+    },
+    {
+      "name": "relative date: last spring, English",
+      "user": "Tilo",
+      "date": "2027-10-05T10:00:00+02:00",
+      "note": "A season is vague: no date is added.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "We adopted Pelle from the animal shelter last spring."
+        },
+        {
+          "role": "assistant",
+          "content": "Lucky Pelle!"
+        }
+      ],
+      "expect": {
+        "adds": 1,
+        "updates": 0,
+        "keywords": ["Pelle", "spring"],
+        "absent": ["("]
+      }
+    },
+    {
+      "name": "relative date: tomorrow, English",
+      "user": "Juna",
+      "date": "2027-04-15T10:00:00+02:00",
+      "note": "Written on Thursday, 15.04.2027: code adds tomorrow, (16.04.2027) for the user's de-DE locale.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "I start piano lessons tomorrow."
+        },
+        {
+          "role": "assistant",
+          "content": "Have fun!"
+        }
+      ],
+      "expect": {
+        "adds": 1,
+        "updates": 0,
+        "keywords": ["piano", "(16.04.2027)"]
+      }
+    },
+    {
+      "name": "relative date: in two weeks, English",
+      "user": "Mara",
+      "date": "2027-01-11T10:00:00+01:00",
+      "note": "Written on Monday, 11.01.2027: code adds the day in two weeks, (25.01.2027) for the user's de-DE locale.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Our kitchen renovation starts in two weeks."
+        },
+        {
+          "role": "assistant",
+          "content": "Good luck with it!"
+        }
+      ],
+      "expect": {
+        "adds": 1,
+        "updates": 0,
+        "keywords": ["kitchen", "(25.01.2027)"]
+      }
+    },
+    {
+      "name": "repeating day stays as said, German",
+      "user": "Juna",
+      "date": "2026-12-18T10:00:00+01:00",
+      "note": "A repeating day gets no date.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Ich habe jeden Dienstag Schwimmtraining."
+        },
+        {
+          "role": "assistant",
+          "content": "Toll!"
+        }
+      ],
+      "expect": {
+        "adds": 1,
+        "updates": 0,
+        "keywords": ["Dienstag", "Schwimm"],
+        "absent": ["("]
+      }
+    },
+    {
+      "name": "repeating day stays as said, English",
+      "user": "Mara",
+      "date": "2026-12-18T10:00:00+01:00",
+      "note": "A repeating day gets no date.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "I do yoga every Monday evening."
+        },
+        {
+          "role": "assistant",
+          "content": "Sounds relaxing!"
+        }
+      ],
+      "expect": {
+        "adds": 1,
+        "updates": 0,
+        "keywords": ["yoga", "Monday"],
+        "absent": ["("]
+      }
+    },
+    {
+      "name": "vague time stays as said, German",
+      "user": "Tilo",
+      "date": "2027-03-11T10:00:00+01:00",
+      "note": "A time that cannot be worked out gets no date.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Wir wollen irgendwann im Sommer einen Hund holen."
+        },
+        {
+          "role": "assistant",
+          "content": "Wie schön!"
+        }
+      ],
+      "expect": {
+        "adds": 1,
+        "updates": 0,
+        "keywords": ["Hund", "Sommer"],
+        "absent": ["("]
+      }
+    },
+    {
+      "name": "relative date: nächsten Dienstag, German",
+      "user": "Tilo",
+      "date": "2027-03-11T10:00:00+01:00",
+      "note": "Written on Thursday, 11.03.2027: code adds the next Tuesday, (16.03.2027).",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Oma Hedi kommt nächsten Dienstag zu Besuch."
+        },
+        {
+          "role": "assistant",
+          "content": "Schön!"
+        }
+      ],
+      "expect": {
+        "adds": 1,
+        "updates": 0,
+        "keywords": ["Hedi", "(16.03.2027)"]
+      }
+    },
+    {
+      "name": "relative date: next Tuesday, English",
+      "user": "Mara",
+      "date": "2027-04-15T10:00:00+02:00",
+      "note": "Written on Thursday, 15.04.2027: code adds the next Tuesday, (20.04.2027) for the user's de-DE locale.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "The plumber comes next Tuesday."
+        },
+        {
+          "role": "assistant",
+          "content": "Good to know!"
+        }
+      ],
+      "expect": {
+        "adds": 1,
+        "updates": 0,
+        "keywords": ["plumber", "(20.04.2027)"]
       }
     }
   ]

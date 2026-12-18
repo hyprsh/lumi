@@ -2,6 +2,7 @@
 // The only state is each conversation's `extracted_until_message_id`, so a restart continues where it stopped.
 import type { Database } from "bun:sqlite";
 import { z } from "zod";
+import { resolveDates } from "./dates.ts";
 import { LlmError, streamChat, type ChatMessage, type LlmConfig } from "./llm.ts";
 import { normalizeTags, searchMemoriesHybrid, type Memories } from "./memory.ts";
 import {
@@ -274,7 +275,7 @@ export function createExtractor(db: Database, options: ExtractorOptions) {
    */
   function apply(user: User, userRows: ExtractMessage[], related: Memory[], entries: Entry[]) {
     const counts = { added: 0, updated: 0 };
-    const sources = new Set(userRows.map((row) => row.id));
+    const sources = new Map(userRows.map((row) => [row.id, row.createdAt]));
     const shown = new Map(related.map((memory) => [memory.id, memory]));
     const known = new Set([
       ...listMemories(db, user.id)
@@ -287,9 +288,22 @@ export function createExtractor(db: Database, options: ExtractorOptions) {
       const family = decideScope(entry) === "family";
       const tags = normalizeTags(entry.tags).slice(0, MAX_TAGS);
       const sourceMessageId = sources.has(entry.message) ? entry.message : userRows.at(-1)?.id;
+      // Dates only as of a user line of the batch: another message may be of another day.
+      const said = sources.get(entry.message);
       const before = entry.action === "update" ? shown.get(entry.id) : undefined;
       const target = before && getMemory(db, user.id, before.id);
-      if (before && target && target.scope === "user" && target.ownerUserId === user.id) {
+      const updating = before && target && target.scope === "user" && target.ownerUserId === user.id;
+      // Dates are added to new text only, never as a change of their own; times already in the memory keep theirs.
+      const content =
+        entry.content.normalize("NFC") === target?.content
+          ? target.content
+          : resolveDates(entry.content, {
+              now: said,
+              timeZone: user.timeZone,
+              locale: user.locale,
+              before: updating ? target.content : undefined,
+            });
+      if (updating) {
         const changed =
           target.content !== before.content ||
           target.tags.join("\n") !== before.tags.join("\n") ||
@@ -301,7 +315,7 @@ export function createExtractor(db: Database, options: ExtractorOptions) {
           user.id,
           target.id,
           {
-            content: entry.content,
+            content,
             // No tags keeps the memory's tags.
             ...(tags.length > 0 && { tags }),
             // Only ever marks a memory sensitive, never the reverse.
@@ -310,7 +324,7 @@ export function createExtractor(db: Database, options: ExtractorOptions) {
             suggestedScope:
               target.sensitive || entry.sensitive
                 ? null
-                : entry.content.normalize("NFC") === target.content
+                : content === target.content
                   ? target.suggestedScope
                   : family
                     ? "family"
@@ -319,19 +333,19 @@ export function createExtractor(db: Database, options: ExtractorOptions) {
           },
           now,
         );
-        known.add(same(entry.content));
+        known.add(same(content));
         counts.updated++;
         continue;
       }
-      if (known.has(same(entry.content))) continue;
-      known.add(same(entry.content));
+      if (known.has(same(entry.content)) || known.has(same(content))) continue;
+      known.add(same(content));
       createMemory(
         db,
         user.id,
         {
           scope: family && options.autoFamily ? "family" : "user",
           ...(family && !options.autoFamily && { suggestedScope: "family" as const }),
-          content: entry.content,
+          content,
           tags,
           sensitive: entry.sensitive,
           createdBy: "extractor",

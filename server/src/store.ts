@@ -785,11 +785,14 @@ export function getUserMessage(
   db: Database,
   userId: number,
   id: number,
-): { content: string; modality: Message["modality"]; contextBlock: string | null } | undefined {
+): { content: string; modality: Message["modality"]; contextBlock: string | null; createdAt: number } | undefined {
   return (
     db
-      .query<{ content: string; modality: Message["modality"]; contextBlock: string | null }, [number, number]>(
-        `SELECT m.content, m.modality, m.context_block AS contextBlock FROM messages m JOIN conversations c ON c.id = m.conversation_id
+      .query<
+        { content: string; modality: Message["modality"]; contextBlock: string | null; createdAt: number },
+        [number, number]
+      >(
+        `SELECT m.content, m.modality, m.context_block AS contextBlock, m.created_at AS createdAt FROM messages m JOIN conversations c ON c.id = m.conversation_id
          WHERE m.id = ? AND c.user_id = ? AND m.role = 'user'`,
       )
       .get(id, userId) ?? undefined
@@ -924,6 +927,7 @@ export type ExtractMessage = {
   content: string;
   hasToolCalls: boolean;
   untrusted: boolean;
+  createdAt: number;
 };
 
 /** Up to `limit` messages of the user's conversation after its extraction marker, oldest first. */
@@ -935,7 +939,7 @@ export function messagesToExtract(
 ): ExtractMessage[] {
   return db
     .query<Omit<ExtractMessage, "hasToolCalls" | "untrusted"> & { hasToolCalls: number; untrusted: number }, number[]>(
-      `SELECT m.id, m.role, m.content, m.tool_calls IS NOT NULL AS hasToolCalls, m.untrusted
+      `SELECT m.id, m.role, m.content, m.tool_calls IS NOT NULL AS hasToolCalls, m.untrusted, m.created_at AS createdAt
        FROM messages m JOIN conversations c ON c.id = m.conversation_id
        WHERE m.conversation_id = ? AND c.user_id = ? AND m.id > coalesce(c.extracted_until_message_id, 0)
        ORDER BY m.id LIMIT ?`,
