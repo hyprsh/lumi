@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { ForbiddenError, createUser as insertUser, type User } from "./store.ts";
+import { ForbiddenError, NotFoundError, createUser as insertUser, removeAuthor, type User } from "./store.ts";
 
 const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTVWXYZ23456789";
 const CODE_LENGTH = 10;
@@ -207,18 +207,36 @@ export function createUser(db: Database, adminId: number, user: Omit<User, "id" 
   return insertUser(db, user);
 }
 
+/** What deleting the user removes (private memories, conversations, devices) and keeps (family memories they wrote). */
+export function deletionPreview(
+  db: Database,
+  adminId: number,
+  userId: number,
+): { privateMemories: number; familyMemories: number; conversations: number; devices: number } {
+  requireAdmin(db, adminId);
+  const counts = db
+    .query<{ privateMemories: number; familyMemories: number; conversations: number; devices: number }, number[]>(
+      `SELECT (SELECT count(*) FROM memories WHERE owner_user_id = u.id AND scope = 'user') AS privateMemories,
+         (SELECT count(*) FROM memories WHERE owner_user_id = u.id AND scope = 'family') AS familyMemories,
+         (SELECT count(*) FROM conversations WHERE user_id = u.id) AS conversations,
+         (SELECT count(*) FROM devices WHERE user_id = u.id) AS devices
+       FROM users u WHERE u.id = ?`,
+    )
+    .get(userId);
+  if (!counts) throw new NotFoundError();
+  return counts;
+}
+
 /**
- * Deletes a user with their devices, codes and conversations, and closes their open sockets.
- * Refused for yourself (which also protects the last admin) and for users who still have memories.
+ * Deletes a user with their private memories, devices, codes and conversations, and closes their open sockets. Family
+ * memories they wrote stay without an author. Refused for yourself, which also protects the last admin.
  */
 export function deleteUser(db: Database, adminId: number, userId: number): boolean {
   const deviceIds = db.transaction(() => {
     requireAdmin(db, adminId);
     if (adminId === userId) throw new RuleError("bad_request", "You cannot delete yourself");
-    if (db.query("SELECT 1 FROM memories WHERE owner_user_id = ?").get(userId)) {
-      throw new RuleError("user_has_memories", "The user still has memories");
-    }
     const ids = db.query<{ id: number }, [number]>("SELECT id FROM devices WHERE user_id = ?").all(userId);
+    removeAuthor(db, userId);
     const result = db.query("DELETE FROM users WHERE id = ?").run(userId);
     return result.changes > 0 ? ids.map((row) => row.id) : undefined;
   })();

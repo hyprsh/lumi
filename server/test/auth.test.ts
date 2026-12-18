@@ -143,11 +143,13 @@ describe("users", () => {
     expect(listUsers(db, anna)).toHaveLength(2);
   });
 
-  test("a user with memories is refused, and nothing is deleted", () => {
+  test("a user with memories is deleted with their private memories; their family memory stays", () => {
     createMemory(db, ben, { scope: "user", content: "Mag Tee", createdBy: "user" });
+    const family = createMemory(db, ben, { scope: "family", content: "Tee ist im Schrank", createdBy: "user" });
     const { token } = pair(ben);
-    expect(() => deleteUser(db, anna, ben)).toThrow(expect.objectContaining({ code: "user_has_memories" }));
-    expect(authenticate(db, token, T0)).toBeDefined();
+    expect(deleteUser(db, anna, ben)).toBe(true);
+    expect(authenticate(db, token, T0)).toBeUndefined();
+    expect(db.query("SELECT id, owner_user_id AS owner FROM memories").all()).toEqual([{ id: family.id, owner: null }]);
   });
 
   test("deleting a user removes their devices and codes", () => {

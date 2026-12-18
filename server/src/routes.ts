@@ -7,6 +7,7 @@ import {
   createPairingCode,
   createUser,
   deleteUser,
+  deletionPreview,
   listDevices,
   listUsers,
   pairDevice,
@@ -64,7 +65,7 @@ export class HttpError extends Error {
   }
 }
 
-const STATUS_BY_CODE: Record<string, number> = { bad_request: 400, user_has_memories: 409, reply_running: 409 };
+const STATUS_BY_CODE: Record<string, number> = { bad_request: 400, reply_running: 409 };
 
 export function errorResponse(status: number, code: string, message: string): Response {
   return Response.json({ error: { code, message } }, { status });
@@ -520,9 +521,18 @@ export function createHandler(db: Database, options: Options) {
       /^\/api\/users\/([^/]+)$/,
       "admin",
       ({ auth, params }) => {
-        if (!deleteUser(db, auth.user.id, idParam(params[0]))) throw new NotFoundError();
+        const userId = idParam(params[0]);
+        // The same synchronous step: no reply of theirs runs again between the delete and its end.
+        if (!deleteUser(db, auth.user.id, userId)) throw new NotFoundError();
+        chat.endUser(userId);
         return new Response(null, { status: 204 });
       },
+    ],
+    [
+      "GET",
+      /^\/api\/users\/([^/]+)\/deletion$/,
+      "admin",
+      ({ auth, params }) => Response.json(deletionPreview(db, auth.user.id, idParam(params[0]))),
     ],
     [
       "POST",

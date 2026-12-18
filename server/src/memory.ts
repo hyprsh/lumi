@@ -185,7 +185,8 @@ export function normalizeTags(tags: string[]): string[] {
 
 /**
  * A memory for the app: no embedding, no owner id. `mine` tells if the user owns it; only the owner sees a suggestion.
- * Text and tags are shown as the user spells them, also when a relative wrote them.
+ * `createdBy` is null once its author was deleted (the app shows "former member"). Text and tags are shown as the user
+ * spells them, also when a relative wrote them.
  */
 export function memoryJson(memory: Memory, user: User) {
   return {
@@ -197,7 +198,7 @@ export function memoryJson(memory: Memory, user: User) {
     sensitive: memory.sensitive,
     suggestedScope: memory.ownerUserId === user.id ? memory.suggestedScope : null,
     tags: [...new Set(memory.tags.map((tag) => spell(user, tag)))].sort(),
-    createdBy: memory.createdBy,
+    createdBy: memory.ownerUserId === null ? null : memory.createdBy,
     updatedAt: new Date(memory.updatedAt).toISOString(),
   };
 }
