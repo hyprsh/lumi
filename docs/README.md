@@ -10,7 +10,7 @@
 | [routines.md](routines.md) | Instructions Lumi runs on a schedule and reports on |
 | [tools.md](tools.md) | Tool calling, web search, skills, MCP, prompt-injection rules |
 | [api.md](api.md) | HTTP, SSE and WebSocket contract |
-| [app.md](app.md) | SwiftUI app, mockup notes, localization |
+| [app.md](app.md) | SwiftUI app, mockup notes, structure, HIG rules, localization |
 | [setup.md](setup.md) | Host setup, network, Caddy, accounts |
 
 ## Conventions

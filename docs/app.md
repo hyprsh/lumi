@@ -2,7 +2,7 @@
 
 SwiftUI for iOS 27.0 or later. **The iPhone app comes first.** A macOS app from the same code follows after the family rollout, for macOS 27.3 or later: ActivityKit is native on the Mac from 27.3, so both can share the Live Activity code. Swift 6 concurrency. The project is generated with XcodeGen from `project.yml`.
 
-![Lumi on iPhone, dark: Home, Voice, Chat, Reminders and a routine](assets/mockup-dark.png)
+![Lumi on iPhone, dark: Home, Chats, a chat, Talk, Reminders, a routine, Memories and Profile](assets/mockup-dark.png)
 
 ![Lumi on iPhone, light](assets/mockup-light.png)
 
@@ -11,25 +11,59 @@ The mockup sets the look, not the spec. It is drawn in HTML, so where it differs
 | Mockup | We build |
 |---|---|
 | Hand-drawn bars, lists and menus | Standard SwiftUI bars, tabs, lists and menus |
-| Talk as a round button of its own | A standard tab or bottom accessory, see [Liquid Glass](#liquid-glass) |
+| Talk as a round tinted tab | A standard tab with the prominent role. The system decides its look, see [Liquid Glass](#liquid-glass) |
 | List and reminder cards in chat | Chips with undo first. Interactive cards come in M4 |
-| Routines on Home and in Reminders | From M4 |
+| Family thread in Chats | From M4 |
+| Routines in Reminders and their threads in Chats | From M4 |
 | Reminders tab | From M3 |
 
 ## Structure
 
-The tab bar has at most four elements: **Home**, **Chat**, **Reminders** (from M3) and **Talk**, which starts voice and sits apart as the primary action. **Memories** and **Profile** open from the `…` menu on Home. The later macOS app puts all five sections in a sidebar and makes Talk a toolbar button.
+Everything is in reach of one thumb: the tab bar, a text field above it, and swipe back.
 
-- **Home:** large title with the date, Lumi's one-line briefing, what's up next with check off, and what's new from Lumi: the latest routine report and the most recent chat. Plain list sections, not a widget grid.
-- **Voice:** full screen from Talk or Chat. Orb, live transcript, saved-memory notice, a connection status that doesn't name the chip, and Mute, End and Chat buttons. Voice and text share one conversation.
-- **Chat:** user right, Lumi left, as in Messages. Streaming text, memory chips, sources for web answers, voice button.
+The tab bar has four tabs: **Home**, **Chats**, **Reminders** (from M3) and **Talk**. It stays visible on every screen inside a tab. Only the microphone screen before the first Talk, pairing and a family call cover it.
+
+A text field sits above the tab bar on every tab except Talk. On an overview it reads "Ask Lumi" and starts a new chat with what was typed. In a thread it is the composer.
+
+**Profile** opens from the account button at the top right of Home, **Memories** from a row on Home. The later macOS app puts the sections in a sidebar and makes Talk a toolbar button.
+
+- **Home:** large title with the date, Lumi's one-line briefing, what's up next with check off, and the row to Memories. Plain list sections, not a widget grid.
+- **Chats:** the list of conversations: chats with Lumi, the family thread, and one thread per [routine](routines.md) with its reports. Unread threads have a dot. A button starts a new chat.
+- **Chat:** user right, Lumi left, as in Messages. Streaming text, a chip with Undo for what Lumi saved or changed, sources for web answers. Before deleting, Lumi shows what will be gone, with Cancel and a delete button that names the thing.
+- **Talk:** Lumi listens while this tab is open and stops when you leave it, so there is no End button. Orb, state as text, live transcript, saved-memory notice with Undo, a connection status that doesn't name the chip, and Mute and Chat buttons. Voice and text share one conversation.
+- **Reminders:** `Family | Private` control, what's due today and next, lists, and [routines](routines.md). A list opens with its items and check off. A routine opens with its schedule, recent reports, Run Now and Pause.
 - **Memories:** large title, search, `Family | Private` control, tag chips for the current scope, inset grouped list, swipe to edit or delete.
-- **Reminders:** lists, due dates, check off, who it's for. Also [routines](routines.md), with schedule, recent reports, pause and run now.
-- **Profile:** name, language, voice, paired devices, server status. Admins also manage users.
+- **Profile:** name, language, voice, notifications, paired devices, server status. Admins also manage users.
+
+## Human Interface Guidelines
+
+The app follows Apple's [Human Interface Guidelines](https://developer.apple.com/design/human-interface-guidelines). These rules shaped the design. Check every new screen against them.
+
+| Rule | In Lumi |
+|---|---|
+| A [tab bar](https://developer.apple.com/design/human-interface-guidelines/tab-bars) is for navigation, not actions | Talk is a place you go to, not a button that starts something |
+| The tab bar stays visible. Only a modal view covers it | Threads, lists and routines keep the tab bar |
+| Tab icons are filled | SF Symbols in their fill variant |
+| A [pull-down menu](https://developer.apple.com/design/human-interface-guidelines/pull-down-buttons) holds actions and needs about three of them | Profile and Memories are not behind a `…` button |
+| [Color](https://developer.apple.com/design/human-interface-guidelines/color) fills one control per view | Talk, or the one main button of a modal screen. Everything else is plain |
+| Tab labels and content backgrounds don't share a color | Your own chat bubbles are a soft tint, not the accent |
+| Contrast is at least 4.5:1, or 3:1 from 18 pt or in bold ([accessibility](https://developer.apple.com/design/human-interface-guidelines/accessibility)) | See the accent values below |
+| A control's hit area is at least 44 × 44 pt ([buttons](https://developer.apple.com/design/human-interface-guidelines/buttons)) | Also check circles, chips and small icon buttons |
+| System text styles, nothing under 11 pt ([typography](https://developer.apple.com/design/human-interface-guidelines/typography)) | All text follows Dynamic Type |
+| A button label is a verb in title case. One or two prominent buttons per view | "Run Now", "Pair New Device" |
+| A destructive button is never the prominent one and comes with Cancel ([alerts](https://developer.apple.com/design/human-interface-guidelines/alerts)) | "Cancel" next to "Delete List", never "Yes" and "No" |
+| Every gesture also has a button | Back next to swipe back. What a swipe on a row does is also in its detail view |
+| [AI](https://developer.apple.com/design/human-interface-guidelines/generative-ai): say it is AI and can be wrong, ask before significant actions, put undo next to the result | "Lumi is an AI and can make mistakes." on the welcome screen and in every thread, the delete confirmation, the Undo chips |
+| A [notification](https://developer.apple.com/design/human-interface-guidelines/notifications) has no action that only opens the app, and its title is not the app name | The actions are in [reminders.md](reminders.md#notifications) |
+| Ask for a [permission](https://developer.apple.com/design/human-interface-guidelines/privacy) when the feature is first used. A screen before the system prompt has one button | The microphone is asked for at the first Talk, after one screen with "Continue" |
+
+**Accent:** a soft rose-orange. As a fill `#FFA18C` with `#3A1108` on it. As text `#A63B26` in light and `#FFA98F` in dark, which keeps 4.5:1.
 
 ## Liquid Glass
 
-Standard bars, tabs, sheets and toolbars [get the material automatically](https://developer.apple.com/documentation/technologyoverviews/adopting-liquid-glass). Use `.glassEffect()` inside a `GlassEffectContainer` only for the floating voice controls and status pill. Glass is for controls, never for content. Don't put backgrounds on system bars and don't stack glass on glass. Custom tab bars are not allowed: Talk is a standard tab with the [search role](https://developer.apple.com/documentation/swiftui/tabrole/search), which the system sets apart, or a [bottom accessory](https://developer.apple.com/documentation/swiftui/view/tabviewbottomaccessory(content:)).
+Standard bars, tabs, sheets and toolbars [get the material automatically](https://developer.apple.com/documentation/technologyoverviews/adopting-liquid-glass). Use `.glassEffect()` inside a `GlassEffectContainer` only for the Mute and Chat buttons on Talk and the status pill. Glass is for controls and bars, [never for content](https://developer.apple.com/design/human-interface-guidelines/materials): no glass on bubbles, cards, chips or rows. Don't put backgrounds on system bars and don't stack glass on glass.
+
+Custom tab bars are not allowed. Talk is a standard tab with the [prominent role](https://developer.apple.com/documentation/swiftui/tabrole/prominent), which the system sets apart. The text field above the tab bar is the tab view's [bottom accessory](https://developer.apple.com/documentation/swiftui/view/tabviewbottomaccessory(content:)). Not tried yet: a text field in the accessory that changes with the screen. If that fails, each screen gets its own bar above the tab bar.
 
 Check with Reduce Transparency, Reduce Motion, Increase Contrast, Dynamic Type and VoiceOver. The orb stays still with Reduce Motion, and state is also shown as text.
 
@@ -50,7 +84,7 @@ Every visible string is in a String Catalog from the first commit, in English. G
 | Memories | Gedächtnis |
 | Reminders | Erinnerungen |
 | Family / Private | Familie / Privat |
-| Mute / End / Chat | Stumm / Beenden / Chat |
+| Mute / Chat | Stumm / Chat |
 
 German is informal ("du"). Interface language and conversation language are independent.
 
