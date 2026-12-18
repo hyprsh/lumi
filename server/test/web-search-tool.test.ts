@@ -1,7 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { afterAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { z } from "zod";
-import { createPairingCode, pairDevice } from "../src/auth.ts";
 import { openDatabase } from "../src/db.ts";
 import type { Options } from "../src/routes.ts";
 import { startServer } from "../src/server.ts";
@@ -18,6 +17,7 @@ import { defaultTools, defineTool } from "../src/tools.ts";
 import type { SearchProvider, SearchResult } from "../src/web-search.ts";
 import { startFakeEmbed } from "./fake-embed.ts";
 import { callTools, reply, startFakeLlm } from "./fake-llm.ts";
+import { pairToken } from "./helpers.ts";
 
 let db: Database;
 let llm: ReturnType<typeof startFakeLlm>;
@@ -70,9 +70,7 @@ beforeEach(async () => {
   outcome = () => Promise.resolve([]);
   restart();
   anna = createUser(db, { name: "Anna", role: "admin", locale: "de-DE", timeZone: "Europe/Berlin" }).id;
-  const paired = pairDevice(db, createPairingCode(db, anna, Date.now()).code, "Test", "ios", Date.now());
-  if (!paired) throw new Error("pairing failed");
-  token = paired.token;
+  token = pairToken(db, anna, Date.now());
 });
 afterAll(async () => {
   await server.stop(true);

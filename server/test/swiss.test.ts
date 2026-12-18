@@ -1,5 +1,5 @@
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
-import { createPairingCode, defaultLocale, pairDevice } from "../src/auth.ts";
+import { defaultLocale } from "../src/auth.ts";
 import { openDatabase } from "../src/db.ts";
 import { createExtractor } from "../src/extract.ts";
 import { createMemories } from "../src/memory.ts";
@@ -12,6 +12,7 @@ import type { SearchProvider } from "../src/web-search.ts";
 import { startFakeEmbed } from "./fake-embed.ts";
 import { callTools, reply, startFakeLlm } from "./fake-llm.ts";
 import { startFakeWorker } from "./fake-worker.ts";
+import { pairToken, until } from "./helpers.ts";
 
 const MINUTE = 60_000;
 const SHARP = /[ßẞ]/;
@@ -107,12 +108,7 @@ function setUp(options: Partial<Options> = {}) {
     () => worker.stop(),
     () => server.stop(true),
   );
-  const token = (userId: number) => {
-    const { code } = createPairingCode(db, userId, clock.now);
-    const paired = pairDevice(db, code, "Test", "ios", clock.now);
-    if (!paired) throw new Error("pairing failed");
-    return paired.token;
-  };
+  const token = (userId: number) => pairToken(db, userId, clock.now);
   const call = async (path: string, init: { token: string; method?: string; json?: unknown }) => {
     const headers: Record<string, string> = { Authorization: `Bearer ${init.token}` };
     if (init.json !== undefined) headers["Content-Type"] = "application/json";
@@ -123,11 +119,6 @@ function setUp(options: Partial<Options> = {}) {
     });
   };
   return { clock, llm, worker, db, server, token, call };
-}
-
-async function until(condition: () => boolean, what: string) {
-  for (let i = 0; i < 400 && !condition(); i++) await Bun.sleep(5);
-  if (!condition()) throw new Error(`${what} not reached`);
 }
 
 type Event = { event: string; data: Record<string, unknown> };

@@ -28,10 +28,7 @@ export const vectorOf = (id: number) => {
 export const ids = (memories: Memory[]) => memories.map((m) => m.id);
 export const getMemoryRow = (id: number) => db.query("SELECT content, scope FROM memories WHERE id = ?").get(id);
 
-export async function until(condition: () => boolean) {
-  for (let i = 0; i < 400 && !condition(); i++) await Bun.sleep(5);
-  if (!condition()) throw new Error("condition not reached");
-}
+export { until } from "./helpers.ts";
 
 export function service(
   options: {
