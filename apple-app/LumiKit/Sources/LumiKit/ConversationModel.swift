@@ -3,7 +3,7 @@ import Observation
 
 /// A memory a turn saved or changed, shown under the user's message with change and undo (docs/memory.md).
 public struct MemoryChip: Identifiable, Equatable, Sendable {
-    public enum Action: Sendable {
+    public enum Action: String, Sendable {
         case saved, updated, shared, deleted
     }
 
@@ -106,7 +106,8 @@ public struct ChatEntry: Identifiable, Equatable, Sendable {
         interrupted = message.interrupted
         memories = message.memories.map {
             var chip = MemoryChip(
-                id: "m\(message.id)/\($0.id)", memoryId: $0.id, action: .saved, scope: $0.scope, content: $0.content)
+                id: "m\(message.id)/\($0.id)", memoryId: $0.id,
+                action: $0.action.flatMap(MemoryChip.Action.init) ?? .saved, scope: $0.scope, content: $0.content)
             chip.isFromHistory = true
             return chip
         }
@@ -385,7 +386,8 @@ public final class ConversationModel: MemoryChipHost {
             updateEntry(turn.entryID) { $0.add(change) }
             reply.confirmations.noteSaved(change)
         case .sources(let sources):
-            reply.sources.append(sources)
+            // Attaching replays the sources so far (an older server does not): each shows once.
+            if !reply.sources.contains(sources) { reply.sources.append(sources) }
         case .done(let messageId, let finishReason):
             finish(messageId: messageId, cancelled: finishReason == "cancelled")
         case .error(let code, _):

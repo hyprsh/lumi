@@ -42,6 +42,8 @@ public struct ChatMessage: Decodable, Identifiable, Equatable, Sendable {
         public let id: Int
         public let scope: MemoryScope
         public let content: String
+        /// What the message did to it last: `saved`, `updated` or `shared`. An older server names none.
+        public let action: String?
     }
 
     public let id: Int

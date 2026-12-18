@@ -627,6 +627,36 @@ struct ConversationModelTests {
         }
     }
 
+    // Since the server replays the sources on attach, they must not double (docs/api.md#chat-stream).
+    @Test func sourcesReplayedOnAttachAreShownOnce() async throws {
+        let sources = ("sources", #"{"query":"plums","items":[{"title":"Plums","url":"https://example.org/p"}]}"#)
+        let server = server([
+            stream([start, delta("Eins, "), sources]),
+            stream([start, delta("Eins, "), sources, delta("zwei."), done()]),
+        ])
+        let model = ConversationModel(device: device(server))
+        model.draft = "Plums"
+        model.send()
+        await model.streamTask?.value
+        model.retry()
+        await model.streamTask?.value
+        #expect(model.entries[1].sources.map(\.query) == ["plums"])
+    }
+
+    @Test func aChipFromHistorySaysWhatTheMessageDid() throws {
+        func actions(_ memories: String) throws -> [MemoryChip.Action] {
+            let json =
+                #"{"id":40,"role":"user","modality":"text","content":"Ben","interrupted":false,"#
+                + #""createdAt":"2026-12-18T09:30:00.000Z","memories":[\#(memories)]}"#
+            return try ChatEntry(APIClient.decoder.decode(ChatMessage.self, from: Data(json.utf8))).memories.map(
+                \.action)
+        }
+        let memory = #""id":5,"scope":"family","content":"Ben likes cake""#
+        #expect(try actions(#"{\#(memory),"action":"updated"},{\#(memory),"action":"shared"}"#) == [.updated, .shared])
+        // An older server names no action, and an action this build does not know reads as saved.
+        #expect(try actions(#"{\#(memory)},{\#(memory),"action":"merged"}"#) == [.saved, .saved])
+    }
+
     // A chip from history may stand for a memory saved weeks ago, or the family's: only its text can change here.
     @Test func aChipFromHistoryCanOnlyBeEdited() async throws {
         let server = memoryServer()

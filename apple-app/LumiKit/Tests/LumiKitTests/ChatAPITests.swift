@@ -49,7 +49,10 @@ struct ChatAPITests {
         }
         let messages = try await api.messages(in: 3, before: 60, limit: 50)
         #expect(messages.map(\.role) == [.user, .assistant])
-        #expect(messages[0].memories == [ChatMessage.SavedMemory(id: 5, scope: .user, content: "Ben likes apple cake")])
+        #expect(
+            messages[0].memories == [
+                ChatMessage.SavedMemory(id: 5, scope: .user, content: "Ben likes apple cake", action: nil)
+            ])
         #expect(messages[1].interrupted)
         let url = try #require(StubProtocol.requests(to: api.baseURL).first?.url)
         #expect(url.path() == "/api/conversations/3/messages")
