@@ -124,8 +124,8 @@ function until<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
 }
 
 /**
- * The one address to connect to: the literal, or the first address of the name, resolved once. Refused if any address
- * of the name is not public, so the name can't point somewhere else on a second try.
+ * The addresses to connect to: the literal, or the addresses of the name, resolved once, IPv4 first. Refused if any
+ * address of the name is not public, so the name can't point somewhere else on a second try.
  */
 async function pin(
   url: URL,
@@ -136,7 +136,7 @@ async function pin(
   const host = url.hostname.startsWith("[") ? url.hostname.slice(1, -1) : url.hostname;
   if (isIP(host)) {
     if (!isPublic(host)) throw refused("address");
-    return { address: host, literal: true };
+    return { addresses: [host], literal: true };
   }
   let addresses: string[];
   try {
@@ -145,10 +145,13 @@ async function pin(
     if (signal.aborted) throw error;
     throw new FetchError("dns", "The page could not be loaded.");
   }
-  const [first] = addresses;
-  if (first === undefined) throw new FetchError("dns", "The page could not be loaded.");
+  if (addresses.length === 0) throw new FetchError("dns", "The page could not be loaded.");
   if (!addresses.every(isPublic)) throw refused("address");
-  return { address: first, literal: false };
+  // Many home networks have no IPv6 route, and a name's IPv6 addresses often come first.
+  return {
+    addresses: [...addresses].sort((a, b) => Number(a.includes(":")) - Number(b.includes(":"))),
+    literal: false,
+  };
 }
 
 /** The body, read at most `max` bytes after decompression. */
@@ -217,18 +220,28 @@ export async function fetchPage(raw: string, options: FetchOptions = {}): Promis
   try {
     let url = target(raw);
     for (let redirects = 0; ; redirects++) {
-      const { address, literal } = await pin(url, lookup, isPublic, signal);
+      const { addresses, literal } = await pin(url, lookup, isPublic, signal);
       const protocol = url.protocol as "http:" | "https:";
-      const host = address.includes(":") ? `[${address}]` : address;
-      const response = await fetch(`${protocol}//${host}:${ports[protocol]}${url.pathname}${url.search}`, {
-        headers: { Host: url.host, "User-Agent": USER_AGENT, Accept: ACCEPT },
-        redirect: "manual",
-        signal,
-        proxy: false,
-        keepalive: false,
-        // The certificate is verified against the original name.
-        tls: { ...(literal ? {} : { serverName: url.hostname }), ...(ca ? { ca } : {}) },
-      });
+      let response: Response | undefined;
+      // Each checked address in turn, until one answers.
+      for (const [i, address] of addresses.entries()) {
+        const host = address.includes(":") ? `[${address}]` : address;
+        try {
+          response = await fetch(`${protocol}//${host}:${ports[protocol]}${url.pathname}${url.search}`, {
+            headers: { Host: url.host, "User-Agent": USER_AGENT, Accept: ACCEPT },
+            redirect: "manual",
+            signal,
+            proxy: false,
+            keepalive: false,
+            // The certificate is verified against the original name.
+            tls: { ...(literal ? {} : { serverName: url.hostname }), ...(ca ? { ca } : {}) },
+          });
+          break;
+        } catch (error) {
+          if (signal.aborted || i === addresses.length - 1) throw error;
+        }
+      }
+      if (!response) throw new FetchError("network", "The page could not be loaded.");
       if (REDIRECTS.has(response.status) && response.headers.has("location")) {
         void response.body?.cancel();
         if (redirects >= maxRedirects) throw new FetchError("redirects", "Too many redirects.");

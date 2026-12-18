@@ -268,6 +268,25 @@ describe("the connection goes to the checked address", () => {
     expect(hits).toEqual([expect.objectContaining({ host: "lumi.test", path: "/seite?x=1" }) as Hit]);
   });
 
+  test("an address that cannot be reached is skipped: IPv4 is tried first, then the name's other checked addresses", async () => {
+    // Seen live: a name with IPv6 addresses first, on a network without an IPv6 route, failed for every page.
+    const loopback = (ip: string) => ip === "::1" || ip === "127.0.0.1";
+    const from = (server: { port?: number }, ...addresses: string[]) =>
+      at(server, { lookup: () => Promise.resolve(addresses), isPublic: loopback });
+    const v4 = serve(() => html("<p>Über IPv4</p>"));
+    // A second server on the same port, on the IPv6 loopback only.
+    const v6 = Bun.serve({ hostname: "::1", port: v4.port, fetch: () => html("<p>Über IPv6</p>") });
+    servers.push(v6);
+    // Both answer: IPv4 wins, whatever the order of the DNS answer.
+    expect((await fetchPage("http://lumi.test/a", from(v4, "::1", "127.0.0.1"))).text).toBe("Über IPv4");
+    // IPv4 is gone: the IPv6 address is tried next.
+    await v4.stop(true);
+    expect((await fetchPage("http://lumi.test/b", from(v6, "::1", "127.0.0.1"))).text).toBe("Über IPv6");
+    // Nothing answers: one fixed error.
+    await v6.stop(true);
+    expect((await failure(fetchPage("http://lumi.test/c", from(v6, "::1", "127.0.0.1")))).code).toBe("network");
+  });
+
   test("HTTPS keeps the TLS name and verifies the certificate against the original name", async () => {
     const server = serve(() => html("<p>Sicher</p>"), { cert: CERT, key: KEY });
     const page = await fetchPage("https://lumi.test/s", at(server, { ca: CERT }));
