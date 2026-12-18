@@ -99,6 +99,5 @@ for (const item of set.cases) {
   );
   for (const row of added) console.log(`       + [${row.sensitive ? "sensitive" : "-"}] ${row.content}`);
   for (const row of updated) console.log(`       ~ #${row.id} [${row.sensitive ? "sensitive" : "-"}] ${row.content}`);
-  db.close();
 }
 console.log(`model ${model}: ${passed}/${set.cases.length} cases as expected`);
