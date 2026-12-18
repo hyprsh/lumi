@@ -6,7 +6,14 @@ import type { Options } from "../src/routes.ts";
 import { startServer } from "../src/server.ts";
 import { createMemory, createUser, updateMemory, deleteMemory, removeAuthor } from "../src/store.ts";
 import { renderMessages } from "../src/prompt.ts";
-import { defaultTools, defineTool, searchConversations, type Tool, type ToolContext } from "../src/tools.ts";
+import {
+  defaultTools,
+  defineTool,
+  searchConversations,
+  updateMemoryTool,
+  type Tool,
+  type ToolContext,
+} from "../src/tools.ts";
 import { z } from "zod";
 import { callTools, gate, reply, startFakeLlm, type LlmMessage, type LlmRequest, type ToolCall } from "./fake-llm.ts";
 import { startFakeEmbed } from "./fake-embed.ts";
@@ -2021,6 +2028,74 @@ test("save_memory with scope family, switch off: asks first with the exact text 
     { content: long, scope: "user" },
     { content: long, scope: "family" },
   ]);
+});
+
+test("save_memory and update_memory add the date as of the user's message, also when the answer comes after midnight", async () => {
+  // Asked at 23:59 on Friday, 15 January 2027 in Berlin, answered at 00:01.
+  clock = Date.parse("2027-01-15T23:59:00+01:00");
+  const family = (content: string) => callTools({ name: "save_memory", args: { content, scope: "family" } });
+  llm.script(family("Der Schornsteinfeger kommt morgen"), reply("Gespeichert."));
+  const stream = sse(await chat(annaToken, { text: "Merk dir das für die Familie" }));
+  const confirm = await stream.until("confirm");
+  const resolved = "Der Schornsteinfeger kommt morgen (16.01.2027)";
+  expect(confirm.data).toMatchObject({ summary: `Save memory (family): "${resolved}"` });
+  clock += 2 * 60_000;
+  await answer(confirm.data.confirmationId as string, true);
+  const events = await stream.rest();
+  expect(events.filter((e) => e.event === "memory").map((e) => (e.data.memory as Row).content)).toEqual([resolved]);
+  expect(rows("SELECT content, scope FROM memories")).toEqual([{ content: resolved, scope: "family" }]);
+
+  // A no after midnight saves the private copy with the same date.
+  clock = Date.parse("2027-01-16T23:59:00+01:00");
+  llm.script(family("Oma kommt übermorgen"));
+  const declined = sse(await chat(annaToken, { text: "Merk dir das auch" }));
+  const second = await declined.until("confirm");
+  clock += 2 * 60_000;
+  await answer(second.data.confirmationId as string, false);
+  await declined.rest();
+  expect(rows("SELECT content, scope FROM memories WHERE id > 1")).toEqual([
+    { content: "Oma kommt übermorgen (18.01.2027)", scope: "user" },
+  ]);
+
+  const own = createMemory(db, anna, { scope: "user", content: "Anna geht zum Zahnarzt.", createdBy: "user" });
+  // An older memory written before dates were added: its unchanged text gets none.
+  const old = createMemory(db, anna, { scope: "user", content: "Juna fährt morgen Rad.", createdBy: "user" });
+  // A time already in the memory keeps its date; a new one gets the date of this message, Sunday 17 January.
+  const dated = createMemory(db, anna, {
+    scope: "user",
+    content: "Pelle muss morgen (16.01.2027) zum Tierarzt.",
+    createdBy: "user",
+  });
+  llm.script(
+    callTools(
+      { name: "update_memory", args: { id: own.id, content: "Anna geht morgen zum Zahnarzt." } },
+      { name: "update_memory", args: { id: old.id, content: "Juna fährt morgen Rad." } },
+      {
+        name: "update_memory",
+        args: { id: dated.id, content: "Pelle muss morgen zum Tierarzt, übermorgen zur Impfung." },
+      },
+    ),
+    reply("Geändert."),
+  );
+  await turn(annaToken, { text: "Ich gehe morgen zum Zahnarzt" });
+  expect(rows("SELECT content FROM memories WHERE id > 2 ORDER BY id")).toEqual([
+    { content: "Anna geht morgen (18.01.2027) zum Zahnarzt." },
+    { content: "Juna fährt morgen Rad." },
+    { content: "Pelle muss morgen (16.01.2027) zum Tierarzt, übermorgen (19.01.2027) zur Impfung." },
+  ]);
+});
+
+test("update_memory without a user message dates nothing new but keeps the memory's dates", () => {
+  const dated = createMemory(db, anna, {
+    scope: "user",
+    content: "Pelle muss morgen (16.01.2027) zum Tierarzt.",
+    createdBy: "user",
+  });
+  const ctx = { db, user: { id: anna, timeZone: "Europe/Berlin", locale: "de-DE" }, userMessageId: 0 } as never;
+  const content = "Pelle muss morgen zum Tierarzt, übermorgen auch.";
+  expect(updateMemoryTool.question?.({ id: dated.id, content }, ctx, "de")).toBe(
+    "Soll ich das ändern zu: Pelle muss morgen (16.01.2027) zum Tierarzt, übermorgen auch?",
+  );
 });
 
 const FAMILY_SAVE = {

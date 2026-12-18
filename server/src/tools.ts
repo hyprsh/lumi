@@ -1,6 +1,7 @@
 // Tools the model can call. The server runs them; see docs/tools.md for the confirmation rule.
 import type { Database } from "bun:sqlite";
 import { z } from "zod";
+import { resolveDates } from "./dates.ts";
 import { memoryJson, memoryLine, normalizeTags, type Memories } from "./memory.ts";
 import {
   ForbiddenError,
@@ -10,6 +11,7 @@ import {
   fetchSources,
   getMemories,
   getMemory,
+  getUserMessage,
   memoriesShownIn,
   searchMessages,
   updateMemory,
@@ -137,6 +139,15 @@ const ask = (lang: "de" | "en", de: string, en: string, text?: string) => {
   const what = text?.replace(/[\s.!?…]+$/u, "");
   return `${lang === "de" ? de : en}${what ? `: ${what}` : ""}?`;
 };
+/**
+ * The text a tool writes, with the date added to relative times as of the user's message, so a confirmation answered
+ * after midnight still saves what it showed. A memory's unchanged text gets none, and its earlier times keep theirs.
+ */
+function written(ctx: ToolContext, content: string, before?: string) {
+  if (content.normalize("NFC") === before) return before;
+  const now = getUserMessage(ctx.db, ctx.user.id, ctx.userMessageId)?.createdAt;
+  return resolveDates(content, { now, timeZone: ctx.user.timeZone, locale: ctx.user.locale, before });
+}
 const memoryId = z.number().int().positive().describe("The memory's id");
 const memoryEvent = (ctx: ToolContext, memory: Memory | { id: number }, action: string) =>
   ctx.publish("memory", {
@@ -183,15 +194,16 @@ export const saveMemory = defineTool({
   confirm: ({ scope, sensitive }, ctx) => scope === "family" && !sensitive && !ctx.autoFamily,
   // Sensitive memories are always saved privately.
   safeWithoutAsking: ({ scope, sensitive }) => scope === "user" || (sensitive ?? false),
-  summary: ({ content, scope, tags, sensitive }) => {
-    if (sensitive || scope === "user") return `Save memory (user): "${clip(content)}"`;
+  summary: ({ content, scope, tags, sensitive }, ctx) => {
+    const text = written(ctx, content);
+    if (sensitive || scope === "user") return `Save memory (user): "${clip(text)}"`;
     const shown = normalizeTags(tags ?? []);
-    return `Save memory (family): "${content}"${shown.length > 0 ? ` (tags: ${shown.join(", ")})` : ""}`;
+    return `Save memory (family): "${text}"${shown.length > 0 ? ` (tags: ${shown.join(", ")})` : ""}`;
   },
-  question: ({ content, scope, sensitive }, _, lang) =>
+  question: ({ content, scope, sensitive }, ctx, lang) =>
     scope === "family" && !sensitive
-      ? ask(lang, "Soll ich für die Familie speichern", "Should I save for the family", content)
-      : ask(lang, "Soll ich mir merken", "Should I remember", content),
+      ? ask(lang, "Soll ich für die Familie speichern", "Should I save for the family", written(ctx, content))
+      : ask(lang, "Soll ich mir merken", "Should I remember", written(ctx, content)),
   // A no to the family question means "not for the family", not "do not remember": saved for the user alone.
   declined: (ctx, args) => `The user declined to share it with the family. ${save(ctx, { ...args, scope: "user" })}`,
   run: (ctx, args) => save(ctx, args),
@@ -210,7 +222,7 @@ function save(
     ctx.db,
     ctx.user.id,
     {
-      content,
+      content: written(ctx, content),
       // Sensitive memories are always private; only the owner can share them later.
       scope: sensitive ? "user" : scope,
       tags: normalizeTags(tags ?? []),
@@ -234,21 +246,28 @@ export const updateMemoryTool = defineTool({
   confirm: ({ id }, ctx) => !ctx.autoFamily && getMemory(ctx.db, ctx.user.id, id)?.scope === "family",
   safeWithoutAsking: ({ id }, ctx) => owned(ctx, id)?.scope === "user",
   state: memoryState,
-  summary: ({ id, content }, ctx) => {
+  summary: ({ id, content: said }, ctx) => {
     const memory = getMemory(ctx.db, ctx.user.id, id);
     if (!memory) return NOT_FOUND;
+    const content = written(ctx, said, memory.content);
     if (memory.scope === "family" && !ctx.autoFamily) {
       const tags = memory.tags.length > 0 ? ` (tags: ${memory.tags.join(", ")})` : "";
       return `Update memory #${id}: "${clip(memory.content)}" → "${content}"${tags}`;
     }
     return `Update memory #${id}: "${clip(memory.content)}" → "${clip(content)}"`;
   },
-  question: ({ content }, _, lang) => ask(lang, "Soll ich das ändern zu", "Should I change it to", content),
+  question: ({ id, content }, ctx, lang) =>
+    ask(
+      lang,
+      "Soll ich das ändern zu",
+      "Should I change it to",
+      written(ctx, content, getMemory(ctx.db, ctx.user.id, id)?.content),
+    ),
   run: (ctx, { id, content }) => {
     const before = getMemory(ctx.db, ctx.user.id, id)?.content;
     let memory: Memory;
     try {
-      memory = updateMemory(ctx.db, ctx.user.id, id, { content }, ctx.clock());
+      memory = updateMemory(ctx.db, ctx.user.id, id, { content: written(ctx, content, before) }, ctx.clock());
     } catch (error) {
       if (error instanceof NotFoundError) return NOT_FOUND;
       throw error;

@@ -255,6 +255,99 @@ test("update changes the user's own private memory without a second row, and may
   ]);
 });
 
+test("a relative time gets the date of the day its message was written, in adds and updates", async () => {
+  const pelle = createMemory(db, anna, { scope: "user", content: "Pelle frisst Nassfutter.", createdBy: "user" });
+  const juna = createMemory(db, anna, {
+    scope: "user",
+    content: "Juna spielt Geige.",
+    tags: ["juna"],
+    createdBy: "user",
+  });
+  const c = conversation();
+  // Friday, 15 January 2027; extracted two days later.
+  const fact = user(c, "Pelle muss morgen zum Tierarzt und frisst ab nächster Woche Trockenfutter. Juna spielt Geige.");
+  clock += 2 * 24 * 60 * MINUTE + MINUTE;
+  const entry = { message: fact, tags: [], sensitive: false };
+  llm.script(
+    answer([
+      { ...entry, action: "add", content: "Pelle muss morgen zum Tierarzt." },
+      { ...entry, action: "update", id: pelle.id, content: "Pelle frisst ab nächster Woche Trockenfutter." },
+      // The same text with new tags: no date is added as a change of its own.
+      { ...entry, action: "update", id: juna.id, content: "Juna spielt Geige.", tags: ["juna", "musik"] },
+    ]),
+  );
+  await extractor().sweep();
+  expect(input()).toContain(`[${fact}] Anna: Pelle muss morgen zum Tierarzt`);
+  expect(input()).not.toMatch(/\d{4}-\d{2}-\d{2}/);
+  expect(memoryRows().map((m) => [m.content, m.tags])).toEqual([
+    ["Pelle frisst ab nächster Woche (Woche ab 18.01.2027) Trockenfutter.", null],
+    ["Juna spielt Geige.", "juna,musik"],
+    ["Pelle muss morgen (16.01.2027) zum Tierarzt.", null],
+  ]);
+});
+
+test("an update keeps the dates the memory had and dates only times new to it", async () => {
+  const vet = createMemory(db, anna, {
+    scope: "user",
+    content: "Pelle muss morgen (16.01.2027) zum Tierarzt.",
+    createdBy: "user",
+  });
+  const bike = createMemory(db, anna, { scope: "user", content: "Juna fährt morgen Rad.", createdBy: "user" });
+  // A day later: Saturday, 16 January 2027.
+  clock += 24 * 60 * MINUTE;
+  const c = conversation();
+  const fact = user(c, "Juna kommt mit zum Tierarzt, und übermorgen fährt sie mit Helm.");
+  clock += MINUTE;
+  const entry = { action: "update", message: fact, tags: [], sensitive: false };
+  llm.script(
+    answer([
+      // The model dropped the parentheses: the old date comes back, not the next day's.
+      { ...entry, id: vet.id, content: "Pelle muss morgen zum Tierarzt, Juna kommt mit." },
+      { ...entry, id: bike.id, content: "Juna fährt morgen Rad, übermorgen mit Helm." },
+    ]),
+  );
+  await extractor().sweep();
+  expect(memoryRows().map((m) => m.content)).toEqual([
+    "Pelle muss morgen (16.01.2027) zum Tierarzt, Juna kommt mit.",
+    "Juna fährt morgen Rad, übermorgen (18.01.2027) mit Helm.",
+  ]);
+});
+
+test("a fact naming no user line of the batch gets no new dates; an update keeps the old ones", async () => {
+  const vet = createMemory(db, anna, {
+    scope: "user",
+    content: "Pelle muss morgen (16.01.2027) zum Tierarzt.",
+    createdBy: "user",
+  });
+  const c = conversation();
+  user(c, "Pelle muss morgen zum Tierarzt, Juna muss übermorgen zum Zahnarzt.");
+  clock += MINUTE;
+  const entry = { message: 9999, tags: [], sensitive: false };
+  llm.script(
+    answer([
+      { ...entry, action: "add", content: "Juna muss übermorgen zum Zahnarzt." },
+      { ...entry, action: "update", id: vet.id, content: "Pelle muss morgen zum Tierarzt, übermorgen auch." },
+    ]),
+  );
+  await extractor().sweep();
+  expect(memoryRows().map((m) => m.content)).toEqual([
+    "Pelle muss morgen (16.01.2027) zum Tierarzt, übermorgen auch.",
+    "Juna muss übermorgen zum Zahnarzt.",
+  ]);
+});
+
+test("an add that repeats a memory once its date is added is not saved again", async () => {
+  createMemory(db, anna, { scope: "user", content: "Pelle muss morgen (16.01.2027) zum Tierarzt.", createdBy: "user" });
+  const c = conversation();
+  const fact = user(c, "Pelle muss morgen zum Tierarzt.");
+  clock += MINUTE;
+  llm.script(
+    answer([{ action: "add", message: fact, content: "Pelle muss morgen zum Tierarzt.", tags: [], sensitive: false }]),
+  );
+  await extractor().sweep();
+  expect(memoryRows()).toHaveLength(1);
+});
+
 test("update naming a family memory, someone else's memory or an unknown id never changes that memory", async () => {
   const family = createMemory(db, anna, { scope: "family", content: "Der Hund heißt Bruno.", createdBy: "user" });
   const bens = createMemory(db, ben, { scope: "user", content: "Ben hat einen Hund namens Rex.", createdBy: "user" });
