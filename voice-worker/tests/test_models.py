@@ -139,7 +139,12 @@ def test_sentences_give_one_transcript_each(host: Host):
             waits = []
             for lang, text in SENTENCES:
                 events, wait = await turns(ws, host.say(text, lang))
-                assert [e["type"] for e in events] == ["speech.started", "speech.stopped", "transcript"], events
+                assert [e["type"] for e in events] == [
+                    "speech.started",
+                    "speech.sustained",
+                    "speech.stopped",
+                    "transcript",
+                ], events
                 (heard,) = transcripts(events)
                 assert len(words(heard) & words(text)) >= len(words(text)) // 2, (text, heard)
                 waits.append(wait)
@@ -285,7 +290,7 @@ def test_speech_is_detected_while_audio_is_synthesised(host: Host):
                     elif message["type"] != "segment.done":
                         seen.append(message["type"])
                 await sender
-                assert seen[:3] == ["speech.started", "speech.stopped", "transcript"], seen
+                assert seen[:4] == ["speech.started", "speech.sustained", "speech.stopped", "transcript"], seen
                 tries += audio_after_transcript > 0  # TTS was still running when the turn was reported
             print(f"\nspeech reported while TTS ran: {tries} of 4 tries")
             assert tries == 4
