@@ -127,6 +127,15 @@ public final class TalkModel: MemoryChipHost {
     public private(set) var level = 0.0
     /// A memory chip action that failed, for the screen to show.
     public var error: (any Error)?
+    /// When what the face reacts to happened in this session.
+    public private(set) var faceMoments = FaceMoments()
+
+    /// What the face on Talk shows, without the time.
+    public var face: FaceInput {
+        FaceInput(
+            phase: phase, connection: connection, voiceState: voiceState, isHearing: isHearing, isMuted: isMuted,
+            tool: activity, moments: faceMoments)
+    }
 
     let device: DeviceSession
     private let engine: any VoiceEngine
@@ -221,6 +230,10 @@ public final class TalkModel: MemoryChipHost {
         var replyMeter = LevelMeter(rate: 24_000)
         /// The reply's levels in the order it plays, one per 100 ms.
         var replyLevels: [Double] = []
+        /// The tool call of the running search, so the same call said again is the same search.
+        var searchCall: String?
+        /// The memory of the last change, whose smile an Undo of it ends.
+        var savedMemory: Int?
 
         init(credentials: Credentials) {
             self.credentials = credentials
@@ -258,6 +271,7 @@ public final class TalkModel: MemoryChipHost {
         if conversationId == nil { entries = [] }
         error = nil
         notice = nil
+        faceMoments = FaceMoments()
         phase = .running
         connection = .connecting
         let session = Session(credentials: credentials)
@@ -275,6 +289,7 @@ public final class TalkModel: MemoryChipHost {
     public func setMuted(_ muted: Bool) {
         guard muted != isMuted else { return }
         isMuted = muted
+        faceMoments.quietSince = .now
         if muted, voiceState != .speaking { level = 0 }
         if let session { send(["type": "mute", "muted": muted], session) }
     }
@@ -313,6 +328,7 @@ public final class TalkModel: MemoryChipHost {
         voiceState = nil
         isHearing = false
         activity = nil
+        faceMoments.search = nil
         level = 0
         endQuestions()
     }
@@ -321,6 +337,7 @@ public final class TalkModel: MemoryChipHost {
 
     private func handle(_ event: VoiceSocket.Event, of socket: any VoiceConnection, in session: Session) {
         guard self.session === session, session.socket === socket else { return }
+        if case .frame(.binary) = event {} else { faceMoments.quietSince = .now }
         switch event {
         case .state(.connecting):
             if connection != .connecting { connection = .reconnecting }
@@ -363,6 +380,8 @@ public final class TalkModel: MemoryChipHost {
         session.currentResponse = nil
         session.waitingCall = nil
         session.interimEntry = nil
+        session.searchCall = nil
+        faceMoments.search = nil
         stopReplyLevel(session)
         engine.forgetResponses()
         voiceState = nil
@@ -384,12 +403,21 @@ public final class TalkModel: MemoryChipHost {
             connection = .connected
             session.replyMeter = LevelMeter(rate: rate)
             if isMuted { send(["type": "mute", "muted": true], session) }
-            if session.engineRate == nil { startEngine(rate, session) }
+            if session.engineRate == nil {
+                stampExtra(\.ready)
+                startEngine(rate, session)
+            }
         case .state(let state):
             if voiceState == .speaking, state != .speaking { stopReplyLevel(session) }
             voiceState = state
         case .speechStarted:
+            if voiceState == .thinking || voiceState == .speaking { faceMoments.interrupted = .now }
             isHearing = true
+            // An extra that plays, or the trip around the globe, would go on in the middle of Hearing: they end.
+            faceMoments.search = nil
+            faceMoments.ready = nil
+            faceMoments.declined = nil
+            faceMoments.undone = nil
         case .speechStopped:
             isHearing = false
         case .transcript(let text, let final):
@@ -403,13 +431,13 @@ public final class TalkModel: MemoryChipHost {
         case .responseStart(let response):
             session.currentResponse = response
         case .responseText(let response, let text):
-            activity = nil
+            endTool(session)
             updateReply(response, session) { $0.text += ($0.text.isEmpty ? "" : " ") + text }
         case .responseEnd(let response):
-            activity = nil
+            endTool(session)
             pollPlayback(response, session)
         case .speechCancel(let response):
-            activity = nil
+            endTool(session)
             session.polls.removeValue(forKey: response)?.cancel()
             stopReplyLevel(session)
             if let playedMs = engine.dropPlayback(response: response) { report(response, playedMs, false, session) }
@@ -418,11 +446,21 @@ public final class TalkModel: MemoryChipHost {
             }
         case .chat(.tool(let id, let name, let status)):
             switch status {
-            case "running": activity = name
+            case "running":
+                if !FaceExpression.searchTools.contains(name) {
+                    endTool(session)
+                } else if session.searchCall != id {
+                    session.searchCall = id
+                    faceMoments.search = .now
+                }
+                activity = name
             case "waiting":
                 session.waitingCall = id
-                activity = nil
-            default: activity = nil
+                endTool(session)
+            default:
+                endTool(session)
+                if status == "error" { faceMoments.confused = .now }
+                if status == "declined" { stampExtra(\.declined) }
             }
             for entryIndex in entries.indices {
                 for index in entries[entryIndex].confirmations.indices
@@ -441,6 +479,8 @@ public final class TalkModel: MemoryChipHost {
         case .chat(.memory(let change)):
             // Proof of a real write, also while muted (docs/voice.md#save-sound).
             engine.playSound(SaveSound(change))
+            faceMoments.saved = .now
+            session.savedMemory = change.memoryId
             for index in entries.indices { entries[index].confirmations.noteSaved(change) }
             // On the user's last line of this session, or on a line of its own: never on an earlier session's.
             if entries.lastIndex(where: { $0.role == .user && session.userLines.contains($0.id) }) == nil {
@@ -456,12 +496,30 @@ public final class TalkModel: MemoryChipHost {
         case .error(let code, _, let fatal):
             guard fatal else {
                 notice = code
+                faceMoments.confused = .now
                 return
             }
             // The server closes the socket next.
             if code == "not_found" { return notFound() }
             end(.failed(code: code))
         }
+    }
+
+    /// A trigger of a one-shot extra counts only if the face may play it now; else it is dropped, not played later.
+    /// The server reports `declined` while it still says `confirming`, and says `thinking` right after.
+    private func stampExtra(_ moment: WritableKeyPath<FaceMoments, Date?>) {
+        let now = Date.now
+        var face = face
+        if moment == \.declined, face.voiceState == .confirming { face.voiceState = .thinking }
+        face.moments[keyPath: moment] = nil
+        if FaceLook(face, at: now).expression.carriesExtras { faceMoments[keyPath: moment] = now }
+    }
+
+    /// No tool runs any more, so no search either.
+    private func endTool(_ session: Session) {
+        activity = nil
+        session.searchCall = nil
+        faceMoments.search = nil
     }
 
     /// The conversation was deleted, maybe on another device: it cannot go on, and the next session starts a new one.
@@ -563,7 +621,7 @@ public final class TalkModel: MemoryChipHost {
         guard self.session === session, session.outbox != nil, !isMuted else { return }
         send(frame: frame, session)
         let levels = session.micMeter.add(frame)
-        if let last = levels.last, voiceState == .listening || voiceState == .confirming { level = last }
+        if let last = levels.last, isHearing || voiceState == .listening || voiceState == .confirming { level = last }
     }
 
     private func send(frame: Data, _ session: Session) {
@@ -598,7 +656,11 @@ public final class TalkModel: MemoryChipHost {
             do { try await sleep(.milliseconds(100)) } catch { return }
             guard self.session === session else { return }
             switch voiceState {
-            case .speaking: level = session.replyLevels.isEmpty ? 0 : session.replyLevels.removeFirst()
+            case .speaking:
+                // The reply plays on while the user is heard, so its levels go on too; the microphone sets the level.
+                let reply = session.replyLevels.isEmpty ? 0 : session.replyLevels.removeFirst()
+                if !isHearing { level = reply }
+            case _ where isHearing: break
             case .listening, .confirming: if isMuted { level = 0 }
             case .thinking, nil: level = 0
             }
@@ -630,7 +692,13 @@ public final class TalkModel: MemoryChipHost {
     }
 
     /// An Undo that would share needs its question: `share(_:)` with the chip's `undoQuestion`.
-    public func undo(_ chip: MemoryChip) async { await undoChip(chip) }
+    public func undo(_ chip: MemoryChip) async {
+        // A wink in place of the save's smile, if the smile is for this memory.
+        if chip.memoryId == session?.savedMemory { faceMoments.saved = nil }
+        stampExtra(\.undone)
+        faceMoments.quietSince = .now
+        await undoChip(chip)
+    }
     /// Shares it, or undoes a change that made it private, once the question was answered with Share.
     public func share(_ question: ShareQuestion) async { await shareChip(question) }
     public func makePrivate(_ chip: MemoryChip) async { await makeChipPrivate(chip) }

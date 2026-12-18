@@ -121,6 +121,13 @@ public enum MemoryChange: Equatable, Sendable {
     /// Shared with the family, or made private again: the memory's scope says which.
     case shared(Memory)
     case deleted(id: Int)
+
+    public var memoryId: Int {
+        switch self {
+        case .saved(let memory), .updated(let memory), .shared(let memory): memory.id
+        case .deleted(let id): id
+        }
+    }
 }
 
 /// One event of the chat stream (docs/api.md#chat-stream).

@@ -15,6 +15,12 @@ struct BrandTests {
         #expect(UIImage(named: "LumiFace") != nil)
     }
 
+    // Talk draws the eyes on the orb without them, at its size.
+    @Test func theOrbWithoutEyesIsInTheAssetCatalog() throws {
+        let orb = try #require(UIImage(named: "LumiOrb"))
+        #expect(orb.size == CGSize(width: 180, height: 180))
+    }
+
     // Talk's symbol is Lumi's face as a template image, so the tab bar tints it like an SF Symbol.
     @Test func theTalkSymbolIsATemplate() throws {
         let symbol = try #require(UIImage(named: "TalkFace"))

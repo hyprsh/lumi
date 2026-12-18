@@ -8,7 +8,7 @@ omitted:
   - section: rounded
     reason: No tokens. System controls bring their shapes; the one shape of our own is the orb, a circle.
   - section: motion
-    reason: No tokens yet. The timings of the orb's face are set when it is built (issue 110).
+    reason: No tokens. The face's poses and timings live in code, carried over from docs/assets/face-expressions.html.
 ---
 
 # Lumi design
@@ -106,9 +106,13 @@ Controls keep the system's shapes. The one shape of our own is the orb, a circle
 
 ## Motion
 
-Nothing in the app moves on its own yet; everything uses the system's transitions.
+Everything uses the system's transitions, except the face on Talk, the one thing that moves on its own.
 
-Planned for Talk (issue 22, the expressions in issue 110): the orb is the one thing that moves on its own. Its eyes show what Lumi is doing, one expression at a time: thirteen for the states of a call, such as waiting, hearing, thinking, searching, speaking and muted, and ten playful extras that play once. Open `docs/assets/face-expressions.html` in a browser to see each one; its script holds the poses and timings. Changes between expressions are movements, never cuts, and blinks have no fixed rhythm. With Reduce Motion the orb shows each expression's still pose, and state is always also shown as text.
+- **Expressions:** the eyes show what Lumi is doing, one at a time: Waiting, Hearing, Thinking, Searching, Working, Speaking, Asking, Saved, Interrupted, Confused, Dizzy, Muted and Asleep. Which one, and when an extra plays, is decided in LumiKit (`FaceLook`) from the voice socket's events, with time passed in, so it is tested; the view only draws it. Its comment holds the precedence when several hold at once: Asleep first, then Muted (also while reconnecting, as the state line says Muted), Dizzy, Interrupted, Hearing, Asking, Confused, Saved, Speaking, Searching, Working, Thinking, Waiting.
+- **Extras** play once over Waiting, Thinking, Searching or Working, never over Hearing, Speaking or Asking: Peekaboo when the call is first ready, Nodding off after 60 s of Waiting without any event, Around the globe when a search runs longer than 6 s (once per search, dropped when the user starts speaking), Eye roll when a tool is declined, Wink when Undo is tapped on a memory chip. A trigger that comes while no extra may play is dropped, and an extra that Hearing interrupts ends: neither is played later from its middle. Over the top, Cross-eyed, Double take, Giggle and Shy need a signal about what was said, which the socket does not send, so only the debug gallery plays them.
+- **Poses and timings** are those of `docs/assets/face-expressions.html`, which the owner approved; open it in a browser to see each one. Dizzy rolls once around, then rests half closed. Saved lasts 1.6 s, Interrupted 0.8 s before Hearing, Confused 2.6 s.
+- Changes between expressions are movements, never cuts: each frame eases towards the new pose. Looking around and blinking have random intervals, never a fixed rhythm. The orb swells with the microphone's level while Hearing and pulses with the reply's while Speaking.
+- **Reduce Motion:** each expression is its still pose, changed without animation; no looking around, blinking, swelling, pulsing or extras. The state is always also shown as text, and the face is hidden from VoiceOver.
 
 ## Voice & Content Strategy
 
@@ -149,7 +153,7 @@ The mark is the orb with a face: a lit ball in dawn colours with two dark eyes t
 - **Icon:** `apple-app/Lumi/AppIcon.icon`, an [Icon Composer](https://developer.apple.com/documentation/Xcode/creating-your-app-icon-using-icon-composer) file. A cream background, the orb as a picture layer and the eyes as an SVG layer. Edit it in Icon Composer. The system adds the glass highlights and shadows. The ball's own shading is painted, which goes against the [guideline](https://developer.apple.com/design/human-interface-guidelines/app-icons) on painted lighting; the owner chose it for the 3D look.
 - **Appearances:** the dark background and the grey values for clear and tinted are `fill-specializations` in `icon.json`. The background has no plain `fill`: with one, `ictool` 27.3 ignored the dark specialization.
 - **Check a change** without a device, in `apple-app/`: `"/Applications/Xcode.app/Contents/Applications/Icon Composer.app/Contents/Executables/ictool" Lumi/AppIcon.icon --export-image --output-file out.png --platform iOS --rendition Default --width 1024 --height 1024 --scale 1`, also with `Dark`, `ClearLight`, `ClearDark`, `TintedLight` and `TintedDark`.
-- **In the app:** the image `LumiFace` on the welcome screen, on Talk and in front of a chat's title (28 pt): the two icon layers without the background, cropped to the orb (the square from 182 to 842 of the 1024 canvas). Make it again when the icon changes. Planned for Talk: the eyes become shapes on the orb so they can move (see Motion).
+- **In the app:** the image `LumiFace` on the welcome screen, on Talk and in front of a chat's title (28 pt): the two icon layers without the background, cropped to the orb (the square from 182 to 842 of the 1024 canvas). On Talk the face is `LumiOrb`, the orb layer alone cropped the same way (180 pt), with the eyes drawn on it as shapes at the icon's position, size and colours, so they can move (see Motion). Make both again when the icon changes.
 - **Wordmark:** "Lumi" in Manrope Bold.
 - The face stands for Lumi wherever Lumi is shown as a party: the welcome screen, the Talk symbol, Talk, a chat's title and the Home briefing. The briefing is not built yet (it comes with Home, issue 113). In the chat list only the family thread shows it, beside the members: on every chat with Lumi it would be the same picture and tell nothing. It is not decoration and not on the launch screen ([branding](https://developer.apple.com/design/human-interface-guidelines/branding)).
 

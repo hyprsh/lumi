@@ -19,14 +19,26 @@ struct LumiApp: App {
 
     var body: some Scene {
         WindowGroup {
-            Group {
-                if device.credentials == nil {
-                    WelcomeView()
+            #if DEBUG
+                if FaceGallery.isOn {
+                    FaceGallery()
                 } else {
-                    MainView(device: device)
+                    screen
                 }
-            }
-            .environment(device)
+            #else
+                screen
+            #endif
         }
+    }
+
+    private var screen: some View {
+        Group {
+            if device.credentials == nil {
+                WelcomeView()
+            } else {
+                MainView(device: device)
+            }
+        }
+        .environment(device)
     }
 }
