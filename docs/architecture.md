@@ -90,7 +90,7 @@ SQLite through `bun:sqlite`, WAL mode, one file. Times are UTC in milliseconds. 
 
 ## Security
 
-- **First admin:** created on the Mac with `bun run admin:create`, which prints a pairing code.
+- **First admin:** created on the Mac with `bun run admin:create`, which prints a pairing code; `bun run admin:pair <name>` prints a new one for an existing user.
 - **Pairing:** an admin creates a one-time code for a user, shown as a QR code containing the server URL and code. The device swaps it for a random token, stored in the Keychain. The server stores only a hash.
 - **Proxy-neutral:** identity comes only from Lumi's own token, never from Tailscale headers or the network location. That lets Caddy replace Tailscale later without auth changes.
 - **Failures are visible:** if a model process is down, the API returns a clear error. No silent fallback to another model.
