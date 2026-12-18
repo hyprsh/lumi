@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { createSplitter, prepareForSpeech, sentenceLanguage, yesOrNo } from "../src/speech-text.ts";
 
-/** All sentences from feeding `text` in the given pieces, then flushing. */
-function split(text: string, pieces: string[] = [text]): string[] {
-  const splitter = createSplitter();
+/** All sentences (no sentence waits for the next unless `minWords` says so) from feeding `text` in the given pieces, then flushing. */
+function split(text: string, pieces: string[] = [text], minWords = 1): string[] {
+  const splitter = createSplitter(minWords);
   return [...pieces.flatMap((piece) => splitter.push(piece)), ...splitter.flush()];
 }
 
@@ -118,10 +118,16 @@ describe("splitter: pieces of any size", () => {
     for (const seed of [1, 2, 3, 42, 1234]) {
       expect(split(text, randomChunks(text, seed))).toEqual(whole);
     }
+    // The same with short sentences waiting for the next one.
+    const joined = split(text, [text], 4);
+    expect(split(text, characters(text), 4)).toEqual(joined);
+    for (const seed of [1, 2, 3, 42, 1234]) {
+      expect(split(text, randomChunks(text, seed), 4)).toEqual(joined);
+    }
   });
 
   test("a period at the end of what arrived is not a sentence end yet", () => {
-    const splitter = createSplitter();
+    const splitter = createSplitter(1);
     expect(splitter.push("Das ist gut.")).toEqual([]);
     expect(splitter.push(" ")).toEqual([]);
     expect(splitter.push("Und")).toEqual(["Das ist gut."]);
@@ -129,16 +135,98 @@ describe("splitter: pieces of any size", () => {
   });
 
   test("a date waits for the month", () => {
-    const splitter = createSplitter();
+    const splitter = createSplitter(1);
     expect(splitter.push("Am 12. Ju")).toEqual([]);
     expect(splitter.push("ni ist es soweit. Und")).toEqual(["Am 12. Juni ist es soweit."]);
   });
 
   test("flush ends a sentence and empties the splitter", () => {
-    const splitter = createSplitter();
+    const splitter = createSplitter(1);
     splitter.push("Bis bald.");
     expect(splitter.flush()).toEqual(["Bis bald."]);
     expect(splitter.flush()).toEqual([]);
+  });
+
+  // A short sentence synthesised alone sounds robotic (measured and heard, #74): it is spoken with the next one.
+  test("a short sentence waits for the next one and is spoken with it", () => {
+    expect(split("Hallo! Wie kann ich dir helfen?", undefined, 4)).toEqual(["Hallo! Wie kann ich dir helfen?"]);
+    expect(split("Hi! How can I help you?", undefined, 4)).toEqual(["Hi! How can I help you?"]);
+    expect(split("Guten Morgen, Anna! Heute scheint in Bern die Sonne. Es wird warm.", undefined, 4)).toEqual([
+      "Guten Morgen, Anna! Heute scheint in Bern die Sonne.",
+      "Es wird warm. ".trim(),
+    ]);
+    expect(split("Hallo! Klar. Das mache ich gern für dich. Bis gleich!", undefined, 4)).toEqual([
+      "Hallo! Klar. Das mache ich gern für dich.",
+      "Bis gleich!",
+    ]);
+  });
+
+  test("a short sentence is not held back once the reply ends", () => {
+    expect(split("Klar.", undefined, 4)).toEqual(["Klar."]);
+    const splitter = createSplitter(4);
+    expect(splitter.push("Hallo! ")).toEqual([]);
+    expect(splitter.push("Wie")).toEqual([]);
+    expect(splitter.flush()).toEqual(["Hallo! Wie"]);
+  });
+
+  test("a sentence of four words or more is spoken as soon as it ends", () => {
+    const splitter = createSplitter(4);
+    expect(splitter.push("Das mache ich gern. Und")).toEqual(["Das mache ich gern."]);
+  });
+
+  test("three words wait, four do not", () => {
+    expect(split("Es wird warm. Morgen regnet es den ganzen Tag.", undefined, 4)).toEqual([
+      "Es wird warm. Morgen regnet es den ganzen Tag.",
+    ]);
+    expect(split("Es wird heute warm. Morgen regnet es den ganzen Tag.", undefined, 4)).toHaveLength(2);
+  });
+
+  test("only words that are spoken count: emoji, list dashes and rules do not", () => {
+    for (const text of [
+      "Hi! 😀 👍 🎉\nWie geht es dir heute?",
+      "Hallo! 🙂 🙂 🙂\nWie geht es dir?",
+      "Hi! --- ***\nWie geht es dir?",
+    ]) {
+      expect(split(text, undefined, 4)).toEqual([text]);
+    }
+    expect(split("- Ja.\n- Nein.\n- Vielleicht…", undefined, 4)).toEqual(["- Ja.\n- Nein.\n- Vielleicht…"]);
+  });
+
+  test("short sentences are given out as soon as they make four words", () => {
+    expect(split("Ja. Nein. Ja. Nein. Ja.", undefined, 4)).toEqual(["Ja. Nein. Ja. Nein.", "Ja."]);
+    expect(split("Hi!\t  Wie geht es dir?", undefined, 4)).toEqual(["Hi!\t  Wie geht es dir?"]);
+  });
+
+  test("a cut at the length limit is given out even with fewer than four words", () => {
+    const splitter = createSplitter(4);
+    const streamed = splitter.push("x".repeat(901));
+    expect(streamed.map((piece) => piece.length)).toEqual([300, 300, 300]);
+    expect(splitter.flush()).toEqual(["x"]);
+    const after = createSplitter(4);
+    expect(after.push(`Ja. ${"X".repeat(400)}`).map((piece) => piece.length)).toEqual([303]);
+  });
+
+  test("many empty lines after a short sentence cost no more than after a long one", () => {
+    const splitter = createSplitter(4);
+    const start = performance.now();
+    for (const char of `Ja.\n${"\n".repeat(100_000)}Gut.`) splitter.push(char);
+    expect(splitter.flush().map((piece) => piece.replace(/\s+/g, " "))).toEqual(["Ja. Gut."]);
+    expect(performance.now() - start).toBeLessThan(500);
+  });
+
+  test("a joined piece has one language: that of the whole piece", () => {
+    const [german] = split("Thanks! Ich schaue gleich nach dem Wetter.", undefined, 4);
+    expect(sentenceLanguage(german as string, "en")).toBe("de");
+    const [english] = split("Hallo Anna! It is a lovely day for a walk.", undefined, 4);
+    expect(sentenceLanguage(english as string, "de")).toBe("en");
+  });
+
+  test("a joined piece is the reply's own text, also across a line break", () => {
+    const text = "Hallo!\n\nHier ist dein Plan für heute. Viel Spass!";
+    const [first] = split(text, [text], 4);
+    expect(first).toBe("Hallo!\n\nHier ist dein Plan für heute.");
+    expect(text.includes(first as string)).toBe(true);
+    for (const seed of [1, 2, 3]) expect(split(text, randomChunks(text, seed), 4)).toEqual(split(text, [text], 4));
   });
 
   test("joined, the sentences are the text apart from whitespace", () => {
@@ -160,7 +248,7 @@ describe("splitter: long sentences", () => {
   test("a very long run of end marks is quick", () => {
     const text = ".".repeat(100000);
     const started = performance.now();
-    const splitter = createSplitter();
+    const splitter = createSplitter(1);
     for (const piece of text) splitter.push(piece);
     splitter.flush();
     expect(performance.now() - started).toBeLessThan(1000);
@@ -250,7 +338,7 @@ const prepareCases: ["de" | "en", string, string][] = [
   ["de", "Um 7:30 geht es los, bis 8 Uhr.", "Um sieben Uhr dreißig geht es los, bis acht Uhr."],
   ["de", "👍🏽 Super", "Super"],
   ["de", "🇩🇪 Deutschland", "Deutschland"],
-  ["de", "| Name | Alter |\n|---|---|\n| Anna | 7 |", "Name, Alter Anna, sieben"],
+  ["de", "| Name | Alter |\n|---|---|\n| Anna | 7 |", "Name, Alter. Anna, sieben"],
   ["de", "```js\nlet a = 1\n```", "let a = eins"],
   ["de", "Rechne 2*3 und 3 * 4 = 12.", "Rechne zwei mal drei und drei mal vier = zwölf."],
   ["de", "Am 24.12.2026 ist es soweit.", "Am vierundzwanzigsten Dezember zweitausendsechsundzwanzig ist es soweit."],
@@ -524,6 +612,27 @@ const issueCases: ["de" | "en", string, string][] = [
   ["de", "Der Zug fährt um 7 Uhr 30.", "Der Zug fährt um sieben Uhr dreißig."],
   ["en", "It costs 350000 euros.", "It costs three hundred fifty thousand euros."],
 ];
+
+// A piece can hold several lines since short ones are joined (#74): the voice needs the pause a line break meant.
+describe("prepareForSpeech: line breaks inside a piece", () => {
+  const cases: [string, string][] = [
+    ["Einkauf:\n- Milch\n- Eier", "Einkauf: Milch. Eier"],
+    ["**Morgen**\nUm 8 Uhr Zahnarzt.", "Morgen. Um acht Uhr Zahnarzt."],
+    ["Hallo!\n\nHier ist dein Plan.", "Hallo! Hier ist dein Plan."],
+    ["Du brauchst:\n1. Milch\n2. Eier", "Du brauchst: Eins: Milch. Zwei: Eier."],
+    ["Milch \n  Eier (2 Stück)\nBrot", "Milch. Eier (zwei Stück). Brot"],
+    ["Eine Zeile\n", "Eine Zeile"],
+    ["„Komm her“\nDann ging er.", "„Komm her“. Dann ging er."],
+    ["Siehe Liste [1]\nDanach weiter", "Siehe Liste [eins]. Danach weiter"],
+    ["(Ja!)\nWeiter", "(Ja!) Weiter"],
+    ["Ja\r\nNein", "Ja. Nein"],
+    ["Wirklich?\nJa", "Wirklich? Ja"],
+    ["foo\n.bar", "foo.bar"],
+  ];
+  test.each(cases)("%j", (text, expected) => {
+    expect(prepareForSpeech(text, "de")).toBe(expected);
+  });
+});
 
 describe("prepareForSpeech: numbers as words", () => {
   test.each(numberCases)("%s %j", (lang, text, expected) => {
@@ -1004,7 +1113,7 @@ describe("found in review", () => {
   });
 
   test("a single closing quote ends the sentence with its mark", () => {
-    const splitter = createSplitter();
+    const splitter = createSplitter(1);
     expect([...splitter.push("Sie sagte ‚Komm her.‘ Dann ging sie. Ende"), ...splitter.flush()]).toEqual([
       "Sie sagte ‚Komm her.‘",
       "Dann ging sie.",
@@ -1013,7 +1122,7 @@ describe("found in review", () => {
   });
 
   test("a long run of closing marks costs no more than a long run of anything", () => {
-    const splitter = createSplitter();
+    const splitter = createSplitter(1);
     const started = performance.now();
     for (const char of `Ende.${"”".repeat(100_000)}`) splitter.push(char);
     splitter.flush();

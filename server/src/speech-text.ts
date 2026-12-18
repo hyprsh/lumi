@@ -95,35 +95,57 @@ function cutPoint(buf: string): number {
   return high >= 0xd800 && high <= 0xdbff ? SENTENCE_LIMIT - 1 : SENTENCE_LIMIT; // not inside an emoji
 }
 
-/** Cuts the text of a model reply into sentences as it arrives. */
-export function createSplitter() {
+/** A sentence with fewer words is spoken together with the next one. */
+const MIN_WORDS = 4;
+
+/**
+ * Cuts the text of a model reply into pieces to speak as it arrives: sentences, except that a short one waits for
+ * the next. The voice says a short sentence on its own almost an octave higher and louder than the rest, which the
+ * owner heard as robotic (#74). `minWords` is for tests. Each piece is the reply's own text, so its place in the reply can be found again.
+ */
+export function createSplitter(minWords = MIN_WORDS) {
   let buf = "";
+  /** Short sentences that wait, with the gap after them as the model wrote it. */
+  let held = "";
+  /** The words of `held` that are spoken: an emoji or a list dash is none. */
+  let words = 0;
 
   function drain(final: boolean): string[] {
-    const sentences: string[] = [];
-    const add = (sentence: string) => {
-      const trimmed = sentence.trim();
-      if (hasContent(trimmed)) sentences.push(trimmed);
+    const pieces: string[] = [];
+    const give = () => {
+      if (held) pieces.push(held.trim());
+      held = "";
+      words = 0;
+    };
+    /** `cut`: a piece from the length limit, given out however few words it has. */
+    const add = (sentence: string, cut = false) => {
+      const content = hasContent(sentence);
+      if (!held && !content) return;
+      held += sentence;
+      if (content) words += sentence.trim().split(/\s+/).filter(hasContent).length;
+      if (words >= minWords || (cut && content)) give();
     };
     for (;;) {
       const end = findEnd(buf, final);
       if (end === "wait") break;
       if (end >= 0) {
-        add(buf.slice(0, end));
-        buf = buf.slice(buf[end] === "\n" ? end + 1 : end);
+        const next = buf[end] === "\n" ? end + 1 : end;
+        add(buf.slice(0, next));
+        buf = buf.slice(next);
       } else if (buf.length > SENTENCE_LIMIT) {
         const cut = cutPoint(buf);
-        add(buf.slice(0, cut));
+        add(buf.slice(0, cut), true);
         buf = buf.slice(cut);
       } else {
         if (final) {
           add(buf);
           buf = "";
+          give();
         }
         break;
       }
     }
-    return sentences;
+    return pieces;
   }
 
   return {
@@ -718,6 +740,8 @@ export function prepareForSpeech(text: string, lang: Lang): string {
     spoken = spoken.replace(pattern, replacement as string);
   }
   spoken = numbersAsWords(spoken, lang)
+    // A line that ends without a mark, inside a piece of several lines: the line break was the pause.
+    .replace(/(?<=[\p{L}\p{N}][)\]"“”»]*)[ \t]*\r?\n\s*(?=[^\s.,;:!?…])/gu, ". ")
     .replace(/\s+/gu, " ")
     .replace(/ ([.,;:!?])/gu, "$1")
     .trim();
