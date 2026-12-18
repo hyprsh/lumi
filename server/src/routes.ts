@@ -19,6 +19,7 @@ import { createChat, type ChatOptions, type ChatRequest } from "./chat.ts";
 import type { EmbedConfig } from "./embed.ts";
 import { createExtractor, type ExtractorOptions } from "./extract.ts";
 import { createMemories, memoryJson, normalizeTags, type MemoryOptions } from "./memory.ts";
+import { staticFile } from "./static.ts";
 import { defaultTools, webSearchTool } from "./tools.ts";
 import { createVoice, type VoiceData, type VoiceOptions } from "./voice.ts";
 import type { SearchProvider } from "./web-search.ts";
@@ -534,6 +535,8 @@ export function createHandler(db: Database, options: Options) {
 
   const fetch = async (req: Request, server: Bun.Server<VoiceData>): Promise<Response | undefined> => {
     const path = new URL(req.url).pathname;
+    const file = req.method === "GET" ? staticFile(path) : undefined;
+    if (file) return file;
     try {
       if (req.method === "GET" && path === "/api/voice") {
         const auth = authenticateRequest(db, req, clock());

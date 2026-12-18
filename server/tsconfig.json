@@ -5,6 +5,7 @@
     "module": "Preserve",
     "moduleResolution": "bundler",
     "allowImportingTsExtensions": true,
+    "allowJs": true,
     "noEmit": true,
     "strict": true,
     "noUncheckedIndexedAccess": true,

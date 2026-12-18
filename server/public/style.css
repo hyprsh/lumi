@@ -1,0 +1,193 @@
+:root {
+  color-scheme: light dark;
+  --bg: #fff;
+  --fg: #1b1b1f;
+  --muted: #6b6b75;
+  --line: #d9d9e0;
+  --user: #e8f0fe;
+  --chip: #eef7ee;
+  --error: #b3261e;
+  font-family:
+    system-ui,
+    -apple-system,
+    sans-serif;
+  font-size: 15px;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16161a;
+    --fg: #e6e6ea;
+    --muted: #9a9aa5;
+    --line: #34343c;
+    --user: #22304a;
+    --chip: #1f3323;
+    --error: #ff8a80;
+  }
+}
+
+[hidden] {
+  display: none !important;
+}
+
+body {
+  margin: 0 auto;
+  max-width: 1200px;
+  padding: 0 12px 24px;
+}
+
+header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+h1 {
+  font-size: 1.3rem;
+}
+
+h2 {
+  font-size: 1.05rem;
+  margin: 8px 0;
+}
+
+#who,
+caption,
+.meta {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+#notice,
+.error {
+  color: var(--error);
+}
+
+form#login {
+  display: grid;
+  gap: 8px;
+  max-width: 320px;
+}
+
+label {
+  display: grid;
+  gap: 4px;
+}
+
+input,
+textarea,
+button {
+  font: inherit;
+  padding: 6px 8px;
+}
+
+main {
+  display: grid;
+  grid-template-columns: 200px 1fr 1fr;
+  gap: 16px;
+}
+
+@media (max-width: 800px) {
+  main {
+    grid-template-columns: 1fr;
+  }
+}
+
+nav ul,
+ol#messages {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+nav li button {
+  width: 100%;
+  text-align: left;
+  margin-top: 4px;
+  background: none;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: inherit;
+}
+
+nav li button[aria-current="true"] {
+  border-color: var(--fg);
+}
+
+ol#messages {
+  display: grid;
+  gap: 6px;
+  max-height: 60vh;
+  overflow-y: auto;
+  margin-bottom: 8px;
+}
+
+.message {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 8px;
+}
+
+.message.user {
+  background: var(--user);
+}
+
+.text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.chip {
+  display: inline-block;
+  background: var(--chip);
+  border-radius: 10px;
+  padding: 2px 8px;
+  margin: 2px 4px 0 0;
+  font-size: 0.85rem;
+}
+
+textarea {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.badge {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 2px 10px;
+}
+
+table {
+  border-collapse: collapse;
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+  margin-top: 8px;
+}
+
+caption {
+  text-align: left;
+  caption-side: bottom;
+  padding-top: 4px;
+}
+
+th,
+td {
+  border-bottom: 1px solid var(--line);
+  padding: 2px 4px;
+  text-align: right;
+  font-size: 0.85rem;
+}
+
+tfoot td {
+  font-weight: 600;
+}
