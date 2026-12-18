@@ -6,9 +6,12 @@
 ./verify                 # all checks, also what CI runs
 ./verify server          # or voice-worker
 cd server && ./node_modules/.bin/bun start        # http://127.0.0.1:3000
+cd server && LUMI_URL=https://lumi.example.ts.net ./node_modules/.bin/bun run admin:create Anna   # first admin: prints pairing code and QR
 cd server && ./node_modules/.bin/bun fmt          # format
 cd voice-worker && uv run ruff format             # format
 ```
+
+`LUMI_URL` is the address the apps use to reach the server (needed for pairing links). `LUMI_DB` is the SQLite file, default `server/lumi.sqlite`.
 
 CI runs on Linux, so nothing in `./verify` may need MLX or a model.
 

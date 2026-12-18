@@ -74,7 +74,7 @@ SQLite through `bun:sqlite`, WAL mode, one file. Times are UTC in milliseconds. 
 
 - Every tool round is stored as its own rows, so the prompt can be rebuilt exactly.
 - A family memory keeps `owner_user_id` as its author.
-- Conversation, message and memory ids are never reused (`AUTOINCREMENT`), so an old id in a tool call cannot hit a newer row.
+- User, device, conversation, message and memory ids are never reused (`AUTOINCREMENT`), so an old id in a tool call cannot hit a newer row.
 - Shopping items are reminders without a due time, in a list.
 - `notified_at` is cleared whenever `due_at` changes, by a repeat or a snooze.
 - `context_block` holds the memories attached to that message. See [memory.md](memory.md#context).

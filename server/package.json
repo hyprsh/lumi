@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "start": "bun src/main.ts",
+    "admin:create": "bun src/admin-create.ts",
     "fmt": "bun fmt",
     "lint": "bun lint --no-script --type-aware --max-warnings=0",
     "check": "bun check",
@@ -16,5 +17,8 @@
   },
   "trustedDependencies": [
     "bun"
-  ]
+  ],
+  "dependencies": {
+    "uqr": "0.1.3"
+  }
 }
