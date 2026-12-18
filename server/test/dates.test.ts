@@ -52,6 +52,7 @@ test.each([
   ["Tilo fixed the bike yesterday.", "Tilo fixed the bike yesterday (10 March 2027)."],
   ["Fiete starts school today.", "Fiete starts school today (11 March 2027)."],
   ["Granny comes the day after tomorrow.", "Granny comes the day after tomorrow (13 March 2027)."],
+  ["Tilo came back the day before yesterday.", "Tilo came back the day before yesterday (9 March 2027)."],
   ["Mara is in Rome next week.", "Mara is in Rome next week (week of 15 March 2027)."],
   ["Mara was in Rome last week.", "Mara was in Rome last week (week of 1 March 2027)."],
   ["We move next month.", "We move next month (April 2027)."],

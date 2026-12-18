@@ -169,6 +169,7 @@ const RULES: Rule[] = [
   ),
   rule("en", String.raw`the\s+day\s+after\s+tomorrow`, (_, t) => ({ day: t.day + 2 })),
   rule("en", "tomorrow", (_, t) => ({ day: t.day + 1 })),
+  rule("en", String.raw`the\s+day\s+before\s+yesterday`, (_, t) => ({ day: t.day - 2 })),
   rule("en", "yesterday", (_, t) => ({ day: t.day - 1 })),
   rule("en", String.raw`(?<!(?:until|till|to)\s+)today`, (_, t) => ({ day: t.day })),
   rule("en", String.raw`(?:next|last)\s+week`, (m, t) => ({ week: monday(t) + (has(m, /next/) ? 7 : -7) })),
