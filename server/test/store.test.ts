@@ -10,16 +10,20 @@ import {
   ForbiddenError,
   NotFoundError,
   appendMessage,
+  countToolRounds,
   createConversation,
   createMemory,
   createUser,
   deleteConversation,
   deleteMemory,
+  dueConversations,
   fetchSources,
+  findReply,
   getConversation,
   getMemory,
   getUser,
   keywordScores,
+  lastMessageAt,
   listConversations,
   listMemories,
   linkUrls,
@@ -28,6 +32,7 @@ import {
   type MemoryChange,
   searchMemories,
   searchMessages,
+  setExtractedUntil,
   updateMemory,
 } from "../src/store.ts";
 
@@ -44,6 +49,31 @@ beforeEach(() => {
 
 const memory = (userId: number, content: string, scope: "family" | "user" = "user") =>
   createMemory(db, userId, { scope, content, createdBy: "user" });
+
+test("extraction requires pending IDs and uses the greatest timestamp, even if it predates the marker", () => {
+  const empty = createConversation(db, anna, "Empty", 1).id;
+  const reversed = createConversation(db, anna, "Clock changed", 1).id;
+  const tied = createConversation(db, ben, "Same time", 1).id;
+  const older = createConversation(db, ben, "Older", 1).id;
+  const message = { role: "user", content: "The kettle is green." } as const;
+  const marker = appendMessage(db, anna, reversed, message, 20);
+  setExtractedUntil(db, anna, reversed, marker.id);
+  appendMessage(db, anna, reversed, message, 5);
+  appendMessage(db, ben, tied, message, 20);
+  const oldest = appendMessage(db, ben, older, message, 10);
+
+  expect(lastMessageAt(db, anna, reversed)).toBe(20);
+  expect(lastMessageAt(db, anna, empty)).toBeUndefined();
+  expect(lastMessageAt(db, ben, reversed)).toBeUndefined();
+  expect(dueConversations(db, 19)).toEqual([{ id: older, userId: ben }]);
+  expect(dueConversations(db, 20)).toEqual([
+    { id: older, userId: ben },
+    { id: reversed, userId: anna },
+    { id: tied, userId: ben },
+  ]);
+  setExtractedUntil(db, ben, older, oldest.id);
+  expect(dueConversations(db, 19)).toEqual([]);
+});
 
 describe("migrations", () => {
   test("run once and are idempotent on reopen", () => {
@@ -660,6 +690,30 @@ describe("keyword ranking", () => {
     expect(letters("Füße")).toEqual(["i"]);
     expect(letters("zzz")).toEqual([]);
   });
+});
+
+test("stored replies and tool rounds stop at the next user message", () => {
+  const conversation = createConversation(db, anna, "Tea", 1).id;
+  const add = (message: Parameters<typeof appendMessage>[3]) => appendMessage(db, anna, conversation, message, 1);
+  const first = add({ role: "user", content: "Where is the tea?" });
+  add({ role: "assistant", content: "I'll look. ", toolCalls: [], responseId: "tea" });
+  const final = add({ role: "assistant", content: "On the shelf.", responseId: "tea" });
+  const abandoned = add({ role: "user", content: "And the kettle?" });
+  const newest = add({ role: "user", content: "Where are the cups?" });
+  add({ role: "assistant", content: "I'll check.", toolCalls: [], responseId: "cups" });
+
+  expect(countToolRounds(db, anna, first.id)).toBe(1);
+  expect(countToolRounds(db, anna, abandoned.id)).toBe(0);
+  expect(countToolRounds(db, anna, newest.id)).toBe(1);
+  expect(countToolRounds(db, ben, first.id)).toBe(0);
+  expect(findReply(db, anna, first.id)).toEqual({
+    id: final.id,
+    content: "I'll look. On the shelf.",
+    interrupted: 0,
+    responseId: "tea",
+  });
+  expect(findReply(db, anna, abandoned.id)).toBeUndefined();
+  expect(findReply(db, ben, first.id)).toBeUndefined();
 });
 
 describe("chat search ranking", () => {
