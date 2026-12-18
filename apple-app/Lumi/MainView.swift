@@ -42,7 +42,7 @@ struct MainView: View {
             Tab("Chats", systemImage: "bubble.left.and.bubble.right.fill", value: .chats) {
                 ChatsView()
             }
-            Tab("Talk", systemImage: "waveform", value: .talk, role: .prominent) {
+            Tab("Talk", image: "TalkFace", value: .talk, role: .prominent) {
                 NavigationStack {
                     Placeholder(text: "Talk with Lumi here, hands free.")
                         .navigationTitle("Talk")

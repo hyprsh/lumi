@@ -15,6 +15,12 @@ struct BrandTests {
         #expect(UIImage(named: "LumiFace") != nil)
     }
 
+    // Talk's symbol is Lumi's face as a template image, so the tab bar tints it like an SF Symbol.
+    @Test func theTalkSymbolIsATemplate() throws {
+        let symbol = try #require(UIImage(named: "TalkFace"))
+        #expect(symbol.renderingMode == .alwaysTemplate)
+    }
+
     // The instances of the variable font that the welcome title asks for by name: bold, and extra bold with Bold Text.
     @Test(arguments: ["Manrope-Bold", "Manrope-ExtraBold"]) func theTitleFontIsRegistered(name: String) throws {
         let font = try #require(UIFont(name: name, size: 34))

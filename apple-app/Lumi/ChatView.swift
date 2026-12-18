@@ -89,7 +89,7 @@ struct ChatView: View {
                 Button {
                     app.talk(in: model.conversationId)
                 } label: {
-                    Label("Talk", systemImage: "waveform")
+                    Label("Talk", image: "TalkFace")
                 }
             }
         }

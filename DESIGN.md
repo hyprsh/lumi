@@ -137,7 +137,7 @@ components:
 Components are the standard SwiftUI ones: bars, tabs, lists, menus, sheets and alerts. Don't draw your own.
 
 - **Main button:** `.borderedProminent` with `AccentFill` and `OnAccent`, large. Other buttons are `.bordered` or plain.
-- **Tab bar:** custom tab bars are not allowed. Talk is a standard tab with the [prominent role](https://developer.apple.com/documentation/swiftui/tabrole/prominent), which the system sets apart. The text field above the tab bar is the tab view's [bottom accessory](https://developer.apple.com/documentation/swiftui/view/tabviewbottomaccessory(content:)). Not tried yet: a text field in the accessory that changes with the screen. For now the chat has its own bar above the tab bar, and the overview has no "Ask Lumi" field.
+- **Tab bar:** custom tab bars are not allowed. Talk is a standard tab with the [prominent role](https://developer.apple.com/documentation/swiftui/tabrole/prominent), which the system sets apart. Its symbol, also on a chat's Talk button, is Lumi's face, the template image `TalkFace`. The text field above the tab bar is the tab view's [bottom accessory](https://developer.apple.com/documentation/swiftui/view/tabviewbottomaccessory(content:)). Not tried yet: a text field in the accessory that changes with the screen. For now the chat has its own bar above the tab bar, and the overview has no "Ask Lumi" field.
 - **Glass controls:** Mute, Chat and the status pill on Talk, and nothing else.
 
 ## Icon and Face
@@ -151,7 +151,7 @@ The mark is the orb with a face: a lit ball in dawn colours with two dark eyes t
 - **Check a change** without a device, in `apple-app/`: `"/Applications/Xcode.app/Contents/Applications/Icon Composer.app/Contents/Executables/ictool" Lumi/AppIcon.icon --export-image --output-file out.png --platform iOS --rendition Default --width 1024 --height 1024 --scale 1`, also with `Dark`, `ClearLight`, `ClearDark`, `TintedLight` and `TintedDark`.
 - **In the app:** the image `LumiFace` on the welcome screen: the two icon layers without the background, cropped to the orb (the square from 182 to 842 of the 1024 canvas). Make it again when the icon changes. Planned for Talk: the eyes become shapes on the orb so they can move (see Motion).
 - **Wordmark:** "Lumi" in Manrope Bold.
-- The face is not shown throughout the app and not on the launch screen ([branding](https://developer.apple.com/design/human-interface-guidelines/branding)). Its places are the welcome screen and, once built, Talk.
+- The face is not decoration and not on the launch screen ([branding](https://developer.apple.com/design/human-interface-guidelines/branding)). Its places are the welcome screen, the Talk symbol and, once built, Talk. Planned, as in the mockups: Lumi's picture in the chat list, a chat's title and the Home briefing.
 
 ## Do's and Don'ts
 
@@ -161,7 +161,7 @@ Check every new screen against these rules from the Human Interface Guidelines, 
 |---|---|
 | A [tab bar](https://developer.apple.com/design/human-interface-guidelines/tab-bars) is for navigation, not actions | Talk is a place you go to, not a button that starts something |
 | The tab bar stays visible. Only a modal view covers it | Threads, lists and routines keep the tab bar |
-| Tab icons are filled | SF Symbols in their fill variant |
+| Tab icons are filled | SF Symbols in their fill variant. Talk is Lumi's face, the template image `TalkFace`, because a waveform read as a recording app |
 | A [pull-down menu](https://developer.apple.com/design/human-interface-guidelines/pull-down-buttons) holds actions and needs about three of them | Profile and Memories are not behind a `…` button |
 | [Color](https://developer.apple.com/design/human-interface-guidelines/color) fills one control per view | Talk, or the one main button of a modal screen. Everything else is plain |
 | Tab labels and content backgrounds don't share a color | Your own chat bubbles are a soft tint, not the accent |
