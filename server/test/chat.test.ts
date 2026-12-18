@@ -1423,6 +1423,7 @@ test("search_conversations finds only the user's own messages, with date, role a
     "update_memory",
     "delete_memory",
     "share_memory",
+    "web_fetch",
   ]);
 });
 

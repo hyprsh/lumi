@@ -7,12 +7,14 @@ import {
   NotFoundError,
   createMemory,
   deleteMemory,
+  fetchSources,
   getMemory,
   searchMessages,
   updateMemory,
   type Memory,
   type User,
 } from "./store.ts";
+import { FetchError, fetchPage, type FetchOptions } from "./web-fetch.ts";
 import { searchWeb, type SearchProvider } from "./web-search.ts";
 
 /** Built by the server from the authenticated user. The model never supplies a user. */
@@ -31,8 +33,11 @@ export type ToolContext = {
   publish: (event: string, data: unknown) => void;
 };
 
-/** `memoryIds` names the memories whose lines the result shows, so a later change to one can scrub it. */
-export type ToolOutput = string | { content: string; untrusted?: boolean; memoryIds?: number[] };
+/**
+ * `memoryIds` names the memories whose lines the result shows, so a later change to one can scrub it. `urls` are
+ * stored with the result and may then be read by `web_fetch`.
+ */
+export type ToolOutput = string | { content: string; untrusted?: boolean; memoryIds?: number[]; urls?: string[] };
 
 export type Tool<S extends z.ZodObject = z.ZodObject> = {
   name: string;
@@ -279,7 +284,67 @@ export const webSearchTool = ({ providers, timeoutMs }: { providers: SearchProvi
       ctx.publish("sources", { query, items: found.map(({ title, url }) => ({ title, url })) });
       if (found.length === 0) return "No results.";
       const list = found.map((r, i) => `[${i + 1}] ${r.title}\n${r.url}\n${r.snippet}`).join("\n\n");
-      return `Query: ${query}\n\n${list}`;
+      return { content: `Query: ${query}\n\n${list}`, urls: found.map((r) => r.url) };
+    },
+  });
+
+const NOT_ALLOWED = "That URL did not come from you or from a search result.";
+
+/** The parsed form of `raw`, so the same URL compares equal however it was spelled; undefined if it is none. */
+const href = (raw: string) => {
+  try {
+    return new URL(raw).href;
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * URLs written in a text, with and without trailing punctuation such as a full stop or quotes. A closing bracket is
+ * stripped only when the URL has no opening one, so `…/Apfel_(Frucht).` keeps its own.
+ */
+const urlsInText = (text: string) =>
+  [...text.matchAll(/https?:\/\/[^\s<>"'`“”‘’„«»]+/gi)].flatMap(([url]) => {
+    let end = url;
+    for (let previous = ""; previous !== end;) {
+      previous = end;
+      end = end.replace(/[.,;:!?\]}'"«»“”‘’…]+$/, "");
+      if (end.endsWith(")") && !end.includes("(")) end = end.slice(0, -1);
+    }
+    return [url, end];
+  });
+
+/** Decided from the database, never from what the model says: a URL from the user or from a search result. */
+function allowedUrls(ctx: ToolContext): Set<string> {
+  const sources = fetchSources(ctx.db, ctx.user.id, ctx.conversationId);
+  const urls = [...sources.userTexts.flatMap(urlsInText), ...sources.urls];
+  return new Set(urls.map(href).filter((url) => url !== undefined));
+}
+
+/** Always registered. `options` are for tests only; the default tool list passes none. */
+export const webFetchTool = (options: FetchOptions = {}) =>
+  defineTool({
+    name: "web_fetch",
+    description:
+      "Read a web page and get its title and text. Only URLs the user wrote in this conversation or that web_search returned in it.",
+    parameters: z.object({ url: z.string().min(1).max(2000).describe("The page's URL, exactly as given") }),
+    writes: false,
+    external: true,
+    run: async (ctx, { url }) => {
+      const wanted = href(url);
+      if (wanted === undefined || !allowedUrls(ctx).has(wanted)) {
+        console.error("web fetch: refused: not_allowed");
+        return NOT_ALLOWED;
+      }
+      let page: Awaited<ReturnType<typeof fetchPage>>;
+      try {
+        page = await fetchPage(wanted, { ...options, signal: ctx.signal });
+      } catch (error) {
+        if (error instanceof FetchError) console.error(`web fetch: failed: ${error.code}`);
+        throw error;
+      }
+      ctx.publish("sources", { items: [{ title: page.title, url: page.url }] });
+      return `Title: ${page.title}\nURL: ${page.url}\n\n${page.text}`;
     },
   });
 
@@ -290,4 +355,5 @@ export const defaultTools: Tool[] = [
   updateMemoryTool,
   deleteMemoryTool,
   shareMemory,
+  webFetchTool(),
 ];
