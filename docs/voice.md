@@ -10,7 +10,7 @@ speaker ← WebSocket ← server ← TTS ← sentence splitter ← LLM stream �
 1. The device streams 16 kHz mono PCM all the time, including while Lumi speaks.
 2. Silero VAD detects speech. Keep about 300 ms of audio from before detection so the first sound isn't cut off.
 3. After about 200 ms of silence, Smart Turn decides if the user is finished. If not, the turn ends after about 600 ms of silence, and any utterance ends at 30 s. Speech before that continues the same utterance.
-4. STT runs once on the whole utterance and sends the final transcript. No partial transcripts: Parakeet needs about 60 ms for a whole utterance, so streaming buys nothing. Which recogniser to use is still the owner's decision (issue #3, see [models.md](models.md#speech-to-text)).
+4. STT runs once on the whole utterance and sends the final transcript. No partial transcripts: Parakeet needs about 60 ms for a whole utterance, so streaming buys nothing. The numbers behind the choice are in [models.md](models.md#speech-to-text).
 5. The server retrieves memories and calls the LLM with thinking off.
 6. Each finished sentence goes to TTS at once. Audio is streamed, not collected.
 

@@ -7,8 +7,7 @@ Checked 2026-12-18. Vendor and community numbers below are not our measurements.
 | Role | Model | Size | License | Runs on |
 |---|---|---|---|---|
 | LLM | [mlx-community/gemma-4-26B-A4B-it-heretic-4bit](https://huggingface.co/mlx-community/gemma-4-26B-A4B-it-heretic-4bit) | 15.6 GB | Apache 2.0 | GPU |
-| STT (planned) | [mlx-community/nemotron-3.5-asr-streaming-0.6b](https://huggingface.co/mlx-community/nemotron-3.5-asr-streaming-0.6b) | 1.3 GB | OpenMDW 1.1 upstream | GPU |
-| STT (recommended after measuring, owner decides) | [mlx-community/parakeet-tdt-0.6b-v3](https://huggingface.co/mlx-community/parakeet-tdt-0.6b-v3) | 2.5 GB | CC BY 4.0 | GPU |
+| STT | [mlx-community/parakeet-tdt-0.6b-v3](https://huggingface.co/mlx-community/parakeet-tdt-0.6b-v3) | 2.5 GB | CC BY 4.0 | GPU |
 | VAD | [mlx-community/silero-vad](https://huggingface.co/mlx-community/silero-vad) | tiny | MIT | GPU or CPU |
 | End of turn | [mlx-community/smart-turn-v3](https://huggingface.co/mlx-community/smart-turn-v3) | tiny | BSD 2-Clause | GPU or CPU |
 | TTS | [kyutai/pocket-tts-without-voice-cloning](https://huggingface.co/kyutai/pocket-tts-without-voice-cloning), `german` and `english` | 100M parameters each | CC BY 4.0 | CPU |
@@ -104,7 +103,7 @@ Measured on the host on 2026-12-18. Word errors on four sets of invented sentenc
 - **Short replies are the weak spot** of both open models. Test spoken "ja", "nein" and "stop" in the voice loop before relying on them for confirmations.
 - **While the LLM writes:** Nemotron's wait rose from 45 to 57 ms with the same errors, and the LLM slowed from 81 to 74 tokens/s. Apple did not slow the LLM (80.5 tokens/s).
 
-**Recommended:** Parakeet at the end of each utterance. The plan named Nemotron streaming, so the switch is the owner's decision.
+**Decided:** Parakeet at the end of each utterance (owner, 2026-12-18). The plan had named Nemotron streaming, which made about twice the errors in German and was not faster.
 
 **End of turn:** [Smart Turn v3](https://huggingface.co/mlx-community/smart-turn-v3) takes 2 ms. It judged 40 of 44 whole utterances as finished and 25 of 29 cut mid-sentence as unfinished, but only 1 of 4 that were cut in a pause. It needs a silence timeout beside it.
 
@@ -124,7 +123,7 @@ Measured on the host on 2026-12-18. Word errors on four sets of invented sentenc
 - `mlx-community/pocket-tts` is English only. Use Kyutai's own Python package for German. Its voice files are pinned to a revision; download `languages/<model>/embeddings/` of that revision once, then it runs offline.
 - Gradium Phonon 40M German is gated and **non-commercial** (CC BY-NC), so it is out.
 
-**Voices:** 27 built-in voices, each usable with every language model. The owner chose `eve` for German (with the `german` model) and English on 2026-12-18; it is the worker's default voice. Licenses, from [kyutai/tts-voices](https://huggingface.co/kyutai/tts-voices):
+**Voices:** 27 built-in voices, each usable with every language model. The owner chose `eve` for German (with the `german` model) and English on 2026-12-18; it is the worker's default voice. Users can pick `eve`, `jane` or `mary`; no other voice is offered. Licenses, from [kyutai/tts-voices](https://huggingface.co/kyutai/tts-voices):
 
 | License | Voices |
 |---|---|
