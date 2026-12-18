@@ -7,12 +7,20 @@ const migrationsDir = new URL("../migrations/", import.meta.url);
 export function openDatabase(path: string, dir = migrationsDir): Database {
   const db = new Database(path, { create: true, strict: true });
   db.exec("PRAGMA journal_mode = WAL");
+  // Off while migrating: rebuilding a table drops it, and with foreign keys on that would cascade into its children.
+  db.exec("PRAGMA foreign_keys = OFF");
+  try {
+    migrate(db, dir);
+  } catch (error) {
+    db.close();
+    throw error;
+  }
   db.exec("PRAGMA foreign_keys = ON");
-  migrate(db, dir);
   return db;
 }
 
-// `NNN_name.sql` files run in order, each in a transaction; PRAGMA user_version records the last one applied.
+// `NNN_name.sql` files run in order, each in a transaction that fails if it leaves a broken foreign key; PRAGMA
+// user_version records the last one applied.
 function migrate(db: Database, dir: URL) {
   const files = readdirSync(dir)
     .filter((name) => name.endsWith(".sql"))
@@ -29,6 +37,7 @@ function migrate(db: Database, dir: URL) {
     const sql = readFileSync(new URL(file, dir), "utf8");
     db.transaction(() => {
       db.exec(sql);
+      if (db.query("PRAGMA foreign_key_check").get()) throw new Error(`Migration ${file} breaks a foreign key`);
       db.exec(`PRAGMA user_version = ${version}`);
     })();
     applied = version;

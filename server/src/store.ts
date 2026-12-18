@@ -50,7 +50,8 @@ export type NewMessage = {
 export type Memory = {
   id: number;
   scope: "family" | "user";
-  ownerUserId: number;
+  /** Null for a family memory whose author was deleted. */
+  ownerUserId: number | null;
   content: string;
   previousContent: string | null;
   sensitive: boolean;
@@ -651,6 +652,16 @@ export function deleteMemory(db: Database, userId: number, id: number): boolean 
     db.query("DELETE FROM memories WHERE id = ? AND (scope = 'family' OR owner_user_id = ?)").run(id, userId);
     return true;
   })();
+}
+
+/**
+ * Part of deleting a user, inside the caller's transaction: their private memories go, the family memories they wrote
+ * stay without an author. No lines to scrub: a private memory is only ever shown in its owner's own conversations,
+ * which go with the user.
+ */
+export function removeAuthor(db: Database, userId: number) {
+  db.query("DELETE FROM memories WHERE owner_user_id = ? AND scope = 'user'").run(userId);
+  db.query("UPDATE memories SET owner_user_id = NULL WHERE owner_user_id = ?").run(userId);
 }
 
 /** `text` without the lines of these memories (lines starting with `- #<id> `). */

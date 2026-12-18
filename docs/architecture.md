@@ -75,7 +75,7 @@ SQLite through `bun:sqlite`, WAL mode, one file. Times are UTC in milliseconds. 
 | `messages_fts`, `memories_fts` | FTS5, trigram tokenizer, original and normalized text |
 
 - Every tool round is stored as its own rows, so the prompt can be rebuilt exactly.
-- A family memory keeps `owner_user_id` as its author.
+- A family memory keeps `owner_user_id` as its author, until the author is deleted: then it is null (only family memories may have none).
 - User, device, conversation, message and memory ids are never reused (`AUTOINCREMENT`), so an old id in a tool call cannot hit a newer row.
 - Shopping items are reminders without a due time, in a list.
 - `notified_at` is cleared whenever `due_at` changes, by a repeat or a snooze.

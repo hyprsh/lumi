@@ -724,16 +724,25 @@ export function createChat(db: Database, options: ChatOptions) {
     return true;
   }
 
-  /** Deletes a conversation of the user. Its running replies are cancelled first, without storing them. */
-  function remove(userId: number, conversationId: number): boolean {
+  /** Cancels the user's running replies (of one conversation, if given) without storing them. */
+  function drop(userId: number, conversationId?: number) {
     for (const reply of running.values()) {
-      if (reply.userId !== userId || reply.conversationId !== conversationId) continue;
+      if (reply.userId !== userId || (conversationId !== undefined && reply.conversationId !== conversationId))
+        continue;
       reply.controller.abort();
       reply.confirmation?.answer("none");
       finish(reply, "done", { messageId: null, finishReason: "cancelled" });
     }
+  }
+
+  /** Deletes a conversation of the user. Its running replies are cancelled first, without storing them. */
+  function remove(userId: number, conversationId: number): boolean {
+    drop(userId, conversationId);
     return deleteConversation(db, userId, conversationId);
   }
 
-  return { send, speak, extend, warm, cancel, remove, answer, question, busy: () => running.size > 0 };
+  /** For a deleted user: their running replies end without storing anything. */
+  const endUser = (userId: number) => drop(userId);
+
+  return { send, speak, extend, warm, cancel, remove, endUser, answer, question, busy: () => running.size > 0 };
 }

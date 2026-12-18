@@ -242,13 +242,13 @@ test("the pairing-code route fails loudly without LUMI_URL", async () => {
   }
 });
 
-test("deleting yourself (the last admin) is refused; users with memories give 409", async () => {
+test("deleting yourself (the last admin) is refused; a user with memories is deleted", async () => {
   const self = await call(`/api/users/${anna}`, { method: "DELETE", token: annaToken });
   expect(self.status).toBe(400);
   createMemory(db, ben, { scope: "user", content: "Mag Tee", createdBy: "user" });
   const withMemories = await call(`/api/users/${ben}`, { method: "DELETE", token: annaToken });
-  expect(withMemories.status).toBe(409);
-  expect(await errorCode(withMemories)).toBe("user_has_memories");
+  expect(withMemories.status).toBe(204);
+  expect(db.query("SELECT count(*) AS n FROM memories").get()).toEqual({ n: 0 });
   expect((await call("/api/users/9999", { method: "DELETE", token: annaToken })).status).toBe(404);
 });
 

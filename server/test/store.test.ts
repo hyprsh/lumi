@@ -74,6 +74,23 @@ describe("migrations", () => {
     }
   });
 
+  test("a migration that leaves a broken foreign key throws and is not applied", () => {
+    const dir = mkdtempSync(join(tmpdir(), "lumi-mig-"));
+    cpSync(new URL("../migrations/001_init.sql", import.meta.url), join(dir, "001_init.sql"));
+    writeFileSync(
+      join(dir, "002_broken.sql"),
+      "INSERT INTO devices (user_id, name, platform, token_hash) VALUES (9, 'a', 'b', 'c');",
+    );
+    const path = join(dir, "test.db");
+    expect(() => openDatabase(path, new URL(`file://${dir}/`))).toThrow(
+      "Migration 002_broken.sql breaks a foreign key",
+    );
+    const reopened = new Database(path);
+    expect(reopened.query("SELECT user_version AS v FROM pragma_user_version").get()).toEqual({ v: 1 });
+    expect(reopened.query("SELECT count(*) AS n FROM devices").get()).toEqual({ n: 0 });
+    reopened.close();
+  });
+
   test("002 adds the suggestion column to a database made with 001 and keeps its rows", () => {
     const dir = mkdtempSync(join(tmpdir(), "lumi-mig-"));
     cpSync(new URL("../migrations/001_init.sql", import.meta.url), join(dir, "001_init.sql"));
