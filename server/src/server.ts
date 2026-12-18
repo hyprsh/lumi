@@ -1,11 +1,11 @@
 import type { Database } from "bun:sqlite";
-import { createHandler, errorResponse } from "./routes.ts";
+import { createHandler, errorResponse, type Options } from "./routes.ts";
 
-export function startServer(db: Database, port: number, clock: () => number = Date.now) {
+export function startServer(db: Database, port: number, options: Options) {
   return Bun.serve({
     hostname: "127.0.0.1",
     port,
-    fetch: createHandler(db, clock),
+    fetch: createHandler(db, options),
     error(error) {
       console.error(error);
       return errorResponse(500, "internal", "Internal error");

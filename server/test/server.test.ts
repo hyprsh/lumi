@@ -20,7 +20,7 @@ process.env.LUMI_URL = "https://lumi.example.test";
 beforeEach(async () => {
   await server?.stop(true);
   db = openDatabase(":memory:");
-  server = startServer(db, 0, () => clock);
+  server = startServer(db, 0, { clock: () => clock, llm: { url: "http://127.0.0.1:9/v1", model: "unused" } });
   anna = createUser(db, { name: "Anna", role: "admin", ...profile }).id;
   ben = createUser(db, { name: "Ben", role: "member", ...profile }).id;
   annaToken = tokenFor(anna);

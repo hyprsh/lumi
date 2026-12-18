@@ -77,7 +77,7 @@ SQLite through `bun:sqlite`, WAL mode, one file. Times are UTC in milliseconds. 
 - User, device, conversation, message and memory ids are never reused (`AUTOINCREMENT`), so an old id in a tool call cannot hit a newer row.
 - Shopping items are reminders without a due time, in a list.
 - `notified_at` is cleared whenever `due_at` changes, by a repeat or a snooze.
-- `context_block` holds the memories attached to that message. See [memory.md](memory.md#context).
+- `context_block` holds the current time and the memories attached to that message. See [memory.md](memory.md#context).
 
 ## Access rules
 

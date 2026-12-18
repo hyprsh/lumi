@@ -15,11 +15,23 @@ import {
   updateProfile,
   type Device,
 } from "./auth.ts";
-import { ForbiddenError, NotFoundError, getUser, type User } from "./store.ts";
+import { createChat, type ChatOptions, type ChatRequest } from "./chat.ts";
+import {
+  ForbiddenError,
+  NotFoundError,
+  createConversation,
+  getConversation,
+  getUser,
+  listConversations,
+  listMessagePage,
+  type Conversation,
+  type User,
+} from "./store.ts";
 
 const PAIR_ATTEMPTS_PER_MINUTE = 10;
 const COOKIE_NAME = "lumi_token";
 const COOKIE_MAX_AGE = 365 * 24 * 60 * 60;
+const MAX_TEXT_LENGTH = 100_000;
 
 export class HttpError extends Error {
   constructor(
@@ -31,7 +43,7 @@ export class HttpError extends Error {
   }
 }
 
-const STATUS_BY_CODE: Record<string, number> = { bad_request: 400, user_has_memories: 409 };
+const STATUS_BY_CODE: Record<string, number> = { bad_request: 400, user_has_memories: 409, reply_running: 409 };
 
 export function errorResponse(status: number, code: string, message: string): Response {
   return Response.json({ error: { code, message } }, { status });
@@ -73,7 +85,7 @@ export function authenticateRequest(db: Database, req: Request, now: number): Au
   return { ...auth, viaCookie };
 }
 
-type Kind = "string" | "boolean" | readonly string[];
+type Kind = "string" | "boolean" | "id" | readonly string[];
 
 /** Parses a JSON object body (the text was read already). Unknown fields, wrong types and missing fields are a 400. */
 function readBody(req: Request, text: string, required: Record<string, Kind>, optional: Record<string, Kind> = {}) {
@@ -97,9 +109,11 @@ function readBody(req: Request, text: string, required: Record<string, Kind>, op
     const ok =
       kind === "boolean"
         ? typeof value === "boolean"
-        : kind === "string"
-          ? typeof value === "string" && value.trim() !== ""
-          : kind !== undefined && typeof value === "string" && kind.includes(value);
+        : kind === "id"
+          ? Number.isSafeInteger(value) && (value as number) > 0
+          : kind === "string"
+            ? typeof value === "string" && value.trim() !== ""
+            : kind !== undefined && typeof value === "string" && kind.includes(value);
     if (!ok) throw new HttpError(400, "bad_request", `Invalid field: ${key}`);
   }
   for (const key of Object.keys(required)) {
@@ -135,14 +149,34 @@ function idParam(text: string | undefined): number {
   return id;
 }
 
-type Ctx = { req: Request; text: string; now: number; params: string[]; auth: Auth };
+/** A positive integer query parameter, or `fallback` when it is missing. */
+function queryInt(url: URL, name: string, fallback: number | null, max = Number.MAX_SAFE_INTEGER): number | null {
+  const text = url.searchParams.get(name);
+  if (text === null) return fallback;
+  const value = Number(text);
+  if (!/^[1-9]\d*$/.test(text) || value > max) throw new HttpError(400, "bad_request", `Invalid parameter: ${name}`);
+  return value;
+}
+
+const conversationJson = (conversation: Conversation) => ({
+  id: conversation.id,
+  title: conversation.title,
+  updatedAt: iso(conversation.updatedAt),
+});
+
+type Ctx = { req: Request; server: Bun.Server<undefined>; text: string; now: number; params: string[]; auth: Auth };
 // Handlers are synchronous: the body is read before, so nothing can change between the checks and the writes.
 type Handler = (ctx: Ctx) => Response;
 type Access = "public" | "user" | "admin";
 type Route = [method: string, path: RegExp, access: Access, handler: Handler];
 
-/** Returns the request handler of the HTTP API. `clock` is injectable for tests. */
-export function createHandler(db: Database, clock: () => number) {
+/** What tests inject. Only `llm` is required. */
+export type Options = Partial<ChatOptions> & Pick<ChatOptions, "llm">;
+
+/** Returns the request handler of the HTTP API. */
+export function createHandler(db: Database, options: Options) {
+  const { clock = Date.now, llm, keepaliveMs = 5_000, contextLimit = 32_000 } = options;
+  const chat = createChat(db, { clock, llm, keepaliveMs, contextLimit });
   // One counter for the whole server: behind a proxy every client has the same address, and identity must not come from the network.
   let failedPairings: number[] = [];
 
@@ -191,6 +225,72 @@ export function createHandler(db: Database, clock: () => number) {
       ({ auth, params }) => {
         if (!revokeDevice(db, auth.user.id, idParam(params[0]))) throw new NotFoundError();
         return new Response(null, { status: 204 });
+      },
+    ],
+    [
+      "POST",
+      /^\/api\/chat$/,
+      "user",
+      ({ req, server, text, now, auth }) => {
+        const body = readBody(
+          req,
+          text,
+          { clientMessageId: "string", text: "string" },
+          { conversationId: "id", thinking: "boolean" },
+        ) as ChatRequest;
+        if (body.text.length > MAX_TEXT_LENGTH) throw new HttpError(400, "bad_request", "Text is too long");
+        return chat.send(req, server, auth.user, auth.device.id, body, now);
+      },
+    ],
+    [
+      "POST",
+      /^\/api\/responses\/([^/]+)\/cancel$/,
+      "user",
+      ({ auth, params }) => {
+        if (!chat.cancel(auth.user.id, params[0] ?? "")) throw new NotFoundError();
+        return new Response(null, { status: 204 });
+      },
+    ],
+    [
+      "GET",
+      /^\/api\/conversations$/,
+      "user",
+      ({ auth }) => Response.json(listConversations(db, auth.user.id).map(conversationJson)),
+    ],
+    [
+      "POST",
+      /^\/api\/conversations$/,
+      "user",
+      ({ req, text, now, auth }) => {
+        const body = readBody(req, text, {}, { title: "string" }) as { title?: string };
+        return Response.json(conversationJson(createConversation(db, auth.user.id, body.title, now)), {
+          status: 201,
+        });
+      },
+    ],
+    [
+      "DELETE",
+      /^\/api\/conversations\/([^/]+)$/,
+      "user",
+      ({ auth, params }) => {
+        if (!chat.remove(auth.user.id, idParam(params[0]))) throw new NotFoundError();
+        return new Response(null, { status: 204 });
+      },
+    ],
+    [
+      "GET",
+      /^\/api\/conversations\/([^/]+)\/messages$/,
+      "user",
+      ({ req, auth, params }) => {
+        const conversationId = idParam(params[0]);
+        if (!getConversation(db, auth.user.id, conversationId)) throw new NotFoundError();
+        const url = new URL(req.url);
+        const before = queryInt(url, "before", null);
+        const limit = queryInt(url, "limit", 50, 200) ?? 50;
+        const messages = listMessagePage(db, auth.user.id, conversationId, before, limit);
+        return Response.json(
+          messages.map((m) => ({ ...m, interrupted: m.interrupted === 1, createdAt: iso(m.createdAt) })),
+        );
       },
     ],
     ["GET", /^\/api\/users$/, "admin", ({ auth }) => Response.json(listUsers(db, auth.user.id))],
@@ -258,7 +358,7 @@ export function createHandler(db: Database, clock: () => number) {
     ],
   ];
 
-  return async (req: Request): Promise<Response> => {
+  return async (req: Request, server: Bun.Server<undefined>): Promise<Response> => {
     const path = new URL(req.url).pathname;
     try {
       for (const [method, pattern, access, handler] of routes) {
@@ -274,7 +374,7 @@ export function createHandler(db: Database, clock: () => number) {
         const text = await req.text();
         // From here on everything is one synchronous step: authenticate again, then run the handler.
         const now = clock();
-        return handler({ req, text, now, params: match.slice(1), auth: check(now) as Auth });
+        return handler({ req, server, text, now, params: match.slice(1), auth: check(now) as Auth });
       }
       throw new NotFoundError();
     } catch (error) {

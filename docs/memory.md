@@ -9,7 +9,7 @@ The prompt is **append-only**, so the model server can reuse its cache:
 ```
 
 - The **system prompt** holds only stable things: persona, rules, user name, tools. No time, no memories.
-- The **context block** goes with the newest user message. It holds the current local time and 5–10 relevant memories with scope, tags and date. Save it with the message so later turns produce an identical prefix, and record its memory IDs in `message_memories`.
+- The **context block** goes with the newest user message, rendered as `<context>\n{block}\n</context>\n\n{text}`. It holds the current local time and 5–10 relevant memories with scope, tags and date. Save it with the message so later turns produce an identical prefix, and record its memory IDs in `message_memories`.
 - Skip memories that are already in the active context.
 - **Trim in batches, by tokens:** let the active context grow to its limit, then cut back to about half. Cutting one message per turn would break the cache every time.
 - **Warm the cache while idle:** after a trim, and when a voice session opens, send the new prefix with a one-token request. Otherwise the user waits for it.
