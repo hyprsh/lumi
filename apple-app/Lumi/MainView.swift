@@ -109,7 +109,8 @@ struct HomeView: View {
     @State private var path: [Route] = []
 
     enum Route: Hashable {
-        case memories
+        case memories, profile
+        case member(LumiUser, adminId: Int)
     }
 
     var body: some View {
@@ -131,20 +132,25 @@ struct HomeView: View {
             .navigationTitle("Home")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    NavigationLink {
-                        ProfileView()
-                    } label: {
+                    NavigationLink(value: Route.profile) {
                         Label("Profile", systemImage: "person.crop.circle")
                     }
                 }
             }
             // Built when it is opened, not with every update of Home.
-            .navigationDestination(for: Route.self) { _ in
-                MemoriesView(device: device)
+            .navigationDestination(for: Route.self) { route in
+                switch route {
+                case .memories: MemoriesView(device: device)
+                case .profile: ProfileView(device: device)
+                case .member(let member, let adminId): MemberView(device: device, member: member, adminId: adminId)
+                }
             }
         }
         #if DEBUG
-            .onAppear { if MemoriesDemo.current.map({ $0 != .home }) == true { path = [.memories] } }
+            .onAppear {
+                if MemoriesDemo.current.map({ $0 != .home }) == true { path = [.memories] }
+                if let demo = ProfileDemo.current { path = demo.path }
+            }
         #endif
     }
 }

@@ -190,6 +190,38 @@ test("devices: own list, own revoke, someone else's id is 404", async () => {
   expect((await call("/api/me", { token: benToken })).status).toBe(401);
 });
 
+test("device lists mark the device that asks", async () => {
+  type Listed = { id: number; current: boolean };
+  const issued = await call(`/api/users/${anna}/pairing-codes`, { method: "POST", token: annaToken });
+  const { code } = (await issued.json()) as { code: string };
+  const second = (await (
+    await call("/api/pair", { method: "POST", json: { code, deviceName: "Annas iPad" } })
+  ).json()) as {
+    token: string;
+  };
+  const fromPhone = (await (await call("/api/devices", { token: annaToken })).json()) as Listed[];
+  const fromTablet = (await (await call("/api/devices", { token: second.token })).json()) as Listed[];
+  expect(fromPhone.map((d) => d.current)).toEqual([true, false]);
+  expect(fromTablet.map((d) => d.current)).toEqual([false, true]);
+  const asAdmin = (await (await call(`/api/users/${anna}/devices`, { token: annaToken })).json()) as Listed[];
+  expect(asAdmin.map((d) => d.current)).toEqual([true, false]);
+  const fromTabletAsAdmin = (await (
+    await call(`/api/users/${anna}/devices`, { token: second.token })
+  ).json()) as Listed[];
+  expect(fromTabletAsAdmin.map((d) => d.current)).toEqual([false, true]);
+});
+
+test("an admin listing another user's devices sees none marked current", async () => {
+  const issued = await call(`/api/users/${ben}/pairing-codes`, { method: "POST", token: annaToken });
+  const { code } = (await issued.json()) as { code: string };
+  expect((await call("/api/pair", { method: "POST", json: { code, deviceName: "Bens Tablet" } })).status).toBe(200);
+  const listed = (await (await call(`/api/users/${ben}/devices`, { token: annaToken })).json()) as {
+    current: boolean;
+  }[];
+  expect(listed.length).toBeGreaterThan(0);
+  expect(listed.map((d) => d.current)).toEqual(listed.map(() => false));
+});
+
 test("a member gets 403 on every admin route", async () => {
   const routes: [string, string][] = [
     ["GET", "/api/users"],

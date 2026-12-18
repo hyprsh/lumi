@@ -1,7 +1,7 @@
 import Foundation
 
 /// The signed-in user, as `GET /api/me` returns it.
-public struct LumiUser: Codable, Equatable, Sendable {
+public struct LumiUser: Codable, Hashable, Sendable {
     public var id: Int
     public var name: String
     public var role: String

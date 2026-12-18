@@ -1,6 +1,30 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "%@ was added. Lumi couldn’t create a pairing code. Open their page to try again.": {},
+    "%@ will be removed and their %lld devices unpaired.": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%1$@ will be removed and their %2$lld device unpaired."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%1$@ will be removed and their %2$lld devices unpaired."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%@ will be removed.": {},
     "%@, %lld memories": {
       "localizations": {
         "en": {
@@ -23,15 +47,64 @@
         }
       }
     },
+    "%@, You": {},
+    "%lld conversations": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld conversation"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld conversations"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld private memories": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld private memory"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld private memories"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "A code has 10 letters and digits. Check it and try again.": {},
+    "A removed device needs a new pairing code to use Lumi again.": {},
     "Add": {},
+    "Add Family Member": {},
     "Add Memory": {},
     "Add Tag": {},
     "Address": {},
+    "Admin": {},
     "Allow": {},
     "Allow camera access in Settings, or enter the code manually.": {},
     "Allow the microphone for Lumi in Settings to talk with Lumi.": {},
     "Already Paired": {},
+    "An admin can also add and remove family members and their devices.": {},
     "Answered": {},
     "Cancel": {},
     "Can’t Load Chats": {},
@@ -49,6 +122,7 @@
     "Clear Search and Tags": {},
     "Clear Tags": {},
     "Code": {},
+    "Code Expired": {},
     "Confirm": {},
     "Connected": {},
     "Connecting…": {},
@@ -57,13 +131,13 @@
     "Couldn’t Pair": {},
     "Couldn’t Unpair": {},
     "Couldn’t Use the Pairing": {},
-    "Default": {},
     "Delete": {},
     "Delete Chat": {},
     "Delete Memory": {},
     "Delete This Chat?": {},
     "Delete This Memory?": {},
     "Deleted": {},
+    "Devices": {},
     "Done": {},
     "Edit": {},
     "Edit Memory": {},
@@ -74,18 +148,23 @@
     "Error": {},
     "Everyone in the family will see:": {},
     "Family": {},
+    "Family Member Added": {},
     "Family memories are seen by everyone in the family, private ones only by you.": {},
     "Former member": {},
     "Hearing you": {},
     "Home": {},
+    "It will need a new pairing code to use Lumi again.": {},
     "Its author has left, so it stays with the family.": {},
     "Keep Private": {},
     "Kept private": {},
     "Language": {},
+    "Last Used": {},
+    "Last used %@": {},
     "Listening": {},
     "Looking through your chats…": {},
     "Lumi Can’t Hear You": {},
     "Lumi Couldn’t Do That": {},
+    "Lumi answers and speaks in this language and voice. The app’s own language follows your iPhone.": {},
     "Lumi can’t hear you. Allow the microphone in Settings.": {},
     "Lumi can’t listen right now. Try again later.": {},
     "Lumi can’t reach the server. Check that Tailscale is on and connected.": {},
@@ -105,6 +184,7 @@
     "Lumi: %@": {},
     "Made private": {},
     "Make Private": {},
+    "Member": {},
     "Memories": {},
     "Memory": {},
     "Memory deleted": {},
@@ -120,24 +200,32 @@
     "No Chats Yet": {},
     "No Memories Yet": {},
     "No Results": {},
+    "No devices.": {},
     "No memories match these tags.": {},
     "No memories match this search and these tags.": {},
     "No memories match this search.": {},
     "Not Reachable": {},
     "Not done": {},
     "Not saved": {},
+    "Not used yet": {},
+    "Not yet": {},
     "Nothing found.": {},
     "OK": {},
     "Online": {},
     "Only the person who wrote it can make it private.": {},
+    "Open Lumi on %@’s device and scan this code.": {},
     "Open Settings": {},
     "Opens the memory to edit it.": {},
+    "Or tap Enter Code Manually and type:": {},
     "Pair": {},
     "Pair This iPhone Again": {},
     "Pair this iPhone with your family’s Lumi server. Your admin has the code.": {},
+    "Pairing Code for %@": {},
+    "Pairing QR code for %@": {},
     "Pairing…": {},
     "Partly Available": {},
     "Paused": {},
+    "Platform": {},
     "Point the camera at the QR code from your admin.": {},
     "Previous 30 Days": {},
     "Previous 7 Days": {},
@@ -146,7 +234,14 @@
     "Read": {},
     "Reading a web page…": {},
     "Reconnecting…": {},
+    "Remove": {},
     "Remove %@": {},
+    "Remove %@ From the Family?": {},
+    "Remove Device": {},
+    "Remove From Family": {},
+    "Remove “%@”?": {},
+    "Required": {},
+    "Role": {},
     "Save": {},
     "Saved": {},
     "Saved for the family": {},
@@ -170,6 +265,7 @@
     "Shared": {},
     "Shared with the family": {},
     "Show Answer": {},
+    "Show Pairing Code": {},
     "Shows only memories with this tag.": {},
     "Something went wrong. Try again.": {},
     "Speaking": {},
@@ -187,22 +283,94 @@
     "Talk ended, maybe because you started talking on another device.": {},
     "Talk needs an iPhone for now.": {},
     "Talk with Lumi": {},
+    "Tap Done, then show a new code on %@’s page.": {},
+    "Tap a device to remove it. It will need a new pairing code to use Lumi again. Showing a new code replaces any unused code.": {},
     "That didn’t work.": {},
     "The chat and its messages will be gone. What Lumi remembered from it stays in Memories.": {},
     "The connection was lost. Lumi may still be answering.": {},
+    "The family keeps the %lld family memories they wrote.": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "The family keeps the %lld family memory they wrote."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "The family keeps the %lld family memories they wrote."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "The server had a problem (error %lld). Try again later.": {},
     "The server no longer accepts this iPhone. Ask your admin for a new code.": {},
     "The server sent an answer Lumi can’t read. Check the server address.": {},
+    "Their %@ and %@ will be permanently deleted.": {},
+    "Their %lld conversations will be permanently deleted.": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Their %lld conversation will be permanently deleted."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Their %lld conversations will be permanently deleted."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Their %lld private memories will be permanently deleted.": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Their %lld private memory will be permanently deleted."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Their %lld private memories will be permanently deleted."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "Thinking": {},
     "Thinking…": {},
     "This address needs https.": {},
+    "This can’t be undone.": {},
     "This chat was deleted. Start Again begins a new one.": {},
     "This code is wrong or has expired. Ask your admin for a new one.": {},
+    "This code works once and expires at %@.": {},
     "This device can’t scan QR codes. Enter the code manually instead.": {},
+    "This iPhone": {},
     "This isn’t a Lumi pairing code.": {},
     "This memory has changed since then, so Lumi left it as it is.": {},
     "To pair this iPhone again, unpair it in Profile first.": {},
-    "To use Lumi on this iPhone again, you need a new code from your admin.": {},
+    "To use Lumi on this iPhone again, you need a new pairing code.": {},
     "Today": {},
     "Too many tries. Wait a minute, then try again.": {},
     "Try Again": {},
@@ -211,6 +379,7 @@
     "Unpair": {},
     "Unpair This iPhone": {},
     "Unpair This iPhone?": {},
+    "Unpairing signs this iPhone out of Lumi. To use Lumi on this iPhone again, you need a new pairing code.": {},
     "Up to 5 tags.": {},
     "Updating memories…": {},
     "Visible To": {},
@@ -219,9 +388,11 @@
     "Welcome to Lumi": {},
     "Working on it…": {},
     "Yesterday": {},
+    "You see names and devices here, never what anyone told Lumi.": {},
     "You: %@": {},
     "Your admin can give you the server address and a code.": {},
-    "Your briefing and what’s next will appear here.": {}
+    "Your briefing and what’s next will appear here.": {},
+    "You’re not allowed to do this.": {}
   },
   "version": "1.0"
 }
