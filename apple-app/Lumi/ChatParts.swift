@@ -4,7 +4,8 @@ import SwiftUI
 /// What memory chips and question cards ask of their screen's model: the chat's or Talk's.
 protocol TurnActions: AnyObject {
     func undo(_ chip: MemoryChip) async
-    func setScope(_ chip: MemoryChip, _ scope: MemoryScope) async
+    func share(_ question: ShareQuestion) async
+    func makePrivate(_ chip: MemoryChip) async
     func edit(_ chip: MemoryChip, _ content: String) async
     func keepPrivate(_ chip: MemoryChip) async
     func answer(_ confirmation: Confirmation, approve: Bool) async
@@ -193,10 +194,12 @@ extension StreamingReply {
 /// The fill of chips and cards. With it, the accent text keeps 5.8:1 in light and 9.2:1 in dark.
 private let cardFill = Color(uiColor: .secondarySystemBackground)
 
-/// What a turn saved or changed, with Undo, Edit and the scope; a suggestion to share has its own two actions.
+/// What a turn saved or changed, with Undo, Edit and the scope; a suggestion to share has its own two actions. Anything
+/// that puts the memory into the family asks first, as the Memories view does.
 struct MemoryChipView: View {
     let chip: MemoryChip
     let model: any TurnActions
+    @State private var question: ShareQuestion?
     @State private var editing = false
     @State private var editedText = ""
     @State private var busy = false
@@ -224,7 +227,19 @@ struct MemoryChipView: View {
             Button("Cancel", role: .cancel) {}
             Button("Save") { run { await model.edit(chip, editedText) } }
         }
+        .shareQuestion($question, write: \.write) { question in
+            busy = true
+            await model.share(question)
+            busy = false
+        }
         .accessibilityElement(children: .contain)
+        #if DEBUG
+            .task {
+                if [.share, .long].contains(ChatDemo.current) || TalkDemo.current == .share {
+                    question = chip.shareQuestion
+                }
+            }
+        #endif
     }
 
     private var hasActions: Bool {
@@ -243,10 +258,12 @@ struct MemoryChipView: View {
 
     @ViewBuilder private var buttons: some View {
         if chip.suggestsSharing, !chip.isUndone {
-            action("Share With Family") { await model.setScope(chip, .family) }
+            ask("Share With Family", chip.shareQuestion)
             action("Keep Private") { await model.keepPrivate(chip) }
         } else {
-            if chip.canUndo {
+            if chip.undoShares {
+                ask("Undo", chip.undoQuestion)
+            } else if chip.canUndo {
                 action("Undo") { await model.undo(chip) }
             }
             if chip.canEdit {
@@ -257,10 +274,21 @@ struct MemoryChipView: View {
                     actionLabel("Edit")
                 }
             }
-            if chip.canShare {
-                action("Share With Family") { await model.setScope(chip, .family) }
+            if chip.showsShare {
+                ask("Share With Family", chip.shareQuestion)
             } else if chip.canMakePrivate {
-                action("Make Private") { await model.setScope(chip, .user) }
+                action("Make Private") { await model.makePrivate(chip) }
+            }
+        }
+    }
+
+    /// A button that opens the question; none without one.
+    @ViewBuilder private func ask(_ title: LocalizedStringKey, _ question: ShareQuestion?) -> some View {
+        if let question {
+            Button {
+                self.question = question
+            } label: {
+                actionLabel(title)
             }
         }
     }
@@ -277,7 +305,7 @@ struct MemoryChipView: View {
     private func actionLabel(_ title: LocalizedStringKey) -> some View {
         Text(title)
             .multilineTextAlignment(.leading)
-            .frame(minWidth: 44, minHeight: 44)
+            .frame(minWidth: 44, minHeight: 44, alignment: .leading)
             .contentShape(.rect)
     }
 
@@ -455,6 +483,8 @@ struct SourcesView: View {
                 if let link = item.link {
                     Link(destination: link) {
                         Label(item.title.isEmpty ? item.url : item.title, systemImage: "link")
+                            // Space between rows that wrap at large sizes.
+                            .padding(.vertical, 4)
                             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                             .contentShape(.rect)
                     }

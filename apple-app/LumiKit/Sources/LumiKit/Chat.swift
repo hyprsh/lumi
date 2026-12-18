@@ -6,6 +6,8 @@ public struct ConversationSummary: Decodable, Identifiable, Equatable, Sendable 
     /// Nil for a conversation that has no message yet.
     public let title: String?
     public let updatedAt: Date
+    /// The `clientMessageId` of the message whose chat reply still runs, to attach to after a relaunch.
+    public let running: String?
 }
 
 public enum MemoryScope: String, Codable, Sendable {
@@ -44,6 +46,21 @@ public struct ChatMessage: Decodable, Identifiable, Equatable, Sendable {
         public let content: String
         /// What the message did to it last: `saved`, `updated` or `shared`. An older server names none.
         public let action: String?
+        /// The whole memory with its version; nil from an older server, which sends only id, scope and text.
+        public let memory: Memory?
+
+        private enum Keys: String, CodingKey {
+            case id, scope, content, action, updatedAt
+        }
+
+        public init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: Keys.self)
+            id = try container.decode(Int.self, forKey: .id)
+            scope = try container.decode(MemoryScope.self, forKey: .scope)
+            content = try container.decode(String.self, forKey: .content)
+            action = try container.decodeIfPresent(String.self, forKey: .action)
+            memory = container.contains(.updatedAt) ? try Memory(from: decoder) : nil
+        }
     }
 
     public let id: Int
@@ -55,6 +72,8 @@ public struct ChatMessage: Decodable, Identifiable, Equatable, Sendable {
     public let interrupted: Bool
     public let createdAt: Date
     public let memories: [SavedMemory]
+    /// On an assistant message: what its turn searched and read. Nil from an older server.
+    public let sources: [Sources]?
 }
 
 /// A page a web search found or `web_fetch` read.
@@ -233,15 +252,15 @@ extension APIClient {
         return try await send("GET", "/api/conversations/\(conversationId)/messages", query: query)
     }
 
-    /// Sends a message, or with a `clientMessageId` sent before attaches to its reply or replays it. Without
-    /// `conversationId` the server starts a new conversation.
-    public func chat(conversationId: Int?, clientMessageId: String, text: String) async throws(APIError)
+    /// Sends a message, or with a `clientMessageId` sent before attaches to its reply or replays it; `text` may then be
+    /// nil. Without `conversationId` the server starts a new conversation.
+    public func chat(conversationId: Int?, clientMessageId: String, text: String?) async throws(APIError)
         -> ServerSentEvents<URLSession.AsyncBytes>
     {
         struct Body: Encodable, Sendable {
             let conversationId: Int?
             let clientMessageId: String
-            let text: String
+            let text: String?
         }
         return try await events(
             path: "/api/chat", body: Body(conversationId: conversationId, clientMessageId: clientMessageId, text: text))

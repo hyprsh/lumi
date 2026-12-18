@@ -24,9 +24,23 @@ struct ChatAPITests {
         #expect(conversations.map(\.id) == [3, 2])
         #expect(conversations[1].title == nil)
         #expect(conversations[0].updatedAt == Date(timeIntervalSince1970: 1_797_586_200.25))
+        // An older server names no running reply.
+        #expect(conversations.map(\.running) == [nil, nil])
         let request = StubProtocol.requests(to: api.baseURL).first
         #expect(request?.url?.path() == "/api/conversations")
         #expect(request?.value(forHTTPHeaderField: "Authorization") == "Bearer device-token")
+    }
+
+    // As docs/api.md lists it: `running` names the message whose reply still runs.
+    @Test func listsConversationsWithTheirRunningReply() async throws {
+        let api = client { _ in
+            .response(
+                status: 200,
+                body: #"[{"id":3,"title":"Apple cake","updatedAt":"2026-12-18T09:30:00.250Z","running":"c-9","#
+                    + #""preview":"Ben likes apple cake"},"#
+                    + #"{"id":2,"title":null,"updatedAt":"2026-12-17T20:00:00.000Z","running":null,"preview":""}]"#)
+        }
+        #expect(try await api.conversations().map(\.running) == ["c-9", nil])
     }
 
     @Test func deletesAConversation() async throws {
@@ -49,14 +63,53 @@ struct ChatAPITests {
         }
         let messages = try await api.messages(in: 3, before: 60, limit: 50)
         #expect(messages.map(\.role) == [.user, .assistant])
-        #expect(
-            messages[0].memories == [
-                ChatMessage.SavedMemory(id: 5, scope: .user, content: "Ben likes apple cake", action: nil)
-            ])
+        let memory = try #require(messages[0].memories.first)
+        #expect(memory.id == 5 && memory.scope == .user && memory.content == "Ben likes apple cake")
+        // An older server sends neither the action, nor the whole memory, nor the sources.
+        #expect(memory.action == nil && memory.memory == nil)
+        #expect(messages.map(\.sources) == [nil, nil])
         #expect(messages[1].interrupted)
         let url = try #require(StubProtocol.requests(to: api.baseURL).first?.url)
         #expect(url.path() == "/api/conversations/3/messages")
         #expect(url.query() == "before=60&limit=50")
+    }
+
+    // As docs/api.md describes the route: each memory in full with `action`, `changedSince` and `previousContent`,
+    // and `sources` on assistant messages.
+    @Test func loadsAPageWithWholeMemoriesAndSources() async throws {
+        let api = client { _ in
+            .response(
+                status: 200,
+                body: #"[{"id":40,"role":"user","modality":"text","content":"Ben likes plum cake now","#
+                    + #""interrupted":false,"createdAt":"2026-12-18T09:30:00.000Z","memories":[{"id":5,"#
+                    + #""scope":"family","mine":false,"content":"Ben likes plum cake","#
+                    + #""previousContent":"Ben likes apple cake","sensitive":false,"suggestedScope":null,"#
+                    + #""tags":["ben","cake"],"createdBy":null,"updatedAt":"2026-12-18T09:30:00.250Z","#
+                    + #""action":"updated","changedSince":false}]},"#
+                    + #"{"id":41,"role":"assistant","modality":"text","content":"Noted.","interrupted":false,"#
+                    + #""createdAt":"2026-12-18T09:30:02.000Z","memories":[],"sources":[{"query":"plum cake","#
+                    + #""items":[{"title":"Plum cake","url":"https://example.org/plum"}]},{"items":[]}]}]"#)
+        }
+        let messages = try await api.messages(in: 3, limit: 50)
+        let saved = try #require(messages[0].memories.first)
+        #expect(saved.action == "updated")
+        let memory = try #require(saved.memory)
+        #expect(memory.id == 5 && memory.scope == .family && !memory.mine && memory.createdBy == nil)
+        #expect(memory.previousContent == "Ben likes apple cake" && memory.tags == ["ben", "cake"])
+        #expect(memory.updatedAt == Date(timeIntervalSince1970: 1_797_586_200.25))
+        #expect(
+            messages[1].sources == [
+                Sources(query: "plum cake", items: [WebSource(title: "Plum cake", url: "https://example.org/plum")]),
+                Sources(query: nil, items: []),
+            ])
+    }
+
+    @Test func attachesWithoutText() async throws {
+        let api = client { _ in .response(status: 200, body: "", contentType: "text/event-stream") }
+        for try await _ in try await api.chat(conversationId: 3, clientMessageId: "c-9", text: nil) {}
+        let request = try #require(StubProtocol.requests(to: api.baseURL).first)
+        let body = try JSONSerialization.jsonObject(with: try #require(request.httpBody)) as? NSDictionary
+        #expect(body == ["conversationId": 3, "clientMessageId": "c-9"])
     }
 
     @Test func sendsAMessageAndOmitsAMissingConversation() async throws {

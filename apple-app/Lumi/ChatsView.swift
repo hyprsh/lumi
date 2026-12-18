@@ -17,7 +17,8 @@ struct ChatsView: View {
     }
 
     enum Route: Hashable {
-        case conversation(id: Int, title: String?)
+        /// `running`: the message whose reply still ran when the list loaded, to attach to (after a relaunch).
+        case conversation(id: Int, title: String?, running: String? = nil)
         /// A chat without a conversation yet; the server creates it with the first message.
         case new(UUID)
     }
@@ -26,7 +27,10 @@ struct ChatsView: View {
         @Bindable var app = app
         NavigationStack(path: $app.chatsPath) {
             List(conversations ?? []) { conversation in
-                NavigationLink(value: Route.conversation(id: conversation.id, title: conversation.title)) {
+                NavigationLink(
+                    value: Route.conversation(
+                        id: conversation.id, title: conversation.title, running: conversation.running)
+                ) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(conversation.title ?? String(localized: "New Chat"))
                             .lineLimit(2)
@@ -77,10 +81,10 @@ struct ChatsView: View {
             }
             .navigationDestination(for: Route.self) { route in
                 switch route {
-                case .conversation(let id, let title):
-                    ChatView(model: app.chats.chat(id), title: title)
+                case .conversation(let id, let title, let running):
+                    ChatView(model: app.chats.chat(id), title: title, running: running)
                 case .new(let key):
-                    ChatView(model: app.chats.newChat(key), title: nil)
+                    ChatView(model: app.chats.newChat(key), title: nil, running: nil)
                 }
             }
         }

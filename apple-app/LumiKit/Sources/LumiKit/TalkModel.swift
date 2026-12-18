@@ -629,9 +629,11 @@ public final class TalkModel: MemoryChipHost {
         for index in entries.indices { entries[index].confirmations.end() }
     }
 
+    /// An Undo that would share needs its question: `share(_:)` with the chip's `undoQuestion`.
     public func undo(_ chip: MemoryChip) async { await undoChip(chip) }
-    /// Shares it with the family or makes it private.
-    public func setScope(_ chip: MemoryChip, _ scope: MemoryScope) async { await setChipScope(chip, scope) }
+    /// Shares it, or undoes a change that made it private, once the question was answered with Share.
+    public func share(_ question: ShareQuestion) async { await shareChip(question) }
+    public func makePrivate(_ chip: MemoryChip) async { await makeChipPrivate(chip) }
     public func edit(_ chip: MemoryChip, _ content: String) async { await editChip(chip, content) }
     /// Dismisses the suggestion to share it.
     public func keepPrivate(_ chip: MemoryChip) async { await keepChipPrivate(chip) }

@@ -10,6 +10,7 @@ struct MemoriesView: View {
     @State private var pendingDelete: Memory?
     /// A suggestion to share, frozen for the question with the exact text and tags.
     @State private var pendingShare: MemoryWrite?
+    @State private var questionOpen = false
 
     enum Editing: Identifiable {
         case new(MemoryScope)
@@ -68,14 +69,8 @@ struct MemoriesView: View {
         } message: { memory in
             Text(deleteMessage(memory))
         }
-        .alert("Share With the Family?", isPresented: $pendingShare.isPresent(), presenting: pendingShare) { write in
-            Button("Cancel", role: .cancel) {}
-            Button("Share") {
-                Task { _ = await model.perform(write) }
-            }
-        } message: { write in
-            Text(shareMessage(write))
-        }
+        .shareQuestion($pendingShare, write: { $0 }) { _ = await model.perform($0) }
+        .waitsForShareQuestion($questionOpen)
         .alert("Lumi Couldn’t Do That", isPresented: errorShown) {
             Button("OK") {}
         } message: {
@@ -199,18 +194,139 @@ struct MemoriesView: View {
 
     private var errorShown: Binding<Bool> {
         Binding {
-            shownError != nil && editing == nil
+            shownError != nil && editing == nil && !questionOpen
         } set: {
             if !$0 { model.dismissError() }
         }
     }
 }
 
-/// The question before text goes to the family: the exact text and tags they will see.
-func shareMessage(_ write: MemoryWrite) -> String {
-    let text = String(localized: "Everyone in the family will see:\n“\(write.draft.content)”")
-    guard !write.draft.tags.isEmpty else { return text }
-    return text + "\n" + String(localized: "Tags: \(write.draft.tags.joined(separator: ", "))")
+extension View {
+    /// The question before text goes to the family, in the Memories view and on the chips of Chat and Talk: a sheet
+    /// with the exact text and tags they will see, Cancel and Share. A sheet, not an alert: an alert cuts a long text
+    /// and hides the tags at large text sizes. `share` runs before it closes; `onDismiss` after. While it is open,
+    /// until it has gone, it sets `ShareQuestionOpen`.
+    func shareQuestion<Item: Sendable>(
+        _ item: Binding<Item?>, write: @escaping (Item) -> MemoryWrite, onDismiss: (() -> Void)? = nil,
+        share: @escaping @MainActor (Item) async -> Void
+    ) -> some View {
+        modifier(ShareQuestion(item: item, write: write, onDismiss: onDismiss, share: share))
+    }
+
+    /// An error alert waits until the question sheet has gone: presented while the sheet closes, it would not show.
+    func waitsForShareQuestion(_ open: Binding<Bool>) -> some View {
+        onPreferenceChange(ShareQuestionOpen.self) { value in
+            Task { @MainActor in open.wrappedValue = value }
+        }
+    }
+}
+
+/// A share question is open on this screen, from the moment it is asked until its sheet has gone.
+struct ShareQuestionOpen: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
+}
+
+private struct ShareQuestion<Item: Sendable>: ViewModifier {
+    @Binding var item: Item?
+    let write: (Item) -> MemoryWrite
+    let onDismiss: (() -> Void)?
+    let share: @MainActor (Item) async -> Void
+    @State private var isOpen = false
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(
+                item: Binding {
+                    item.map(Presented.init)
+                } set: {
+                    item = $0?.value
+                },
+                onDismiss: {
+                    isOpen = false
+                    onDismiss?()
+                }
+            ) { presented in
+                ShareQuestionSheet(write: write(presented.value)) { await share(presented.value) }
+            }
+            .onChange(of: item != nil) { _, asked in
+                if asked { isOpen = true }
+            }
+            .preference(key: ShareQuestionOpen.self, value: isOpen)
+    }
+}
+
+/// One question at a time, kept by the sheet while it closes.
+private struct Presented<Value>: Identifiable {
+    let value: Value
+    var id: Int { 0 }
+}
+
+/// The text and tags as they will be sent, scrollable, with Cancel and Share in the bar as the edit sheet has them.
+/// It opens at half height and grows to full height once when the text needs it; at the accessibility text sizes it
+/// is full height. Lines in the primary colour, so they stay readable on the sheet's glass.
+private struct ShareQuestionSheet: View {
+    let write: MemoryWrite
+    let share: @MainActor () async -> Void
+    @State private var sharing = false
+    @State private var detent = PresentationDetent.medium
+    @State private var grew = false
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    // In the content, not the bar: an inline title is cut at large text sizes.
+                    Text("Share With the Family?")
+                        .font(.title2.weight(.bold))
+                        .accessibilityAddTraits(.isHeader)
+                        .padding(.bottom, 4)
+                    Text("Everyone in the family will see:")
+                        .font(.subheadline)
+                    Text(verbatim: write.draft.content)
+                    if !write.draft.tags.isEmpty {
+                        Text("Tags: \(write.draft.tags.joined(separator: ", "))")
+                            .font(.subheadline)
+                            .padding(.top, 12)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding()
+            }
+            .scrollIndicators(.visible)
+            .scrollIndicatorsFlash(onAppear: true)
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                geometry.containerSize.height > 0 && geometry.contentSize.height > geometry.containerSize.height
+            } action: { _, overflows in
+                // Once: dragged down again, it stays where it was put.
+                guard overflows, !grew else { return }
+                grew = true
+                detent = .large
+            }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                        // Closing would not stop the request.
+                        .disabled(sharing)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Share") {
+                        sharing = true
+                        Task {
+                            await share()
+                            dismiss()
+                        }
+                    }
+                    .disabled(sharing)
+                }
+            }
+        }
+        .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.medium, .large], selection: $detent)
+        .interactiveDismissDisabled(sharing)
+    }
 }
 
 /// Names the memory, cut after a few lines.
@@ -349,6 +465,9 @@ private struct MemoryEditor: View {
     #endif
     /// Frozen when Save is tapped: the question shows it, and Share sends it.
     @State private var pendingShare: MemoryWrite?
+    /// The question's Share went through: the sheet closes once the question has.
+    @State private var shared = false
+    @State private var questionOpen = false
     @State private var confirmsDelete = false
     @State private var saving = false
     /// This sheet's own write failed: only then does it show the error, never one of a write started in the list.
@@ -441,13 +560,10 @@ private struct MemoryEditor: View {
                 }
             }
             .disabled(saving)
-            .alert("Share With the Family?", isPresented: $pendingShare.isPresent(), presenting: pendingShare) {
-                write in
-                Button("Cancel", role: .cancel) {}
-                Button("Share") { run { await model.perform(write) } }
-            } message: { write in
-                Text(shareMessage(write))
+            .shareQuestion($pendingShare, write: { $0 }, onDismiss: { if shared { dismiss() } }) { write in
+                shared = await perform { await model.perform(write) }
             }
+            .waitsForShareQuestion($questionOpen)
             .alert("Delete This Memory?", isPresented: $confirmsDelete) {
                 Button("Cancel", role: .cancel) {}
                 Button("Delete Memory", role: .destructive) {
@@ -495,17 +611,21 @@ private struct MemoryEditor: View {
     /// Closes the sheet when the write went through, or when the memory changed meanwhile: the list then shows it
     /// reloaded and says so. Otherwise it stays with what was typed, and the error shows here.
     private func run(_ write: @escaping () async -> WriteResult) {
+        Task { if await perform(write) { dismiss() } }
+    }
+
+    /// True when the sheet may close.
+    private func perform(_ write: () async -> WriteResult) async -> Bool {
         saving = true
-        Task {
-            let result = await write()
-            saving = false
-            if result == .failed { failed = model.error != nil } else { dismiss() }
-        }
+        let result = await write()
+        saving = false
+        if result == .failed { failed = model.error != nil }
+        return result != .failed
     }
 
     private var errorShown: Binding<Bool> {
         Binding {
-            failed && model.error != nil
+            failed && model.error != nil && !questionOpen
         } set: {
             if !$0 {
                 failed = false

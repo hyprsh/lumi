@@ -6,15 +6,19 @@ import SwiftUI
 struct ChatView: View {
     @State private var model: ConversationModel
     let title: String?
+    /// The message whose reply ran when the chat list loaded.
+    let running: String?
     @Environment(AppState.self) private var app
     @Environment(\.scenePhase) private var scenePhase
     @State private var position = ScrollPosition()
     /// Whether the list shows its end. Only then does it follow a streaming reply.
     @State private var atBottom = true
+    @State private var questionOpen = false
 
-    init(model: ConversationModel, title: String?) {
+    init(model: ConversationModel, title: String?, running: String?) {
         _model = State(initialValue: model)
         self.title = title
+        self.running = running
     }
 
     var body: some View {
@@ -28,7 +32,7 @@ struct ChatView: View {
             } description: {
                 Text(loadError.userMessage)
             } actions: {
-                Button("Try Again") { Task { await model.load() } }
+                Button("Try Again") { Task { await model.load(running: running) } }
             }
             .navigationTitle(navigationTitle)
             .navigationBarTitleDisplayMode(.inline)
@@ -96,7 +100,7 @@ struct ChatView: View {
         .task {
             // A kept model's reply may have lost its connection while the app was in the background.
             model.reattach()
-            await model.load()
+            await model.load(running: running)
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { model.reattach() }
@@ -104,6 +108,7 @@ struct ChatView: View {
         .onChange(of: model.isReplying) { wasReplying, isReplying in
             if wasReplying, !isReplying { announceEnd() }
         }
+        .waitsForShareQuestion($questionOpen)
         .alert("Lumi Couldn’t Do That", isPresented: errorShown) {
             Button("OK") {}
         } message: {
@@ -120,7 +125,7 @@ struct ChatView: View {
     /// A 401 unpairs and the welcome screen replaces this one, so it gets no alert.
     private var errorShown: Binding<Bool> {
         Binding {
-            model.error != nil && model.error as? APIError != .unauthorized
+            model.error != nil && model.error as? APIError != .unauthorized && !questionOpen
         } set: {
             if !$0 { model.error = nil }
         }

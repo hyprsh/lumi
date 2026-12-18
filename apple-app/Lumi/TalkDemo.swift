@@ -8,7 +8,7 @@
     nonisolated enum TalkDemo: String {
         case microphone, listening, hearing, thinking, speaking, confirming, memory, muted, reconnecting,
             reconnectingMuted,
-            interrupted
+            interrupted, share
 
         static var current: TalkDemo? {
             UserDefaults.standard.string(forKey: "talkDemo").flatMap(TalkDemo.init)
@@ -80,6 +80,14 @@
                     #"{"type":"confirm","confirmationId":"k1","tool":"save_memory","summary":"Save memory (family): \"The cat’s vaccination is on June 12.\"","decline":"keep_private"}"#,
                     #"{"type":"response.text","response":2,"text":"Shall I save for the family: The cat’s vaccination is on June 12?"}"#,
                     #"{"type":"state","state":"confirming"}"#,
+                ]
+            case .share:
+                lines += [
+                    #"{"type":"transcript","text":"Remember that the spare key is with the neighbours.","final":true}"#,
+                    #"{"type":"response.start","response":2}"#,
+                    #"{"type":"memory","action":"saved","memory":{"id":6,"scope":"user","mine":true,"content":"The spare key is with the neighbours on the second floor.","previousContent":null,"sensitive":false,"suggestedScope":"family","tags":["home","keys"],"createdBy":"tool","updatedAt":"2026-12-18T09:30:00.000Z"}}"#,
+                    #"{"type":"response.text","response":2,"text":"I’ll remember that just for you."}"#,
+                    #"{"type":"state","state":"listening"}"#,
                 ]
             case .memory:
                 lines += [
