@@ -250,7 +250,8 @@ test("the system prompt holds no time and stays the same hours later", async () 
   const [a = "", b] = llm.requests.map((r) => r.messages[0]?.content ?? "");
   expect(a).toBe(b ?? "");
   expect(a).not.toMatch(/\d{1,2}:\d{2}|2027|Friday/);
-  expect(a.split(/\s+/).length).toBeLessThan(130);
+  // Every sentence is in every request: add one only with a measurement that it helps.
+  expect(a.split(/\s+/).length).toBeLessThan(200);
 });
 
 test("a client that disconnects mid-stream does not stop the reply", async () => {
@@ -986,7 +987,7 @@ test("injection in the same turn: a write after an external result waits for con
   expect(ran("fake_save")).toEqual([]);
   expect(notes).toHaveLength(1);
   expect(rows("SELECT role, tool_call_id, content FROM messages ORDER BY id DESC LIMIT 2")).toEqual([
-    { role: "assistant", tool_call_id: null, content: "\n\nOkay, das lasse ich so." },
+    { role: "assistant", tool_call_id: null, content: "\n\nOkay, dann lasse ich das." },
     {
       role: "tool",
       tool_call_id: callId(start?.data.responseId, 1, 0),
@@ -1104,19 +1105,19 @@ test("after a no the server ends the reply itself: no further model call, a fixe
   await answer(confirm.data.confirmationId as string, false);
   const events = await stream.rest();
   expect(toolEvents(events)).toEqual(["fake_delete:declined"]);
-  expect(events.filter((e) => e.event === "delta").map((e) => e.data.text)).toEqual(["\n\nOkay, das lasse ich so."]);
+  expect(events.filter((e) => e.event === "delta").map((e) => e.data.text)).toEqual(["\n\nOkay, dann lasse ich das."]);
   expect(events.at(-1)).toMatchObject({ event: "done", data: { finishReason: "stop" } });
   expect(llm.requests).toHaveLength(1);
   expect(ran("fake_delete")).toEqual([]);
   expect(notes).toHaveLength(1);
   expect(rows("SELECT role, content FROM messages ORDER BY id DESC LIMIT 2")).toEqual([
-    { role: "assistant", content: "\n\nOkay, das lasse ich so." },
+    { role: "assistant", content: "\n\nOkay, dann lasse ich das." },
     { role: "tool", content: "The user declined." },
   ]);
   // A resend shows the same text as the live stream did.
   const resend = await turn(annaToken, { text: "Lösch die Notiz", clientMessageId: "nein" });
   expect(resend.filter((e) => e.event === "delta").map((e) => e.data.text)).toEqual([
-    "Ich lösche das.\n\nOkay, das lasse ich so.",
+    "Ich lösche das.\n\nOkay, dann lasse ich das.",
   ]);
   expect(llm.requests).toHaveLength(1);
 });
@@ -1189,7 +1190,7 @@ test("after a no, an English profile gets the English sentence, without a separa
   const stream = sse(await chat(annaToken, { text: "Delete the note" }));
   await answer((await stream.until("confirm")).data.confirmationId as string, false);
   expect((await stream.rest()).filter((e) => e.event === "delta").map((e) => e.data.text)).toEqual([
-    "Okay, I've left that as it is.",
+    "Okay, I'll leave it.",
   ]);
 });
 
@@ -1211,7 +1212,7 @@ test("an unanswered confirmation is declined after the timeout", async () => {
   expect(rest.at(-1)?.event).toBe("done");
   expect(ran("fake_delete")).toEqual([]);
   expect(rows("SELECT content FROM messages ORDER BY id DESC LIMIT 2").map((r) => r.content)).toEqual([
-    "Okay, das lasse ich so.",
+    "Okay, dann lasse ich das.",
     "The user declined.",
   ]);
   expect((await answer(confirm.data.confirmationId as string, true)).status).toBe(404);

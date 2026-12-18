@@ -20,27 +20,43 @@ speaker ← WebSocket ← server ← TTS ← sentence splitter ← LLM stream �
 
 | Event | Result |
 |---|---|
-| User finished speaking | `listening` → `thinking` |
-| First audio sent | `thinking` → `speaking` |
-| Playback finished on the device | `speaking` → `listening` |
+| A final transcript with letters, in `listening` | `listening` → `thinking`. Other transcripts start no turn |
+| First audio frame of the reply sent | `thinking` → `speaking` |
+| The device reports playback finished (or audio length + 1 s passed), or nothing was spoken | `speaking` → `listening` |
 | User speaks during `thinking` or `speaking` | Cancel, go to `listening` |
 | A tool needs confirmation | Lumi asks out loud, then `confirming` |
 | User speaks during `confirming` | Code reads the transcript as yes, no or something else. Something else declines and becomes a new request |
 
 The model never decides whether the user said yes.
 
-If the user keeps talking before Lumi's first audio, the turn ended too early. Cancel it and add the new words to the **same** user message. Writes that already finished stay in the history as tool results, so running the turn again does not create a second reminder.
+A spoken turn is a chat turn (`chat.ts`): same conversation, prompt, memory and tools, thinking off. Each sentence of the reply is prepared for speech and sent to the worker as soon as the splitter has it; sentences with nothing to say are skipped. The server warms the prompt cache when the session opens.
+
+The model knows when it is heard: the system prompt has one fixed sentence about it, and the context block of a spoken message has a second line, `Spoken through speech recognition`. It then answers in a few short sentences without lists, Markdown or links, and asks back when the words make no sense.
+
+If the user keeps talking before Lumi's first audio, the turn ended too early. Cancel it, store no answer, and add the next transcript to the **same** user message (one space between), unless another message came in meanwhile or more than 10 s passed: then it is a new message. Writes that already finished stay in the history as tool results, so running the turn again does not save a memory twice.
+
+**Spoken confirmation:** the question is built in code from the tool call, in the profile language, with the memory text (`question` next to each tool in `tools.ts`), such as „Soll ich für die Familie speichern: Der Schornsteinfeger kommt am Montag?“; the opening points forward, so the pause at the colon does not sound like a second question. A transcript is an answer only if its utterance started (`speech.started`) after the question's first audio reached the device (a frame the socket dropped does not count); one answer answers one question. An answer is read by `yesOrNo`: yes approves; no declines and the fixed closing sentence is spoken; anything else, and any transcript that is not an answer, declines without speaking it (nor storing it) and becomes the next turn. A `confirm` from the device works too. Speech that starts after the question's audio began stops that audio but not the question: the answer counts. An utterance that began earlier is never an answer: the question is declined silently and the words become the next turn (known limit: an early "Ja" loses the save without a spoken notice).
+
+**Slow tools:** when `web_search` or `web_fetch` starts and nothing of the reply was spoken yet, Lumi says „Ich schaue kurz nach.“ or "Let me check." first. It is not stored.
 
 ## Barge-in
 
-1. The worker reports speech while Lumi is speaking.
-2. The server sends `speech.cancel` to the device, aborts the LLM request, and cancels TTS.
-3. The device drops its playback buffer immediately.
-4. The device reports how much audio was played. The worker reports the length of each sentence, so the server can store only the sentences the user heard. The model then does not believe it said the rest.
+1. The worker reports `speech.sustained` once an utterance holds 160 ms of speech (`SUSTAINED`, 5 chunks of 32 ms; 7 chunks missed the 300 ms budget). `speech.started` after 64 ms does not interrupt, so a cough does not stop Lumi.
+2. In `thinking` or `speaking` the server sends `speech.cancel` to the device and `cancel` to the worker, aborts the LLM request, and goes to `listening`. In `confirming` only the question's audio stops.
+3. The device drops its playback buffer immediately and reports how much audio of that response it played.
+4. The server stores what the user heard, see below.
 
-Every reply has a `response_id`. Audio for a cancelled reply is discarded at every hop.
+Every reply has its own response number. Audio and `response.*` events of a cancelled reply are dropped at every hop, in whatever order they arrive.
 
-Require about 200 ms of speech before cancelling, so a cough does not stop Lumi. Ignoring short agreement such as "mhm" or "ja" is a later improvement.
+Ignoring short agreement such as "mhm" or "ja" is a later improvement: today a transcript without `speech.sustained` is ignored while Lumi thinks or speaks, and while a turn waits after "something else".
+
+## What is stored
+
+Only what the user heard, so the model does not believe it said the rest. The worker reports each sentence's length (`segment.done.durationMs`) and the device answers a cancel with `playback { playedMs }`. The interrupted answer keeps the sentences that had started playing by `playedMs`, and only those of which at least one audio frame reached the device; without a report within 500 ms, the sentences whose audio had been sent completely. It is stored with `interrupted: true`, also when the model had already finished it. Text of earlier tool rounds that is already stored stays as it is. Closing the session mid-reply stores the same way, without waiting for the device.
+
+- A transcript that comes after a cancel waits for the device's report or the 500 ms deadline, so the interrupted answer is stored first. Several transcripts in that time become one turn, joined with a space.
+- A finished answer that is still playing keeps the conversation busy: a typed message is `reply_running` until playback finished or the interruption is stored.
+- Without the final `playback { finished }`, a turn ends 1 s after the estimated end of playback: each forwarded frame plays after the previous one, or at once after a gap (such as a question waiting for its answer).
 
 ## Latency
 
@@ -68,7 +84,13 @@ Every turn was under 2 s. Not in these numbers: network, the playback buffer (60
 
 The larger risk is recognition, not speed. On the German TTS clips Parakeet turned "Ja." into "Yeah." and "Danke." into "Doug K", and broke English words inside German sentences ("Update", "Machine Learning"). In a third of the German turns the LLM then answered in English, mostly "I didn't catch that". Recordings of the family's real voices are needed before this is judged, see [models.md](models.md#speech-to-text).
 
-Log a timestamp for each step in every turn, and cached and uncached prompt tokens.
+**Whole sessions** through `/api/voice`, measured on the host on 2026-12-18 with a throwaway script: TTS clips of invented questions (worker voice, resampled to 16 kHz) streamed as a device would, in real time, 22 German and 22 English turns, warm cache. From the end of the clip to the first audio frame at the device: German median 611 ms, p95 758 ms; English 594 / 731 ms; all 44 turns under 1.2 s (worst 869 ms).
+
+Barge-in with `SUSTAINED = 5`, from the first sample of speech to `speech.cancel` at the device, 10 tries each while Lumi spoke (median / p95 / worst): „Warte mal bitte kurz.“ 145 / 163 / 163 ms, "Wait a second please." 143 / 163 / 163 ms, all under the 300 ms budget. „Stopp, das reicht.“ 399 / 879 / 879 ms, none under 300 ms: „Stopp“ alone holds fewer than 5 speech chunks, so the cancel waits for „das reicht“, and in 4 of 10 tries for its end. On 2026-12-18 the owner accepted that a short word followed by a pause („Stopp, das reicht.“) takes about 400 ms or more for now; the 300 ms budget is measured on continuous speech. The server's own part is one synchronous step. No audio frame or `response.*` event of a cancelled reply reached the device; the stored answers held only the sentences that had started playing.
+
+Spoken confirmations (save for the family, yes and no, both languages) were read correctly 4 of 4 times.
+
+The server logs one line per voice turn, in milliseconds after the transcript arrived: reply started, first token, first sentence sent to the worker, first audio forwarded, end; how it ended (`finished`, `cancelled`, `dropped`, `declined`, `closed`); and prompt and cached tokens of the first model call. The worker logs the steps before the transcript. Never text or audio.
 
 ## German and English
 

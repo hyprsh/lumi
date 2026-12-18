@@ -17,6 +17,8 @@ cd voice-worker && HF_HUB_OFFLINE=1 uv run pytest -m models -s      # real model
 
 `LUMI_SEARXNG_URL` (the local value is `http://127.0.0.1:8888`) and `LUMI_BRAVE_KEY` turn on web search: each one that is set enables its provider, and with neither there is no `web_search` tool. `bun run eval:websearch` checks with the real model, against a fake provider, that queries carry no private facts the user did not say (`server/eval/websearch.json`); it is not part of `./verify`.
 
+`LUMI_VOICE_URL` is the voice worker's socket, default `ws://127.0.0.1:8090`. The server starts without it; only voice sessions then fail with `voice_unavailable`.
+
 The voice worker loads and warms every model before it listens, from the Hugging Face cache (`HF_HUB_OFFLINE=1` makes a missing model an error instead of a download). `LUMI_VOICE_PORT` is its port, default 8090. `LUMI_STT_MODEL` is the recogniser, default `mlx-community/parakeet-tdt-0.6b-v3`. `LUMI_TTS_GERMAN` is the German Pocket TTS model, `german` (default) or `german_24l`. It logs one line per turn and per spoken segment with durations only, never audio or text. The model tests make their audio with Pocket TTS at test time, so no recording is stored; run them alone, they need the GPU.
 
 CI runs on Linux, so nothing in `./verify` may need MLX or a model. The model packages are installed only on macOS.

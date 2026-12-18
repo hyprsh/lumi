@@ -20,6 +20,7 @@ import type { EmbedConfig } from "./embed.ts";
 import { createExtractor, type ExtractorOptions } from "./extract.ts";
 import { createMemories, memoryJson, normalizeTags, type MemoryOptions } from "./memory.ts";
 import { defaultTools, webSearchTool } from "./tools.ts";
+import { createVoice, type VoiceData, type VoiceOptions } from "./voice.ts";
 import type { SearchProvider } from "./web-search.ts";
 import {
   ForbiddenError,
@@ -194,7 +195,7 @@ const conversationJson = (conversation: Conversation) => ({
   updatedAt: iso(conversation.updatedAt),
 });
 
-type Ctx = { req: Request; server: Bun.Server<undefined>; text: string; now: number; params: string[]; auth: Auth };
+type Ctx = { req: Request; server: Bun.Server<VoiceData>; text: string; now: number; params: string[]; auth: Auth };
 // Handlers are synchronous: the body is read before, so nothing can change between the checks and the writes.
 type Handler = (ctx: Ctx) => Response;
 type Access = "public" | "user" | "admin";
@@ -208,9 +209,10 @@ export type Options = Partial<Omit<ChatOptions, "memories" | "onTurn">> &
     extract?: Pick<ExtractorOptions, "idleMs" | "sweepMs" | "pauseMs">;
     /** Without a provider there is no `web_search` tool. */
     search?: { providers: SearchProvider[]; timeoutMs?: number };
+    voice?: VoiceOptions;
   };
 
-/** Returns the request handler of the HTTP API. */
+/** Returns the request handler of the HTTP API and the handler of the voice socket. */
 export function createHandler(db: Database, options: Options) {
   const {
     clock = Date.now,
@@ -224,11 +226,19 @@ export function createHandler(db: Database, options: Options) {
     memory,
     extract,
     search,
+    voice: voiceOptions = { url: "ws://127.0.0.1:8090" },
   } = options;
   const memories = createMemories(db, embed, memory);
   memories.wake(); // the sweep at start
   // The extractor never starts while a reply runs, and every turn interrupts it.
-  const extractor = createExtractor(db, { clock, llm, memories, autoFamily, busy: () => chat.busy(), ...extract });
+  const extractor = createExtractor(db, {
+    clock,
+    llm,
+    memories,
+    autoFamily,
+    busy: () => chat.busy() || voice.busy(),
+    ...extract,
+  });
   const chat = createChat(db, {
     clock,
     llm,
@@ -238,8 +248,10 @@ export function createHandler(db: Database, options: Options) {
     confirmMs,
     autoFamily,
     memories,
+    holds: (userId, conversationId) => voice.holds(userId, conversationId),
     onTurn: extractor.interrupt,
   });
+  const voice = createVoice(db, chat, { ...voiceOptions, clock });
   // One counter for the whole server: behind a proxy every client has the same address, and identity must not come from the network.
   let failedPairings: number[] = [];
 
@@ -520,9 +532,13 @@ export function createHandler(db: Database, options: Options) {
     ],
   ];
 
-  return async (req: Request, server: Bun.Server<undefined>): Promise<Response> => {
+  const fetch = async (req: Request, server: Bun.Server<VoiceData>): Promise<Response | undefined> => {
     const path = new URL(req.url).pathname;
     try {
+      if (req.method === "GET" && path === "/api/voice") {
+        const auth = authenticateRequest(db, req, clock());
+        return voice.upgrade(req, server, auth.user, auth.device.id);
+      }
       for (const [method, pattern, access, handler] of routes) {
         const match = req.method === method ? pattern.exec(path) : null;
         if (!match) continue;
@@ -545,4 +561,5 @@ export function createHandler(db: Database, options: Options) {
       return response;
     }
   };
+  return { fetch, websocket: voice.websocket };
 }

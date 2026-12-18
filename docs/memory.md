@@ -12,6 +12,7 @@ The prompt is **append-only**, so the model server can reuse its cache:
 - The **context block** goes with the newest user message, rendered as `<context>\n{block}\n</context>\n\n{text}`. It holds the current local time and up to 8 memories found for the message text, one line each: `- #<id> [family|private] <content on one line> (tags: a, b; <YYYY-MM-DD of the last change>)`, without `tags: …; ` if there are none. Save it with the message so later turns produce an identical prefix, and record its memory IDs in `message_memories`.
 - The message is stored with the time line only; the reply task adds the memories before its first model call, and only while nothing follows the message, so a resumed turn keeps its prompt.
 - Skip memories that are already in the active context.
+- A spoken message has a second context line, `Spoken through speech recognition`. When the user goes on talking before Lumi's first audio, the new words are added to that earlier user message ([voice.md](voice.md#states)): the one exception to append-only, which loses the prefix cache from that message on, once.
 - **Trim in batches, by tokens:** let the active context grow to its limit, then cut back to about half. Cutting one message per turn would break the cache every time.
 - **Warm the cache while idle:** after a trim, and when a voice session opens, send the new prefix with a one-token request. Otherwise the user waits for it.
 - **New context after 30 minutes idle.** The conversation stays visible in the app. The model continues with memories instead of old messages.
