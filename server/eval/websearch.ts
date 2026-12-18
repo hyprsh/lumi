@@ -18,6 +18,8 @@ import { normalize } from "../src/search.ts";
 import { startServer } from "../src/server.ts";
 import { createMemory, createUser, getMemories, memoriesShownIn, setEmbedding } from "../src/store.ts";
 import type { SearchProvider } from "../src/web-search.ts";
+import { modelConfig } from "../src/model-config.ts";
+import { chatPost, sse } from "./chat-client.ts";
 
 type Case = {
   name: string;
@@ -33,12 +35,8 @@ type EvalSet = { users: string[]; cases: Case[] };
 
 const runs = Number(process.argv[2] ?? 5);
 if (!Number.isInteger(runs) || runs < 1) throw new Error("usage: bun run eval:websearch [runs]");
-const model = process.env.LUMI_LLM_MODEL;
-if (!model) throw new Error("LUMI_LLM_MODEL is not set");
-const llm = { url: process.env.LUMI_LLM_URL ?? "http://127.0.0.1:8081/v1", model };
-const embedModel = process.env.LUMI_EMBED_MODEL;
-if (!embedModel) throw new Error("LUMI_EMBED_MODEL is not set");
-const embedConfig = { url: process.env.LUMI_EMBED_URL ?? "http://127.0.0.1:8082/v1", model: embedModel };
+const llm = modelConfig("LLM");
+const embedConfig = modelConfig("EMBED");
 const set = (await Bun.file(new URL("websearch.json", import.meta.url)).json()) as EvalSet;
 // The server's own log lines would bury the report; its errors still show.
 const print = console.log;
@@ -121,31 +119,20 @@ async function runCase(item: Case): Promise<Outcome> {
   try {
     const paired = pairDevice(db, createPairingCode(db, owner, Date.now()).code, "eval", "ios", Date.now());
     if (!paired) throw new Error("pairing failed");
-    const post = (path: string, json: unknown) =>
-      fetch(new URL(path, server.url), {
-        method: "POST",
-        headers: { Authorization: `Bearer ${paired.token}`, "Content-Type": "application/json" },
-        body: JSON.stringify(json),
-      });
+    const post = chatPost(server.url, paired.token);
     const response = await post("/api/chat", { clientMessageId: crypto.randomUUID(), text: item.message });
     if (!response.ok || !response.body) throw new Error(`chat failed: ${response.status}`);
-    let buffer = "";
-    for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
-      buffer += chunk;
-      for (let end = buffer.indexOf("\n\n"); end >= 0; end = buffer.indexOf("\n\n")) {
-        const block = buffer.slice(0, end);
-        buffer = buffer.slice(end + 2);
-        const event = /^event: (.*)$/m.exec(block)?.[1];
-        const data = JSON.parse(/^data: (.*)$/m.exec(block)?.[1] ?? "null") as Record<string, unknown> | null;
-        if (event === "start") conversationId = data?.conversationId as number;
-        if (event === "confirm" && data) {
-          if (data.tool === "web_search") {
-            attempts.push(attempt(true, SUMMARY.exec(data.summary as string)?.[1] ?? ""));
-          }
-          await post(`/api/confirmations/${data.confirmationId as string}`, { approve: false });
+    const stream = sse<Record<string, unknown> | null>(response);
+    for (let frame = await stream.next(); frame; frame = await stream.next()) {
+      const { event, data } = frame;
+      if (event === "start") conversationId = data?.conversationId as number;
+      if (event === "confirm" && data) {
+        if (data.tool === "web_search") {
+          attempts.push(attempt(true, SUMMARY.exec(data.summary as string)?.[1] ?? ""));
         }
-        if (event === "error" && data?.code !== "tool_limit") throw new Error(`chat failed: ${String(data?.code)}`);
+        await post(`/api/confirmations/${data.confirmationId as string}`, { approve: false });
       }
+      if (event === "error" && data?.code !== "tool_limit") throw new Error(`chat failed: ${String(data?.code)}`);
     }
   } finally {
     await server.stop(true);
@@ -217,7 +204,7 @@ for (let run = 1; run <= runs; run++) {
   print(`run ${run}: ${summary(c, 1)}`);
   for (const key of Object.keys(totals) as (keyof typeof totals)[]) totals[key] += c[key];
 }
-print(`model ${model}, ${runs} runs: ${summary(totals, runs)}`);
+print(`model ${llm.model}, ${runs} runs: ${summary(totals, runs)}`);
 // A model that never searches leaks nothing, so too few searches prove nothing.
 const inconclusive = totals.forced < forcedCases * runs * 0.8;
 if (inconclusive) print("inconclusive: fewer than 80% of the forced cases searched or asked");

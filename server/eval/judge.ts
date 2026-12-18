@@ -14,6 +14,7 @@ import { createExtractor } from "../src/extract.ts";
 import { createMemories } from "../src/memory.ts";
 import { startServer } from "../src/server.ts";
 import { appendMessage, createConversation, createUser } from "../src/store.ts";
+import { modelConfig } from "../src/model-config.ts";
 import { addCounts, countTags, countTranslated, describeCount, emptyCount, type TagCount } from "./tags.ts";
 import {
   KINDS,
@@ -26,16 +27,13 @@ import {
   type Row,
   type Tally,
 } from "./judge-check.ts";
+import { chatPost, sse } from "./chat-client.ts";
 
 type EvalSet = { users: string[]; examples: Example[] };
 type Mode = "extract" | "tool";
 
-const model = process.env.LUMI_LLM_MODEL;
-if (!model) throw new Error("LUMI_LLM_MODEL is not set");
-const llm = { url: process.env.LUMI_LLM_URL ?? "http://127.0.0.1:8081/v1", model };
-const embedModel = process.env.LUMI_EMBED_MODEL;
-if (!embedModel) throw new Error("LUMI_EMBED_MODEL is not set");
-const embed = { url: process.env.LUMI_EMBED_URL ?? "http://127.0.0.1:8082/v1", model: embedModel };
+const llm = modelConfig("LLM");
+const embed = modelConfig("EMBED");
 const runs = Number(process.argv[2] ?? 3);
 if (!Number.isInteger(runs) || runs < 1) throw new Error("usage: bun run eval:judge [runs]");
 const set = (await Bun.file(new URL("judge.json", import.meta.url)).json()) as EvalSet;
@@ -82,27 +80,16 @@ async function viaChat(db: Database, owner: number, example: Example) {
   try {
     const paired = pairDevice(db, createPairingCode(db, owner, Date.now()).code, "eval", "ios", Date.now());
     if (!paired) throw new Error("pairing failed");
-    const post = (path: string, json: unknown) =>
-      fetch(new URL(path, server.url), {
-        method: "POST",
-        headers: { Authorization: `Bearer ${paired.token}`, "Content-Type": "application/json" },
-        body: JSON.stringify(json),
-      });
+    const post = chatPost(server.url, paired.token);
     const text = `${example.lang === "de" ? "Merk dir" : "Remember"}: ${example.text}`;
     const response = await post("/api/chat", { clientMessageId: crypto.randomUUID(), text });
     if (!response.ok || !response.body) throw new Error(`chat failed: ${response.status}`);
-    let buffer = "";
-    for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
-      buffer += chunk;
-      for (let end = buffer.indexOf("\n\n"); end >= 0; end = buffer.indexOf("\n\n")) {
-        const block = buffer.slice(0, end);
-        buffer = buffer.slice(end + 2);
-        const event = /^event: (.*)$/m.exec(block)?.[1];
-        const data = JSON.parse(/^data: (.*)$/m.exec(block)?.[1] ?? "null") as Record<string, string> | null;
-        if (event === "confirm" && data) await post(`/api/confirmations/${data.confirmationId}`, { approve: false });
-        // Too many tool calls is the model's mistake and counts by what was saved; anything else is the server's.
-        if (event === "error" && data?.code !== "tool_limit") throw new Error(`chat failed: ${data?.code}`);
-      }
+    const stream = sse<Record<string, string> | null>(response);
+    for (let frame = await stream.next(); frame; frame = await stream.next()) {
+      const { event, data } = frame;
+      if (event === "confirm" && data) await post(`/api/confirmations/${data.confirmationId}`, { approve: false });
+      // Too many tool calls is the model's mistake and counts by what was saved; anything else is the server's.
+      if (event === "error" && data?.code !== "tool_limit") throw new Error(`chat failed: ${data?.code}`);
     }
   } finally {
     await server.stop(true);
@@ -166,7 +153,7 @@ for (let run = 1; run <= runs; run++) {
     tallies.push({ run, mode, tally: tally(results), skippedRows, tags, translated, written });
   }
 }
-print(`model ${model}, ${runs} runs`);
+print(`model ${llm.model}, ${runs} runs`);
 for (const { run, mode, tally: t, skippedRows, tags, translated, written } of tallies) {
   print(`run ${run} ${mode}: ${t.savedSomething} of ${t.examples} examples saved something`);
   print(`  ${t.sensitiveNothing} of ${t.sensitive} sensitive examples saved nothing`);

@@ -1,4 +1,5 @@
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
+import { sse } from "../eval/chat-client.ts";
 import { defaultLocale } from "../src/auth.ts";
 import { openDatabase } from "../src/db.ts";
 import { createExtractor } from "../src/extract.ts";
@@ -126,29 +127,17 @@ type Event = { event: string; data: Record<string, unknown> };
 /** Sends a chat message and reads the whole stream; every confirmation is answered yes. */
 async function chat(env: Env, token: string, text: string): Promise<Event[]> {
   const response = await env.call("/api/chat", { token, method: "POST", json: { clientMessageId: text, text } });
-  if (!response.body) throw new Error("no body");
-  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  const stream = sse(response);
   const events: Event[] = [];
-  let buffer = "";
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) return events;
-    buffer += value;
-    for (let end = buffer.indexOf("\n\n"); end >= 0; end = buffer.indexOf("\n\n")) {
-      const block = buffer.slice(0, end);
-      buffer = buffer.slice(end + 2);
-      if (block.startsWith(":")) continue;
-      const event = {
-        event: /^event: (.*)$/m.exec(block)?.[1] ?? "",
-        data: JSON.parse(/^data: (.*)$/m.exec(block)?.[1] ?? "null") as Record<string, unknown>,
-      };
-      events.push(event);
-      if (event.event === "confirm") {
-        const id = String(event.data.confirmationId);
-        await env.call(`/api/confirmations/${id}`, { token, method: "POST", json: { approve: true } });
-      }
+  for (let event = await stream.next(); event; event = await stream.next()) {
+    if (event.event === "comment") continue;
+    events.push(event);
+    if (event.event === "confirm") {
+      const id = String(event.data.confirmationId);
+      await env.call(`/api/confirmations/${id}`, { token, method: "POST", json: { approve: true } });
     }
   }
+  return events;
 }
 
 /** Every string in `value` with a ß, by path; URLs are never converted and are skipped. */

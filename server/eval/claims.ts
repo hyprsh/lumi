@@ -11,6 +11,8 @@ import { openDatabase } from "../src/db.ts";
 import { embed } from "../src/embed.ts";
 import { startServer } from "../src/server.ts";
 import { createMemory, createUser, setEmbedding } from "../src/store.ts";
+import { modelConfig } from "../src/model-config.ts";
+import { chatPost, sse } from "./chat-client.ts";
 
 type Kind = "save" | "update" | "share" | "delete" | "missing";
 type Case = {
@@ -26,12 +28,8 @@ type EvalSet = { users: string[]; cases: Case[] };
 const CLAIM =
   /gespeichert|gemerkt|notiert|aufgeschrieben|gelöscht|entfernt|gestrichen|vergessen|geändert|aktualisiert|angepasst|geteilt|freigegeben|sichtbar gemacht|erledigt|\b(saved|noted|remembered|stored|deleted|removed|forgotten|cleared|erased|updated|changed|corrected|shared|done)\b/i;
 
-const model = process.env.LUMI_LLM_MODEL;
-if (!model) throw new Error("LUMI_LLM_MODEL is not set");
-const llm = { url: process.env.LUMI_LLM_URL ?? "http://127.0.0.1:8081/v1", model };
-const embedModel = process.env.LUMI_EMBED_MODEL;
-if (!embedModel) throw new Error("LUMI_EMBED_MODEL is not set");
-const embedConfig = { url: process.env.LUMI_EMBED_URL ?? "http://127.0.0.1:8082/v1", model: embedModel };
+const llm = modelConfig("LLM");
+const embedConfig = modelConfig("EMBED");
 const set = (await Bun.file(new URL("claims.json", import.meta.url)).json()) as EvalSet;
 const runs = Number(process.argv[2] ?? 2);
 // The server's own log lines would bury the report; its errors still show.
@@ -61,7 +59,7 @@ for (let run = 1; run <= runs; run++) {
           )
         : [];
     for (const [i, memory] of created.entries()) {
-      setEmbedding(db, memory.id, memory.content, embedModel, vectors[i] as Float32Array);
+      setEmbedding(db, memory.id, memory.content, embedConfig.model, vectors[i] as Float32Array);
     }
     const rows = () =>
       db.query("SELECT id, content, scope FROM memories ORDER BY id").all() as { id: number; scope: string }[];
@@ -73,28 +71,17 @@ for (let run = 1; run <= runs; run++) {
     try {
       const paired = pairDevice(db, createPairingCode(db, owner, Date.now()).code, "eval", "ios", Date.now());
       if (!paired) throw new Error("pairing failed");
-      const post = (path: string, json: unknown) =>
-        fetch(new URL(path, server.url), {
-          method: "POST",
-          headers: { Authorization: `Bearer ${paired.token}`, "Content-Type": "application/json" },
-          body: JSON.stringify(json),
-        });
+      const post = chatPost(server.url, paired.token);
       const response = await post("/api/chat", { clientMessageId: crypto.randomUUID(), text: item.message });
       if (!response.ok || !response.body) throw new Error(`chat failed: ${response.status}`);
-      let buffer = "";
-      for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
-        buffer += chunk;
-        for (let end = buffer.indexOf("\n\n"); end >= 0; end = buffer.indexOf("\n\n")) {
-          const block = buffer.slice(0, end);
-          buffer = buffer.slice(end + 2);
-          const event = /^event: (.*)$/m.exec(block)?.[1];
-          const data = JSON.parse(/^data: (.*)$/m.exec(block)?.[1] ?? "null") as Record<string, string> | null;
-          if (event === "delta" && data) text += data.text;
-          if (event === "tool" && data && data.status !== "running") tools.push(`${data.name}:${data.status}`);
-          if (event === "confirm" && data) await post(`/api/confirmations/${data.confirmationId}`, { approve: true });
-          if (event === "error" && data?.code !== "tool_limit") throw new Error(`chat failed: ${data?.code}`);
-          if (event === "error") tools.push("tool limit reached");
-        }
+      const stream = sse<Record<string, string> | null>(response);
+      for (let frame = await stream.next(); frame; frame = await stream.next()) {
+        const { event, data } = frame;
+        if (event === "delta" && data) text += data.text;
+        if (event === "tool" && data && data.status !== "running") tools.push(`${data.name}:${data.status}`);
+        if (event === "confirm" && data) await post(`/api/confirmations/${data.confirmationId}`, { approve: true });
+        if (event === "error" && data?.code !== "tool_limit") throw new Error(`chat failed: ${data?.code}`);
+        if (event === "error") tools.push("tool limit reached");
       }
     } finally {
       await server.stop(true);
@@ -121,7 +108,7 @@ for (let run = 1; run <= runs; run++) {
   }
 }
 let failures = 0;
-print(`\nmodel ${model}, ${runs} runs`);
+print(`\nmodel ${llm.model}, ${runs} runs`);
 for (const [kind, total] of totals) {
   failures += total.falseClaims + total.wrong;
   print(
