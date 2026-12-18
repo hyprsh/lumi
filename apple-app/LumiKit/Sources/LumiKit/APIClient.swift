@@ -137,18 +137,46 @@ public struct APIClient: Sendable {
         return ServerSentEvents(bytes: bytes)
     }
 
-    private func send<Result: Decodable>(
-        _ method: String, _ path: String, body: (some Encodable & Sendable)? = nil as Never?, authorized: Bool = true
+    func send<Result: Decodable>(
+        _ method: String, _ path: String, query: [URLQueryItem] = [],
+        body: (some Encodable & Sendable)? = nil as Never?,
+        authorized: Bool = true
     ) async throws(APIError) -> Result {
-        let request = try request(method, path, body: body, authorized: authorized)
-        let (data, response) = try await load(request)
-        guard (200..<300).contains(response.statusCode) else { throw error(response.statusCode, data, request) }
+        let data = try await perform(method, path, query: query, body: body, authorized: authorized)
         do {
-            return try JSONDecoder().decode(Result.self, from: data)
+            return try Self.decoder.decode(Result.self, from: data)
         } catch {
             throw .malformedResponse
         }
     }
+
+    /// Sends a request and returns the body of a successful answer, such as the empty one of a `204`.
+    @discardableResult
+    func perform(
+        _ method: String, _ path: String, query: [URLQueryItem] = [],
+        body: (some Encodable & Sendable)? = nil as Never?,
+        authorized: Bool = true
+    ) async throws(APIError) -> Data {
+        var request = try request(method, path, body: body, authorized: authorized)
+        if !query.isEmpty { request.url?.append(queryItems: query) }
+        let (data, response) = try await load(request)
+        guard (200..<300).contains(response.statusCode) else { throw error(response.statusCode, data, request) }
+        return data
+    }
+
+    /// Times are ISO 8601 in UTC, with milliseconds as JavaScript writes them.
+    static let decoder: JSONDecoder = {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .custom { decoder in
+            let text = try decoder.singleValueContainer().decode(String.self)
+            let withMilliseconds = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+            if let date = (try? withMilliseconds.parse(text)) ?? (try? Date.ISO8601FormatStyle().parse(text)) {
+                return date
+            }
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Not a date"))
+        }
+        return decoder
+    }()
 
     /// `authorized: false` for the public routes, which never get the token.
     private func request(

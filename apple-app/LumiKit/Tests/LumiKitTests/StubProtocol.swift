@@ -9,6 +9,19 @@ final class StubProtocol: URLProtocol {
         case failure(URLError.Code)
         /// A 307 to `location`.
         case redirect(to: URL)
+        /// A 200 whose body arrives in parts, such as a server-sent event stream. Each part waits until its `ready`
+        /// says so, so a test can hold the stream until the app did something.
+        case stream(parts: [Part], contentType: String = "text/event-stream")
+    }
+
+    struct Part: Sendable {
+        let text: String
+        let ready: @Sendable () -> Bool
+
+        init(_ text: String, when ready: @escaping @Sendable () -> Bool = { true }) {
+            self.text = text
+            self.ready = ready
+        }
     }
 
     struct Stub: Sendable {
@@ -86,8 +99,31 @@ final class StubProtocol: URLProtocol {
             } else {
                 answer()
             }
+        case .stream(let parts, let contentType):
+            let response = HTTPURLResponse(
+                url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": contentType])!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            nonisolated(unsafe) let loader = self
+            DispatchQueue.global().async {
+                // A part that is never ready ends the stream after 5 seconds, so a failing test does not hang.
+                let deadline = Date.now.addingTimeInterval(5)
+                for part in parts {
+                    while !part.ready(), Date.now < deadline {
+                        if loader.stopped.withLock({ $0 }) { return }
+                        Thread.sleep(forTimeInterval: 0.005)
+                    }
+                    guard part.ready() else { break }
+                    loader.client?.urlProtocol(loader, didLoad: Data(part.text.utf8))
+                }
+                loader.client?.urlProtocolDidFinishLoading(loader)
+            }
         }
     }
 
-    override func stopLoading() {}
+    private let stopped = Mutex(false)
+
+    override func stopLoading() {
+        stopped.withLock { $0 = true }
+    }
 }
