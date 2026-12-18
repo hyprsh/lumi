@@ -145,12 +145,14 @@ test("a failing provider is left out, and the log has its name and a code but no
       { timeoutMs: 30 },
     );
     expect(results).toHaveLength(1);
-    const lines = log.mock.calls.map((call) => call.join(" "));
+    const all = log.mock.calls.map((call) => call.join(" "));
+    // Background work of an earlier test file can log here too (seen once in CI).
+    const lines = all.filter((line) => line.startsWith("web search:"));
     expect(lines).toHaveLength(2);
     expect(lines[0]).toContain("broken");
     expect(lines[1]).toContain("slow");
     expect(lines[1]).toContain("timeout");
-    expect(lines.join("\n")).not.toContain("geheime");
+    expect(all.join("\n")).not.toContain("geheime");
   } finally {
     log.mockRestore();
   }
