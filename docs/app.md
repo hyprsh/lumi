@@ -11,7 +11,7 @@ The mockup sets the look, not the spec. It is drawn in HTML, so where it differs
 | Mockup | We build |
 |---|---|
 | Hand-drawn bars, lists and menus | Standard SwiftUI bars, tabs, lists and menus |
-| Talk as a round tinted tab | A standard tab with the prominent role. The system decides its look, see [Liquid Glass](#liquid-glass) |
+| Talk as a round tinted tab | A standard tab with the prominent role. The system decides its look, see [DESIGN.md](../DESIGN.md#components) |
 | List and reminder cards in chat | Chips with undo first. Interactive cards come in M4 |
 | Family thread in Chats | From M4 |
 | Routines in Reminders and their threads in Chats | From M4 |
@@ -35,51 +35,9 @@ A text field sits above the tab bar on every tab except Talk. On an overview it 
 - **Memories:** large title, search, `Family | Private` control, tag chips for the current scope, inset grouped list, swipe to edit or delete.
 - **Profile:** name, language, voice, notifications, paired devices, server status. Admins also manage users.
 
-## Human Interface Guidelines
+## Design
 
-The app follows Apple's [Human Interface Guidelines](https://developer.apple.com/design/human-interface-guidelines). These rules shaped the design. Check every new screen against them.
-
-| Rule | In Lumi |
-|---|---|
-| A [tab bar](https://developer.apple.com/design/human-interface-guidelines/tab-bars) is for navigation, not actions | Talk is a place you go to, not a button that starts something |
-| The tab bar stays visible. Only a modal view covers it | Threads, lists and routines keep the tab bar |
-| Tab icons are filled | SF Symbols in their fill variant |
-| A [pull-down menu](https://developer.apple.com/design/human-interface-guidelines/pull-down-buttons) holds actions and needs about three of them | Profile and Memories are not behind a `…` button |
-| [Color](https://developer.apple.com/design/human-interface-guidelines/color) fills one control per view | Talk, or the one main button of a modal screen. Everything else is plain |
-| Tab labels and content backgrounds don't share a color | Your own chat bubbles are a soft tint, not the accent |
-| Contrast is at least 4.5:1, or 3:1 from 18 pt or in bold ([accessibility](https://developer.apple.com/design/human-interface-guidelines/accessibility)) | See the accent values below |
-| A control's hit area is at least 44 × 44 pt ([buttons](https://developer.apple.com/design/human-interface-guidelines/buttons)) | Also check circles, chips and small icon buttons |
-| System text styles, nothing under 11 pt ([typography](https://developer.apple.com/design/human-interface-guidelines/typography)) | All text follows Dynamic Type |
-| A button label is a verb in title case. One or two prominent buttons per view | "Run Now", "Pair New Device" |
-| A destructive button is never the prominent one and comes with Cancel ([alerts](https://developer.apple.com/design/human-interface-guidelines/alerts)) | "Cancel" next to "Delete List", never "Yes" and "No" |
-| Every gesture also has a button | Back next to swipe back. What a swipe on a row does is also in its detail view |
-| [AI](https://developer.apple.com/design/human-interface-guidelines/generative-ai): say it is AI and can be wrong, ask before significant actions, put undo next to the result | "Lumi is an AI and can make mistakes." on the welcome screen and in every thread, the delete confirmation, the Undo chips |
-| A [notification](https://developer.apple.com/design/human-interface-guidelines/notifications) has no action that only opens the app, and its title is not the app name | The actions are in [reminders.md](reminders.md#notifications) |
-| Ask for a [permission](https://developer.apple.com/design/human-interface-guidelines/privacy) when the feature is first used. A screen before the system prompt has one button | The microphone is asked for at the first Talk, after one screen with "Continue" |
-
-**Accent:** a soft rose-orange. As a fill `#FFA18C` with `#3A1108` on it. As text `#A63B26` in light and `#FFA98F` in dark, which keeps 4.5:1.
-
-## Brand
-
-![The Lumi icon in its six appearances: default, clear light, tinted light, dark, clear dark, tinted dark](assets/icon-appearances.png)
-
-Lumi comes from *lumen*, light. The mark is the orb with a face: a lit ball in dawn colours with two dark eyes that look slightly up. A face says "someone you talk to"; a waveform read as a recording app and a plain orb was not recognisable enough.
-
-- **Icon:** `Lumi/AppIcon.icon`, an [Icon Composer](https://developer.apple.com/documentation/Xcode/creating-your-app-icon-using-icon-composer) file. A cream background, the orb as a picture layer and the eyes as an SVG layer. Edit it in Icon Composer. The system adds the glass highlights and shadows. The ball's own shading is painted, which goes against the [guideline](https://developer.apple.com/design/human-interface-guidelines/app-icons) on painted lighting; the owner chose it for the 3D look.
-- **Appearances:** the dark background and the grey values for clear and tinted are `fill-specializations` in `icon.json`. The background has no plain `fill`: with one, `ictool` 27.3 ignored the dark specialization.
-- **Check a change** without a device: `"/Applications/Xcode.app/Contents/Applications/Icon Composer.app/Contents/Executables/ictool" Lumi/AppIcon.icon --export-image --output-file out.png --platform iOS --rendition Default --width 1024 --height 1024 --scale 1`, also with `Dark`, `ClearLight`, `ClearDark`, `TintedLight` and `TintedDark`.
-- **In the app:** the image `LumiFace` on the welcome screen: the two icon layers without the background, cropped to the orb (the square from 182 to 842 of the 1024 canvas). Make it again when the icon changes. Planned for the Talk tab (#22): the eyes are shapes on the orb so they can move. They blink and look around, open wide while listening, look up while thinking and close when muted, and stay still with Reduce Motion.
-- **Colours:** Cream `#FFF6EE`, Apricot `#FFCF9A`, Peach `#FFA18C` (the accent), Rose `#EC5A88`, Night `#2C181F`. The eyes are `#2C1220` to `#5A2440`.
-- **Wordmark:** "Lumi" in Manrope Bold. The app bundles the font (`Lumi/Fonts/Manrope.ttf`, SIL Open Font License, licence beside it) for the welcome title only, as `Manrope-Bold`, and `Manrope-ExtraBold` with Bold Text. All other text stays in the system font.
-- The logo is not shown throughout the app and not on the launch screen ([branding](https://developer.apple.com/design/human-interface-guidelines/branding)).
-
-## Liquid Glass
-
-Standard bars, tabs, sheets and toolbars [get the material automatically](https://developer.apple.com/documentation/technologyoverviews/adopting-liquid-glass). Use `.glassEffect()` inside a `GlassEffectContainer` only for the Mute and Chat buttons on Talk and the status pill. Glass is for controls and bars, [never for content](https://developer.apple.com/design/human-interface-guidelines/materials): no glass on bubbles, cards, chips or rows. Don't put backgrounds on system bars and don't stack glass on glass.
-
-Custom tab bars are not allowed. Talk is a standard tab with the [prominent role](https://developer.apple.com/documentation/swiftui/tabrole/prominent), which the system sets apart. The text field above the tab bar is the tab view's [bottom accessory](https://developer.apple.com/documentation/swiftui/view/tabviewbottomaccessory(content:)). Not tried yet: a text field in the accessory that changes with the screen. If that fails, each screen gets its own bar above the tab bar.
-
-Check with Reduce Transparency, Reduce Motion, Increase Contrast, Dynamic Type and VoiceOver. The orb stays still with Reduce Motion, and state is also shown as text.
+Colours, fonts, Liquid Glass, the icon and face, wording and the Human Interface Guidelines rules are in [DESIGN.md](../DESIGN.md). Check every new screen against it.
 
 ## Project
 

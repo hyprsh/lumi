@@ -18,7 +18,7 @@ struct WelcomeView: View {
                     Spacer(minLength: 40)
                     Image("LumiFace")
                         .accessibilityHidden(true)
-                    // The brand font, on this title only (docs/app.md#brand). It follows Dynamic Type and Bold Text.
+                    // The brand font, on this title only (DESIGN.md#typography). It follows Dynamic Type and Bold Text.
                     Text("Welcome to Lumi")
                         .font(
                             .custom(

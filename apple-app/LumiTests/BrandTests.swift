@@ -1,7 +1,7 @@
 import Testing
 import UIKit
 
-/// The brand assets the screens name by string are in the app bundle (docs/app.md#brand).
+/// The brand assets the screens name by string are in the app bundle (DESIGN.md).
 @MainActor
 struct BrandTests {
     // Without the icon the app still builds, so nothing else would notice.
