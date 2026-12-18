@@ -21,8 +21,13 @@ export function systemPrompt(user: Pick<User, "name">): string {
 
 const SPOKEN = "Spoken through speech recognition";
 
-/** Created once when a user message is stored, and saved with it. A spoken message gets a second line. */
-export function contextBlock(now: number, timeZone: string, spoken = false): string {
+/**
+ * Created once when a user message is stored, and saved with it. A spoken message gets a second line. `language` is the
+ * message's language where code could tell: with the rule in the system prompt alone, 9 of 32 German questions without
+ * a saved answer got an English reply, with this line none of 40 (`bun run eval:lang`). The wording is measured, see
+ * docs/memory.md: change it only with `eval:lang` and `eval:judge`.
+ */
+export function contextBlock(now: number, timeZone: string, spoken = false, language?: "de" | "en"): string {
   const parts = Object.fromEntries(
     new Intl.DateTimeFormat("en-US", {
       timeZone,
@@ -38,7 +43,12 @@ export function contextBlock(now: number, timeZone: string, spoken = false): str
       .map((part) => [part.type, part.value]),
   );
   const time = `Current time: ${parts.weekday}, ${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute} (${timeZone})`;
-  return spoken ? `${time}\n${SPOKEN}` : time;
+  const name = language && { de: "German", en: "English" }[language];
+  return [
+    time,
+    ...(spoken ? [SPOKEN] : []),
+    ...(name ? [`This message is in ${name}: answer in ${name} unless it asks for another language.`] : []),
+  ].join("\n");
 }
 
 /**

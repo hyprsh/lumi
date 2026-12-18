@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { z } from "zod";
 import { RuleError, onRevoke } from "./auth.ts";
+import { languageOf } from "./language.ts";
 import { LlmError, streamChat, type LlmConfig, type LlmEvent, type ToolCall, type Usage } from "./llm.ts";
 import { currentMemoryLines, memoryLine, searchMemoriesHybrid, type Memories } from "./memory.ts";
 import { buildPrompt, contextBlock, renderMessages, type PromptMessage } from "./prompt.ts";
@@ -329,7 +330,7 @@ export function createChat(db: Database, options: ChatOptions) {
       tags: true,
       exclude: skip,
     });
-    // The lines before the memories (time, spoken) stay; earlier memory lines of a failed attempt are replaced.
+    // The lines before the memories (time, spoken, language) stay; earlier memory lines of a failed attempt are replaced.
     const head = message.contextBlock.split("\n").filter((line) => !line.startsWith("- #"));
     // The model reads a relative's memory as the user spells it, and answers in that spelling.
     const lines = found.map((memory) => spell(user, memoryLine(memory, user.timeZone)));
@@ -679,7 +680,7 @@ export function createChat(db: Database, options: ChatOptions) {
       user,
       conversationId,
       { content: text, modality: "voice", lang },
-      contextBlock(now, user.timeZone, true),
+      contextBlock(now, user.timeZone, true, languageOf(text)),
       now,
     );
     const reply = startReply(user, conversationId, message.id, false, subscriber);
@@ -766,7 +767,13 @@ export function createChat(db: Database, options: ChatOptions) {
         body.conversationId ??
         createConversation(db, user.id, titleOf(spell(user, text), TITLE_LENGTH) || undefined, now).id;
       const message = { content: text, clientMessageId: body.clientMessageId };
-      return addUserMessage(user, conversationId, message, contextBlock(now, user.timeZone), now);
+      return addUserMessage(
+        user,
+        conversationId,
+        message,
+        contextBlock(now, user.timeZone, false, languageOf(text)),
+        now,
+      );
     })();
     const reply = startReply(user, message.conversationId, message.id, thinking, undefined, body.clientMessageId);
     const start = { conversationId: message.conversationId, userMessageId: message.id, responseId: reply.id };

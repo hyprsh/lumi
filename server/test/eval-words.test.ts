@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { hasWord, usedFact, wordProblems } from "../eval/words.ts";
+import { hasWord, language, usedFact, wordProblems } from "../eval/words.ts";
 
 test("every keyword must appear and no absent word may, ignoring case", () => {
   const text = "Pelle muss am Dienstag, 16.03.2027, zum Tierarzt.";
@@ -52,4 +52,16 @@ test.each([
 test("an old fact offered next to the current one counts as both", () => {
   expect(usedFact("4471 oder 9020: welche meinst du?", ["9020"], ["4471"])).toBe("both");
   expect(usedFact("Früher 4471. Heute 9020 oder 4471?", ["9020"], ["4471"])).toBe("both");
+});
+
+test("language tells a German answer from an English one, and is undefined when neither leads", () => {
+  expect(language("Dazu habe ich leider nichts gespeichert.")).toBe("de");
+  expect(language("I don't have any information about an upcoming Elternabend in my records.")).toBe("en");
+  expect(language("Pelle bekommt nur Nassfutter ohne Getreide.")).toBe("de");
+  expect(language("Pelle eats only wet food without grain.")).toBe("en");
+  expect(language("Oma Hedi lives at Lindenstrasse 12.")).toBe("en");
+  expect(language("Oma Hedi wohnt in der Lindenstrasse 12.")).toBe("de");
+  expect(language("Erinnere dich an Oma.")).toBeUndefined();
+  expect(language("Canberra.")).toBeUndefined();
+  expect(language("")).toBeUndefined();
 });

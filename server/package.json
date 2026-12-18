@@ -14,6 +14,7 @@
     "eval:websearch": "bun eval/websearch.ts",
     "eval:claims": "bun eval/claims.ts",
     "eval:changed": "bun eval/changed.ts",
+    "eval:lang": "bun eval/lang.ts",
     "fmt": "bun fmt",
     "lint": "bun lint --no-script --type-aware --max-warnings=0",
     "check": "bun check",

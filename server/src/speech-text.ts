@@ -2,9 +2,8 @@
 
 import { toCardinal as deCardinal, toOrdinal as deOrdinal } from "n2words/de";
 import { toCardinal as enCardinal, toOrdinal as enOrdinal } from "n2words/en";
+import { commonWords, type Lang } from "./language.ts";
 import { isSwiss, swiss } from "./swiss.ts";
-
-type Lang = "de" | "en";
 
 const SENTENCE_LIMIT = 300;
 const TERMINATORS = new Set([".", "!", "?", "…"]);
@@ -855,30 +854,10 @@ export function yesOrNo(text: string): "yes" | "no" | "cancel" | "other" {
   return yes === no ? "other" : yes ? "yes" : "no";
 }
 
-const FUNCTION_WORDS: Record<Lang, Set<string>> = {
-  de: new Set(
-    `der die das und ist nicht ich du er sie es wir ihr ein eine einen einem mit für auf von zu den dem des im am bin
-    hat habe haben wird kann auch aber oder wie wo wann mir mich dir dich mein dein noch schon sehr nur dass wenn
-    sein sind um aus`.split(/\s+/),
-  ),
-  en: new Set(
-    `the and is are it you he she we they a of to for with that this have has can not but or my your me do does what
-    when where how at from by be been very just also if there their them its up about into would could should some any more`.split(
-      /\s+/,
-    ),
-  ),
-};
-
 /** The language of a sentence by its common words and umlauts; the fallback when unclear or too short. */
 export function sentenceLanguage(text: string, fallback: Lang): Lang {
-  const words = text.toLowerCase().match(/\p{L}+/gu) ?? [];
-  if (words.length < 3) return fallback;
-  let de = 0;
-  let en = 0;
-  for (const word of words) {
-    if (FUNCTION_WORDS.de.has(word)) de++;
-    if (FUNCTION_WORDS.en.has(word)) en++;
-  }
-  if (/[äöüß]/.test(text.toLowerCase())) de++; // once per sentence: a name does not make it German
-  return de === en ? fallback : de > en ? "de" : "en";
+  if ((text.toLowerCase().match(/\p{L}+/gu) ?? []).length < 3) return fallback;
+  const count = commonWords(text);
+  if (/[äöüß]/.test(text.toLowerCase())) count.de++; // once per sentence: a name does not make it German
+  return count.de === count.en ? fallback : count.de > count.en ? "de" : "en";
 }
