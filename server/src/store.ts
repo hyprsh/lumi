@@ -287,9 +287,9 @@ export function findReply(
          JOIN conversations c ON c.id = u.conversation_id AND c.user_id = ?
          JOIN messages r ON r.conversation_id = u.conversation_id AND r.id > u.id AND r.role = 'assistant'
            AND r.tool_calls IS NULL
-         WHERE u.id = ? AND NOT EXISTS (
-           SELECT 1 FROM messages n WHERE n.conversation_id = u.conversation_id AND n.role = 'user'
-             AND n.id > u.id AND n.id < r.id)
+         WHERE u.id = ? AND r.id <= coalesce(
+           (SELECT n.id - 1 FROM messages n WHERE n.conversation_id = u.conversation_id AND n.role = 'user'
+             AND n.id > u.id ORDER BY n.id LIMIT 1), 9223372036854775807)
          ORDER BY r.id LIMIT 1`,
       )
       .get(userId, userMessageId) ?? undefined
@@ -315,8 +315,8 @@ export function lastMessageAt(db: Database, userId: number, conversationId: numb
   return (
     db
       .query<{ at: number | null }, [number, number]>(
-        `SELECT max(m.created_at) AS at FROM messages m JOIN conversations c ON c.id = m.conversation_id
-         WHERE m.conversation_id = ? AND c.user_id = ?`,
+        `SELECT (SELECT max(m.created_at) FROM messages m WHERE m.conversation_id = c.id) AS at
+         FROM conversations c WHERE c.id = ? AND c.user_id = ?`,
       )
       .get(conversationId, userId)?.at ?? undefined
   );
@@ -370,9 +370,9 @@ export function countToolRounds(db: Database, userId: number, userMessageId: num
          JOIN conversations c ON c.id = u.conversation_id AND c.user_id = ?
          JOIN messages r ON r.conversation_id = u.conversation_id AND r.id > u.id AND r.role = 'assistant'
            AND r.tool_calls IS NOT NULL
-         WHERE u.id = ? AND NOT EXISTS (
-           SELECT 1 FROM messages n WHERE n.conversation_id = u.conversation_id AND n.role = 'user'
-             AND n.id > u.id AND n.id < r.id)`,
+         WHERE u.id = ? AND r.id <= coalesce(
+           (SELECT n.id - 1 FROM messages n WHERE n.conversation_id = u.conversation_id AND n.role = 'user'
+             AND n.id > u.id ORDER BY n.id LIMIT 1), 9223372036854775807)`,
       )
       .get(userId, userMessageId)?.n ?? 0
   );
@@ -1181,10 +1181,15 @@ export function searchMemories(db: Database, userId: number, input: string, limi
 export function dueConversations(db: Database, idleBefore: number): { id: number; userId: number }[] {
   return db
     .query<{ id: number; userId: number }, [number]>(
-      `SELECT c.id, c.user_id AS userId FROM conversations c JOIN messages m ON m.conversation_id = c.id
-       GROUP BY c.id
-       HAVING max(m.id) > coalesce(c.extracted_until_message_id, 0) AND max(m.created_at) <= ?
-       ORDER BY max(m.created_at), c.id`,
+      `WITH pending AS (
+         SELECT c.id, c.user_id AS userId,
+           (SELECT max(m.created_at) FROM messages m WHERE m.conversation_id = c.id) AS lastAt
+         FROM conversations c
+         WHERE EXISTS (
+           SELECT 1 FROM messages m WHERE m.conversation_id = c.id AND m.id > coalesce(c.extracted_until_message_id, 0)
+         )
+       )
+       SELECT id, userId FROM pending WHERE lastAt <= ? ORDER BY lastAt, id`,
     )
     .all(idleBefore);
 }

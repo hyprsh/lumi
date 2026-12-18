@@ -483,7 +483,7 @@ test("005 opens a database made with 004 and keeps its memories, links, index an
   old.close();
 
   const current = openDatabase(path);
-  expect(current.query<{ v: number }, []>("SELECT user_version AS v FROM pragma_user_version").get()?.v).toBe(6);
+  expect(current.query<{ v: number }, []>("SELECT user_version AS v FROM pragma_user_version").get()?.v).toBe(7);
   expect(snapshot(current)).toEqual(before);
   expect(current.query("PRAGMA foreign_key_check").all()).toEqual([]);
   // The index triggers came back: old rows are found, a new and an edited one too.
