@@ -75,8 +75,10 @@ Log a timestamp for each step in every turn, and cached and uncached prompt toke
 - Parakeet recognises German and English without being told, but does not report which one it heard. The worker copies the session's `lang` from `start` into each transcript. Use it as a hint, not a switch: the LLM answers in the language of the user's message.
 - TTS language is chosen per sentence. English words inside a German sentence stay with the German voice.
 - Use voices that sound like the same person in both languages.
-- Prepare text for speech: no Markdown, emoji or URLs. Write out times, dates, units and abbreviations per language, such as "7:30 Uhr" or "z. B.".
-- The sentence splitter must not break on "z. B.", "12. Juni" or "3.5".
+- Prepare text for speech (`speech-text.ts`): no Markdown, emoji, URLs or e-mail addresses. Write out times, dates, units, currency and abbreviations per language, such as "7:30 Uhr" → "7 Uhr 30" or "z. B." → "zum Beispiel". Numbers stay as digits, also list numbers.
+- The sentence splitter ends a sentence at `.` `!` `?` `…` followed by whitespace, once the next character has arrived and is not a lower-case letter, and at a line break. A lower-case word goes on with the sentence. It does not end a sentence after an abbreviation or initial ("z. B.", "Dr.", "J. R. R."), a number with a period that is an ordinal or date ("am 3. Mai", "der 2. Stock", "12. Juni") or a list number at the start, nor inside "3.5", "7.30 Uhr" or "example.org". A sentence over 300 characters is cut at its last comma, semicolon or colon, else at a space.
+- Yes or no in `confirming` is read by `yesOrNo`: the whole answer, at most 8 words and no question mark, must be yes phrases or no phrases (plus polite words such as "bitte", "danke" or "please", and "mach" next to a yes), not both and no other word. "Bitte." and "Mach." alone are not answers. It accepts both languages whatever the profile language, because the recogniser turns "Ja." into "Yeah." sometimes.
+- The language of each sentence is guessed from common words and umlauts (`sentenceLanguage`), with the session's `lang` as the tie-break and for very short sentences.
 
 ## Apple audio
 
