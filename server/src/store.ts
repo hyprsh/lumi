@@ -780,16 +780,16 @@ export function getMemories(db: Database, userId: number, ids: number[]): Memory
     .map(toMemory);
 }
 
-/** The text and saved context block of the user's own message. */
+/** The text, modality and saved context block of the user's own message. */
 export function getUserMessage(
   db: Database,
   userId: number,
   id: number,
-): { content: string; contextBlock: string | null } | undefined {
+): { content: string; modality: Message["modality"]; contextBlock: string | null } | undefined {
   return (
     db
-      .query<{ content: string; contextBlock: string | null }, [number, number]>(
-        `SELECT m.content, m.context_block AS contextBlock FROM messages m JOIN conversations c ON c.id = m.conversation_id
+      .query<{ content: string; modality: Message["modality"]; contextBlock: string | null }, [number, number]>(
+        `SELECT m.content, m.modality, m.context_block AS contextBlock FROM messages m JOIN conversations c ON c.id = m.conversation_id
          WHERE m.id = ? AND c.user_id = ? AND m.role = 'user'`,
       )
       .get(id, userId) ?? undefined

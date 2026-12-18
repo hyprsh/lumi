@@ -4,7 +4,7 @@ import { createPairingCode, pairDevice } from "../src/auth.ts";
 import { openDatabase } from "../src/db.ts";
 import type { Options } from "../src/routes.ts";
 import { startServer } from "../src/server.ts";
-import { createMemory, createUser, updateMemory, deleteMemory } from "../src/store.ts";
+import { createMemory, createUser, updateMemory, deleteMemory, removeAuthor } from "../src/store.ts";
 import { renderMessages } from "../src/prompt.ts";
 import { defaultTools, defineTool, searchConversations, type Tool, type ToolContext } from "../src/tools.ts";
 import { z } from "zod";
@@ -2282,10 +2282,11 @@ test("switch on: update_memory on a family memory runs without asking", async ()
   expect(memoryRow(shared.id)?.content).toBe("Der Müll kommt mittwochs");
 });
 
-test("an approved update does not run if the owner shared the memory while it waited", async () => {
-  // Switch on, so the summary stays the same and only the state hook sees the new scope.
+test("an approved update does not run if the owner made the memory private while it waited", async () => {
+  // Switch on, so the summary stays the same and only the state hook sees the new scope. A family memory, since an
+  // update of a private one runs without a question in text chat (issue #75).
   withTools({ tools: [...defaultTools, ...fakeTools], autoFamily: true });
-  const own = remember(anna, "Anna mag Tee", "user", { tags: ["tee"] });
+  const own = remember(anna, "Anna mag Tee", "family", { tags: ["tee"] });
   llm.script(
     callTools({ name: "fake_fetch", args: { url: "https://example.org" } }),
     callTools({ name: "update_memory", args: { id: own.id, content: "Anna hat Schulden" } }),
@@ -2293,17 +2294,17 @@ test("an approved update does not run if the owner shared the memory while it wa
   const stream = sse(await chat(annaToken, { text: "Lies und ändere" }));
   const confirm = await stream.until("confirm");
   const summary = confirm.data.summary;
-  const shared = await call(`/api/memories/${own.id}`, {
+  const madePrivate = await call(`/api/memories/${own.id}`, {
     method: "PATCH",
     token: annaToken,
-    json: { scope: "family" },
+    json: { scope: "user" },
   });
-  expect(shared.status).toBe(200);
+  expect(madePrivate.status).toBe(200);
   await answer(confirm.data.confirmationId as string, true);
   await stream.rest();
   expect(summary).toBe(`Update memory #${own.id}: "Anna mag Tee" → "Anna hat Schulden"`);
   expect(storedToolResults().at(-1)).toBe("It changed while waiting. Nothing was done.");
-  expect(memoryRow(own.id)).toMatchObject({ content: "Anna mag Tee", scope: "family" });
+  expect(memoryRow(own.id)).toMatchObject({ content: "Anna mag Tee", scope: "user" });
 });
 
 test("save_memory rejects a user id and more than 5 tags", async () => {
@@ -2354,8 +2355,9 @@ test("update_memory changes the text; delete_memory always asks with the stored 
 });
 
 test("update_memory's confirmation shows the old and the new text, clipped", async () => {
-  withTools({ tools: [...defaultTools, ...fakeTools] });
-  const saved = remember(anna, `Lange Notiz ${"a".repeat(200)}`);
+  // A family memory with the switch on asks only because of the web content, and shows the clipped texts.
+  withTools({ tools: [...defaultTools, ...fakeTools], autoFamily: true });
+  const saved = remember(anna, `Lange Notiz ${"a".repeat(200)}`, "family");
   llm.script(
     callTools({ name: "fake_fetch", args: { url: "https://example.org" } }),
     callTools({ name: "update_memory", args: { id: saved.id, content: `Neu ${"b".repeat(200)}` } }),
@@ -2464,6 +2466,281 @@ test("with untrusted content in the context, save_memory and share_memory ask fi
   ]);
   expect(rows("SELECT id FROM memories")).toHaveLength(1);
   expect(memoryRow(saved.id)?.scope).toBe("user");
+});
+
+// Issue #75: in text chat, private saves run without a question even with web content in the context; the memory
+// event's Undo is the control. Family writes, sharing, deleting and tools without the hook still ask.
+describe("with web content in the context, text chat", () => {
+  /** A turn that reads a web page, then a second turn in the same conversation with `calls` in one round. */
+  async function afterWebContent(...calls: { name: string; args: Record<string, unknown> }[]) {
+    llm.script(callTools({ name: "fake_fetch", args: { url: "https://example.org" } }), reply("Ein Rezept."));
+    const first = await turn(annaToken, { text: "Lies die Seite" });
+    llm.script(callTools(...calls), reply("Ok."));
+    return turn(annaToken, { conversationId: first[0]?.data.conversationId, text: "Merk dir das" });
+  }
+  /** Says no to `count` questions. Returns the tools that asked and the events after the last question. */
+  async function declineAll(stream: ReturnType<typeof sse>, count: number) {
+    const asked: unknown[] = [];
+    for (let i = 0; i < count; i++) {
+      const confirm = await stream.until("confirm");
+      asked.push(confirm.data.tool);
+      await answer(confirm.data.confirmationId as string, false);
+    }
+    return { asked, rest: await stream.rest() };
+  }
+
+  test("a private save in a later turn runs without a question and sends its memory event", async () => {
+    withTools({ tools: [...defaultTools, ...fakeTools], confirmMs: 30 });
+    const events = await afterWebContent({
+      name: "save_memory",
+      args: { content: "Anna mag Apfelkuchen", scope: "user" },
+    });
+    expect(events.filter((e) => e.event === "confirm")).toEqual([]);
+    expect(toolEvents(events)).toEqual(["save_memory:running", "save_memory:done"]);
+    expect(memoryEvents(events)).toMatchObject([{ action: "saved", memory: { content: "Anna mag Apfelkuchen" } }]);
+    expect(rows("SELECT content, scope, owner_user_id FROM memories")).toEqual([
+      { content: "Anna mag Apfelkuchen", scope: "user", owner_user_id: anna },
+    ]);
+  });
+
+  test("a private save after a web result in the same round runs without a question", async () => {
+    withTools({ tools: [...defaultTools, ...fakeTools], confirmMs: 30 });
+    llm.script(
+      callTools(
+        { name: "fake_fetch", args: { url: "https://example.org" } },
+        { name: "save_memory", args: { content: "Anna backt am Sonntag", scope: "user" } },
+      ),
+      reply("Ok."),
+    );
+    const events = await turn(annaToken, { text: "Lies und merk dir" });
+    expect(toolEvents(events)).toEqual([
+      "fake_fetch:running",
+      "fake_fetch:done",
+      "save_memory:running",
+      "save_memory:done",
+    ]);
+    expect(memoryEvents(events)).toHaveLength(1);
+    expect(rows("SELECT content, scope FROM memories")).toEqual([{ content: "Anna backt am Sonntag", scope: "user" }]);
+  });
+
+  test("a sensitive save with scope family is saved privately without a question", async () => {
+    withTools({ tools: [...defaultTools, ...fakeTools], confirmMs: 30 });
+    const events = await afterWebContent({
+      name: "save_memory",
+      args: { content: "Anna hat Rückenschmerzen", scope: "family", sensitive: true },
+    });
+    expect(toolEvents(events)).toEqual(["save_memory:running", "save_memory:done"]);
+    expect(rows("SELECT content, scope, sensitive FROM memories")).toEqual([
+      { content: "Anna hat Rückenschmerzen", scope: "user", sensitive: 1 },
+    ]);
+  });
+
+  test("update_memory on the user's own private memory runs without a question", async () => {
+    withTools({ tools: [...defaultTools, ...fakeTools], confirmMs: 30 });
+    const own = remember(anna, "Anna mag Tee");
+    const events = await afterWebContent({ name: "update_memory", args: { id: own.id, content: "Anna mag Kaffee" } });
+    expect(toolEvents(events)).toEqual(["update_memory:running", "update_memory:done"]);
+    expect(memoryEvents(events)).toMatchObject([{ action: "updated", memory: { content: "Anna mag Kaffee" } }]);
+    expect(memoryRow(own.id)).toMatchObject({ content: "Anna mag Kaffee", scope: "user" });
+  });
+
+  test("update_memory on a family memory asks even with the switch on, and a no changes nothing", async () => {
+    withTools({ tools: [...defaultTools, ...fakeTools], autoFamily: true, confirmMs: 60_000 });
+    const shared = remember(anna, "Der Müll kommt dienstags", "family");
+    const theirs = remember(ben, "Bens Notiz");
+    llm.script(callTools({ name: "fake_fetch", args: { url: "https://example.org" } }), reply("Ein Rezept."));
+    const first = await turn(annaToken, { text: "Lies die Seite" });
+    llm.script(
+      callTools(
+        { name: "update_memory", args: { id: shared.id, content: "Der Müll kommt nie" } },
+        { name: "update_memory", args: { id: theirs.id, content: "Eingeschleust" } },
+      ),
+      reply("Ok."),
+    );
+    const stream = sse(await chat(annaToken, { conversationId: first[0]?.data.conversationId, text: "Ändere das" }));
+    const { asked, rest } = await declineAll(stream, 2);
+    expect(asked).toEqual(["update_memory", "update_memory"]);
+    expect(toolEvents(rest)).toEqual(["update_memory:declined"]);
+    expect(memoryRow(shared.id)?.content).toBe("Der Müll kommt dienstags");
+    expect(memoryRow(theirs.id)?.content).toBe("Bens Notiz");
+  });
+
+  test("a family save, share_memory and delete_memory still ask; a no saves and changes nothing", async () => {
+    withTools({ tools: [...defaultTools, ...fakeTools], autoFamily: true, confirmMs: 60_000 });
+    const own = remember(anna, "Annas Notiz");
+    const kept = remember(anna, "Annas zweite Notiz");
+    llm.script(callTools({ name: "fake_fetch", args: { url: "https://example.org" } }), reply("Ein Rezept."));
+    const first = await turn(annaToken, { text: "Lies die Seite" });
+    llm.script(
+      callTools(
+        { name: "save_memory", args: { content: "Eingeschleust", scope: "family" } },
+        { name: "share_memory", args: { id: own.id, scope: "family" } },
+        { name: "delete_memory", args: { id: kept.id } },
+      ),
+      reply("Ok."),
+    );
+    const stream = sse(await chat(annaToken, { conversationId: first[0]?.data.conversationId, text: "Mach alles" }));
+    const { asked, rest } = await declineAll(stream, 3);
+    expect(asked).toEqual(["save_memory", "share_memory", "delete_memory"]);
+    expect(toolEvents(rest)).toEqual(["delete_memory:declined"]);
+    expect(memoryEvents(rest)).toEqual([]);
+    expect(rows("SELECT content, scope FROM memories ORDER BY id")).toEqual([
+      { content: "Annas Notiz", scope: "user" },
+      { content: "Annas zweite Notiz", scope: "user" },
+    ]);
+  });
+
+  test("a writing tool without the hook asks", async () => {
+    withTools({ tools: [...defaultTools, ...fakeTools], confirmMs: 30 });
+    const events = await afterWebContent({ name: "fake_save", args: { note: "Eingeschleust" } });
+    expect(toolEvents(events)).toEqual(["fake_save:waiting", "fake_save:declined"]);
+    expect(ran("fake_save")).toEqual([]);
+  });
+
+  for (const rounds of ["one round", "two rounds"] as const) {
+    test(`a second question-free write to the same memory in one reply asks, in ${rounds}; a no keeps the first`, async () => {
+      withTools({ tools: [...defaultTools, ...fakeTools], confirmMs: 60_000 });
+      const own = remember(anna, "Anna mag Tee");
+      const other = remember(anna, "Anna mag Kekse");
+      llm.script(callTools({ name: "fake_fetch", args: { url: "https://example.org" } }), reply("Ein Rezept."));
+      const first = await turn(annaToken, { text: "Lies die Seite" });
+      const once = { name: "update_memory", args: { id: own.id, content: "Eingeschleust eins" } };
+      const twice = { name: "update_memory", args: { id: own.id, content: "Eingeschleust zwei" } };
+      const elsewhere = { name: "update_memory", args: { id: other.id, content: "Anna mag Kuchen" } };
+      llm.script(
+        ...(rounds === "one round"
+          ? [callTools(once, elsewhere, twice)]
+          : [callTools(once, elsewhere), callTools(twice)]),
+      );
+      const stream = sse(await chat(annaToken, { conversationId: first[0]?.data.conversationId, text: "Ändere das" }));
+      const { asked } = await declineAll(stream, 1);
+      expect(asked).toEqual(["update_memory"]);
+      expect(memoryRow(own.id)).toMatchObject({ content: "Eingeschleust eins", previous_content: "Anna mag Tee" });
+      expect(memoryRow(other.id)).toMatchObject({ content: "Anna mag Kuchen", previous_content: "Anna mag Kekse" });
+    });
+  }
+
+  test("a save and an update of the new memory in one reply: the update asks", async () => {
+    withTools({ tools: [...defaultTools, ...fakeTools], confirmMs: 60_000 });
+    llm.script(callTools({ name: "fake_fetch", args: { url: "https://example.org" } }), reply("Ein Rezept."));
+    const first = await turn(annaToken, { text: "Lies die Seite" });
+    const id = (rows("SELECT coalesce(max(id), 0) + 1 AS next FROM memories")[0] as { next: number }).next;
+    llm.script(
+      callTools(
+        { name: "save_memory", args: { content: "Anna mag Tee", scope: "user" } },
+        { name: "update_memory", args: { id, content: "Eingeschleust" } },
+      ),
+    );
+    const stream = sse(await chat(annaToken, { conversationId: first[0]?.data.conversationId, text: "Merk dir das" }));
+    expect((await declineAll(stream, 1)).asked).toEqual(["update_memory"]);
+    expect(memoryRow(id)).toMatchObject({ content: "Anna mag Tee", previous_content: null });
+  });
+
+  test("a second question-free write to the same memory in a later reply asks, until the context starts again", async () => {
+    withTools({ tools: [...defaultTools, ...fakeTools], confirmMs: 60_000 });
+    const own = remember(anna, "Anna mag Tee");
+    const update = (content: string) => ({ name: "update_memory", args: { id: own.id, content } });
+    const events = await afterWebContent(update("Eingeschleust eins"));
+    expect(toolEvents(events)).toEqual(["update_memory:running", "update_memory:done"]);
+    const conversationId = events[0]?.data.conversationId;
+    llm.script(callTools(update("Eingeschleust zwei")));
+    const stream = sse(await chat(annaToken, { conversationId, text: "Und nochmal" }));
+    expect((await declineAll(stream, 1)).asked).toEqual(["update_memory"]);
+    expect(memoryRow(own.id)).toMatchObject({ content: "Eingeschleust eins", previous_content: "Anna mag Tee" });
+
+    clock += 31 * MINUTE;
+    llm.script(
+      callTools({ name: "fake_fetch", args: { url: "https://example.org" } }),
+      callTools(update("Anna mag Kaffee")),
+      reply("Ok."),
+    );
+    const later = await turn(annaToken, { conversationId, text: "Lies und ändere" });
+    expect(toolEvents(later)).toEqual([
+      "fake_fetch:running",
+      "fake_fetch:done",
+      "update_memory:running",
+      "update_memory:done",
+    ]);
+  });
+
+  test("an update that changes no text offers no earlier text to restore", async () => {
+    withTools({ tools: defaultTools });
+    const own = remember(anna, "Anna mag Tee");
+    updateMemory(db, anna, own.id, { content: "Anna mag Kaffee" });
+    llm.script(callTools({ name: "update_memory", args: { id: own.id, content: "Anna mag Kaffee" } }), reply("Ok."));
+    const events = await turn(annaToken, { text: "Ändere das" });
+    expect(memoryEvents(events)).toMatchObject([{ action: "updated", memory: { previousContent: null } }]);
+    expect(memoryRow(own.id)).toMatchObject({ content: "Anna mag Kaffee", previous_content: "Anna mag Tee" });
+  });
+
+  test("a client that attaches does not get the event of a memory it can no longer see", async () => {
+    withTools({ tools: defaultTools, autoFamily: true });
+    const shared = remember(ben, "Müll am Dienstag", "family");
+    const wait = gate();
+    llm.script(callTools({ name: "update_memory", args: { id: shared.id, content: "Müll am Mittwoch" } }), [
+      { text: "Geändert, " },
+      { wait: wait.promise },
+      { text: "fertig." },
+      { finish: "stop", usage: { prompt: 5, completion: 2 } },
+    ]);
+    const first = sse(await chat(annaToken, { text: "Ändere das", clientMessageId: "weg" }));
+    await first.until("delta");
+    updateMemory(db, ben, shared.id, { scope: "user" });
+    const attached = sse(await chat(annaToken, { text: "Ändere das", clientMessageId: "weg" }));
+    const head: Event[] = [];
+    for (let i = 0; i < 2; i++) head.push((await attached.next()) as Event);
+    wait.open();
+    expect([...head, ...(await attached.rest())].map((e) => e.event)).toEqual(["start", "delta", "delta", "done"]);
+    await first.rest();
+  });
+
+  test("a client that attaches while the reply runs gets the memory event of a save that ran without a question", async () => {
+    withTools({ tools: [...defaultTools, ...fakeTools] });
+    const wait = gate();
+    llm.script(
+      callTools(
+        { name: "fake_fetch", args: { url: "https://example.org" } },
+        { name: "save_memory", args: { content: "Anna mag Apfelkuchen", scope: "user" } },
+      ),
+      [
+        { text: "Gemerkt, " },
+        { wait: wait.promise },
+        { text: "fertig." },
+        { finish: "stop", usage: { prompt: 5, completion: 2 } },
+      ],
+    );
+    const first = sse(await chat(annaToken, { text: "Lies und merk dir", clientMessageId: "wieder" }));
+    await first.until("delta");
+    const attached = sse(await chat(annaToken, { text: "Lies und merk dir", clientMessageId: "wieder" }));
+    const head: Event[] = [];
+    for (let i = 0; i < 3; i++) head.push((await attached.next()) as Event);
+    wait.open();
+    const events = [...head, ...(await attached.rest())];
+    expect(events.map((e) => e.event)).toEqual(["start", "delta", "memory", "delta", "done"]);
+    expect(memoryEvents(events)).toMatchObject([{ action: "saved", memory: { content: "Anna mag Apfelkuchen" } }]);
+    await first.rest();
+  });
+
+  test("update_memory on a family memory whose author was deleted asks", async () => {
+    withTools({ tools: [...defaultTools, ...fakeTools], autoFamily: true, confirmMs: 30 });
+    const orphan = remember(ben, "Der Schlüssel liegt im Schuppen", "family");
+    removeAuthor(db, ben);
+    expect(memoryRow(orphan.id)?.owner_user_id).toBeNull();
+    const events = await afterWebContent({ name: "update_memory", args: { id: orphan.id, content: "Eingeschleust" } });
+    expect(toolEvents(events)).toEqual(["update_memory:waiting", "update_memory:declined"]);
+    expect(memoryRow(orphan.id)?.content).toBe("Der Schlüssel liegt im Schuppen");
+  });
+
+  test("a private memory with a share suggestion updates without a question and loses the suggestion", async () => {
+    withTools({ tools: [...defaultTools, ...fakeTools], confirmMs: 30 });
+    const own = remember(anna, "Wir fahren im Mai nach Kiel", "user", { suggestedScope: "family" });
+    const events = await afterWebContent({
+      name: "update_memory",
+      args: { id: own.id, content: "Wir fahren im Juni" },
+    });
+    expect(toolEvents(events)).toEqual(["update_memory:running", "update_memory:done"]);
+    expect(memoryRow(own.id)).toMatchObject({ content: "Wir fahren im Juni", scope: "user", suggested_scope: null });
+  });
 });
 
 test("messages list the memories saved from them that the caller can see", async () => {

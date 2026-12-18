@@ -7,7 +7,7 @@ import { openDatabase } from "../src/db.ts";
 import type { Options } from "../src/routes.ts";
 import { startServer } from "../src/server.ts";
 import * as voiceModule from "../src/voice.ts";
-import { appendMessage, createConversation, createMemory, createUser, cutAnswer } from "../src/store.ts";
+import { appendMessage, createConversation, createMemory, createUser, cutAnswer, updateMemory } from "../src/store.ts";
 import { defaultTools, defineTool } from "../src/tools.ts";
 import { startFakeEmbed } from "./fake-embed.ts";
 import { callTools, gate, reply, startFakeLlm } from "./fake-llm.ts";
@@ -1139,6 +1139,55 @@ test("a question after a slow tool: the fixed sentence is not spoken into it", a
   await Bun.sleep(3 * WAIT);
   expect(spoken(w)).toHaveLength(1);
   expect(spoken(w)).not.toContain("Ich schaue kurz nach.");
+});
+
+const webPage = defineTool({
+  name: "fake_fetch",
+  description: "Fetches a web page.",
+  parameters: z.object({}),
+  writes: false,
+  external: true,
+  run: () => "Rezept: Apfelkuchen.",
+});
+
+test("with web content in the context a private save still asks in voice: the user may not be looking at the screen", async () => {
+  restart({ tools: [...defaultTools, webPage] });
+  worker.state.auto = true;
+  const { d, w } = await open();
+  llm.script(
+    callTools(
+      { name: "fake_fetch", args: {} },
+      { name: "save_memory", args: { content: "Ben mag Tee.", scope: "user" } },
+    ),
+    reply("Gemerkt."),
+  );
+  transcript(w, "Lies die Seite und merk dir, Ben mag Tee");
+  expect((await d.next("confirm")).summary).toBe('Save memory (user): "Ben mag Tee."');
+  expect(rows("SELECT id FROM memories")).toEqual([]);
+});
+
+test("in voice with web content, an approved update of a private memory does not run if the owner shared it while it waited", async () => {
+  restart({ tools: [...defaultTools, webPage] });
+  worker.state.auto = true;
+  // Invented.
+  const own = createMemory(db, anna, { scope: "user", content: "Anna mag Tee", createdBy: "user" });
+  const { d, w } = await open();
+  llm.script(
+    callTools(
+      { name: "fake_fetch", args: {} },
+      { name: "update_memory", args: { id: own.id, content: "Anna hat Schulden" } },
+    ),
+  );
+  transcript(w, "Lies die Seite und ändere das");
+  const confirm = await d.next("confirm");
+  expect(confirm.summary).toBe(`Update memory #${own.id}: "Anna mag Tee" → "Anna hat Schulden"`);
+  updateMemory(db, anna, own.id, { scope: "family" });
+  d.send({ type: "confirm", confirmationId: confirm.confirmationId, approve: true });
+  await d.next("response.end");
+  expect(rows("SELECT content FROM messages WHERE role = 'tool' ORDER BY id").at(-1)).toEqual({
+    content: "It changed while waiting. Nothing was done.",
+  });
+  expect(rows("SELECT content, scope FROM memories")).toEqual([{ content: "Anna mag Tee", scope: "family" }]);
 });
 
 test("the model is told when it is being heard: one fixed sentence in the system prompt, a marker in spoken messages", async () => {

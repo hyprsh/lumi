@@ -480,6 +480,30 @@ test("GET /api/memories: visible only, newest first, scope, every tag, and keywo
   expect(own).toEqual([{ tag: "tee", count: 1 }]);
 });
 
+test("PATCH and DELETE /api/memories/:id with ifUpdatedAt leave a memory alone that changed since", async () => {
+  const id = createMemory(db, anna, { scope: "user", content: "Annas Geheimnis", createdBy: "user" }, clock).id;
+  const path = `/api/memories/${id}`;
+  const patch = (json: unknown) => call(path, { method: "PATCH", token: annaToken, json });
+  clock += 1000;
+  const updated = (await (await patch({ content: "Anna mag Tee" })).json()) as Json;
+  expect(updated.previousContent).toBe("Annas Geheimnis");
+  clock += 1000;
+  const shared = (await (await patch({ scope: "family" })).json()) as Json;
+  // The Undo of the update: its earlier wording must not land in what is now a family memory.
+  const undo = await patch({ content: updated.previousContent, ifUpdatedAt: updated.updatedAt });
+  expect(undo.status).toBe(409);
+  expect(((await undo.json()) as Json).error).toMatchObject({ code: "changed" });
+  const stale = encodeURIComponent(updated.updatedAt as string);
+  expect((await call(`${path}?ifUpdatedAt=${stale}`, { method: "DELETE", token: annaToken })).status).toBe(409);
+  expect(db.query("SELECT content, scope FROM memories WHERE id = ?").get(id)).toEqual({
+    content: "Anna mag Tee",
+    scope: "family",
+  });
+  expect((await patch({ tags: ["tee"], ifUpdatedAt: shared.updatedAt })).status).toBe(200);
+  const current = encodeURIComponent(shared.updatedAt as string);
+  expect((await call(`${path}?ifUpdatedAt=${current}`, { method: "DELETE", token: annaToken })).status).toBe(204);
+});
+
 test("PATCH and DELETE /api/memories/:id: family by anyone, someone else's private is 404", async () => {
   const secret = createMemory(db, anna, { scope: "user", content: "Annas Geheimnis", createdBy: "user" }).id;
   const shared = createMemory(db, anna, { scope: "family", content: "Müll am Dienstag", createdBy: "user" }).id;

@@ -15,6 +15,7 @@ import {
   findMessageByClientId,
   findReply,
   getConversation,
+  getMemory,
   getUserMessage,
   hasUntrustedContext,
   isLastMessage,
@@ -108,6 +109,9 @@ type ToolResult = { content: string; untrusted: boolean; memoryIds?: number[]; u
 /** The tool round in progress: the calls the model asked for, the results so far, and whether the next one runs. */
 type Round = { calls: ToolCall[]; results: ToolResult[]; running: boolean; ended: Set<keyof typeof CLOSING> };
 /** A reply being generated. It runs independently of any HTTP request. */
+/** A `memory` event as the memory tools publish it. */
+type MemoryEvent = { action: string; memory: { id: number } };
+
 type Running = {
   id: string;
   userId: number;
@@ -119,6 +123,8 @@ type Running = {
   pending: string;
   confirmation?: Confirmation;
   round?: Round;
+  /** The `memory` events sent so far, replayed to a client that attaches. */
+  memoryEvents: MemoryEvent[];
   controller: AbortController;
   subscribers: Set<Subscriber>;
 };
@@ -127,6 +133,11 @@ const encoder = new TextEncoder();
 
 export function createChat(db: Database, options: ChatOptions) {
   const running = new Map<string, Running>();
+  /**
+   * Per conversation, the memories written without a question while web content was in its context. A second such
+   * write to one of them asks: otherwise the text Undo restores would itself come from the web content.
+   */
+  const unasked = new Map<number, Set<number>>();
   for (const tool of options.tools) {
     if ((tool.writes || tool.deletes) && !tool.summary) throw new Error(`Tool ${tool.name} writes but has no summary`);
   }
@@ -160,8 +171,10 @@ export function createChat(db: Database, options: ChatOptions) {
       pending: "",
       controller: new AbortController(),
       subscribers: new Set(subscriber ? [subscriber] : []),
+      memoryEvents: [],
     };
     running.set(reply.id, reply);
+    if (!contextUntrusted(reply)) unasked.delete(conversationId);
     options.onTurn?.();
     void generate(reply, user, thinking);
     return reply;
@@ -183,7 +196,10 @@ export function createChat(db: Database, options: ChatOptions) {
       clock: options.clock,
       autoFamily: options.autoFamily,
       memories: options.memories,
-      publish: (event, data) => publish(reply, event, data),
+      publish: (event, data) => {
+        if (event === "memory") reply.memoryEvents.push(data as MemoryEvent);
+        publish(reply, event, data);
+      },
       roundMemoryIds: () => reply.round?.results.flatMap((result) => result.memoryIds ?? []) ?? [],
     };
     const started = performance.now();
@@ -361,7 +377,8 @@ export function createChat(db: Database, options: ChatOptions) {
   /**
    * Runs one tool call and returns its result for the model. Unknown tools and invalid arguments run nothing. A delete,
    * or a write while untrusted content is in the active context or in earlier results of this round, runs only after
-   * the user confirms.
+   * the user confirms. In text chat a write the tool calls safe without asking runs anyway, once per memory and reply;
+   * voice still asks, since a speaking user may not be looking at the screen.
    */
   async function runTool(reply: Running, ctx: ToolContext, call: ToolCall, round: Round): Promise<ToolResult> {
     const { name } = call.function;
@@ -388,7 +405,13 @@ export function createChat(db: Database, options: ChatOptions) {
       const untrusted = () =>
         round.results.some((result) => result.untrusted) || hasUntrustedContext(db, ctx.user.id, ctx.conversationId);
       let output: ToolOutput | undefined;
-      if (tool.deletes || tool.confirm?.(args, ctx) || (tool.writes && untrusted())) {
+      const safe = () =>
+        (tool.safeWithoutAsking?.(args, ctx) ?? false) &&
+        !(typeof args.id === "number" && unasked.get(ctx.conversationId)?.has(args.id)) &&
+        getUserMessage(db, ctx.user.id, ctx.userMessageId)?.modality === "text";
+      const asks = tool.deletes || tool.confirm?.(args, ctx) || (tool.writes && untrusted() && !safe());
+      const sent = reply.memoryEvents.length;
+      if (asks) {
         // A tool's `declined` hook applies only if the question came from `confirm` alone, not from untrusted content.
         const instead = !tool.deletes && !untrusted() ? tool.declined : undefined;
         if (!tool.summary) throw new Error(`Tool ${name} has no summary`);
@@ -426,6 +449,11 @@ export function createChat(db: Database, options: ChatOptions) {
         }
       }
       status("done");
+      if (tool.writes && !asks && untrusted()) {
+        const ids = unasked.get(ctx.conversationId) ?? new Set();
+        for (const event of reply.memoryEvents.slice(sent)) ids.add(event.memory.id);
+        unasked.set(ctx.conversationId, ids);
+      }
       const result = typeof output === "string" ? { content: output } : output;
       return {
         content: result.content,
@@ -655,6 +683,10 @@ export function createChat(db: Database, options: ChatOptions) {
       if (attached) {
         const initial: [string, unknown][] = [["start", { ...start, responseId: attached.id }]];
         if (attached.text) initial.push(["delta", { text: attached.text }]);
+        // Not what the user can no longer see: a family memory may have become private since.
+        for (const event of attached.memoryEvents) {
+          if (event.action === "deleted" || getMemory(db, user.id, event.memory.id)) initial.push(["memory", event]);
+        }
         const { confirmation } = attached;
         if (confirmation) {
           initial.push([

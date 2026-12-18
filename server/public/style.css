@@ -149,6 +149,10 @@ ol#messages {
   font-size: 0.85rem;
 }
 
+.chip button {
+  padding: 0 6px;
+}
+
 textarea {
   width: 100%;
   box-sizing: border-box;

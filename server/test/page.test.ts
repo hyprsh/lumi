@@ -15,6 +15,7 @@ import {
   soundKind,
   shouldReattach,
   tonePlan,
+  undoRequest,
   VOICES,
   voiceName,
   voiceOptions,
@@ -304,4 +305,21 @@ test("the tone plan: two short tones, rising to save and falling to remove, quie
       expect(tone.fade * 2).toBeLessThanOrEqual(tone.duration);
     }
   }
+});
+
+test("Undo of a memory event: a save is deleted, an update gets its earlier text back, nothing else has an Undo", () => {
+  const updatedAt = "2027-01-15T08:00:00.000Z";
+  const memory = { id: 7, content: "Neu", previousContent: "Alt", updatedAt };
+  expect(undoRequest({ action: "saved", memory })).toEqual({
+    method: "DELETE",
+    path: "/api/memories/7?ifUpdatedAt=2027-01-15T08%3A00%3A00.000Z",
+  });
+  expect(undoRequest({ action: "updated", memory })).toEqual({
+    method: "PATCH",
+    path: "/api/memories/7",
+    body: { content: "Alt", ifUpdatedAt: updatedAt },
+  });
+  expect(undoRequest({ action: "updated", memory: { ...memory, previousContent: null } })).toBeUndefined();
+  expect(undoRequest({ action: "shared", memory })).toBeUndefined();
+  expect(undoRequest({ action: "deleted", memory: { id: 7 } })).toBeUndefined();
 });
