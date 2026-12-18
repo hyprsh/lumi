@@ -3,19 +3,20 @@
 Contract between the app and the server. Draft until M1 is finished. Change this file in the same commit as the code.
 
 - JSON in camelCase. Times are ISO 8601 in UTC.
-- `Authorization: Bearer <device token>` on everything except `POST /api/pair` and `GET /api/health`. The browser test page gets an `HttpOnly`, `SameSite=Strict` cookie instead, because browsers cannot set WebSocket headers. The server checks `Origin` for cookie requests.
+- `Authorization: Bearer <device token>` on everything except `POST /api/pair` and `GET /api/health`. The browser test page gets an `HttpOnly`, `SameSite=Strict` cookie instead, because browsers cannot set WebSocket headers. For cookie requests the server wants proof that they come from its own page: `Origin` must match `Host`, or without `Origin` (same-origin GET) `Sec-Fetch-Site: same-origin`. WebSocket upgrades always need a matching `Origin`. Bearer requests are not checked.
+- Request bodies must be `Content-Type: application/json`, else `400`. That forces a CORS preflight for web pages.
 - Bun closes connections after 10 quiet seconds by default. Turn that off for streams with `server.timeout(req, 0)`, and send an SSE comment every 5 seconds.
-- Errors: `{ "error": { "code": "not_found", "message": "…" } }`. The app translates by `code`. Other people's data returns `404`, not `403`.
+- Errors: `{ "error": { "code": "not_found", "message": "…" } }`. The app translates by `code`: `bad_request` 400, `unauthorized` 401, `forbidden` 403 (admin routes, and cookie requests that don't prove the same origin), `not_found` 404, `user_has_memories` 409, `too_many_attempts` 429. Other people's data returns `404`, not `403`.
 
 ## HTTP
 
 | Method and path | Purpose |
 |---|---|
 | `GET /api/health` | `{ "status": "ok" }` or `503`. Details of each component need a token |
-| `POST /api/pair` | `{ code, deviceName }` → `{ token, user }` |
+| `POST /api/pair` | `{ code, deviceName, platform?, cookie? }` → `{ token, user }`. With `cookie: true` the token goes only into the `lumi_token` cookie and the body is `{ user }`; that needs a matching `Origin` (else `403`, before the code is checked). At most 10 failed attempts a minute for the whole server, then `429`: ten wrong codes block pairing for everyone for that minute. With 49-bit codes that expire this is a brake, not the protection |
 | `GET, PATCH /api/me` | Own profile |
 | `GET /api/devices`, `DELETE /api/devices/:id` | Own devices |
-| `GET, POST /api/users`, `DELETE /api/users/:id`, `POST /api/users/:id/pairing-codes` | Admin only |
+| `GET, POST /api/users`, `DELETE /api/users/:id`, `POST /api/users/:id/pairing-codes` | Admin only. Pairing codes give `{ code, expiresAt, url }` with `url` = `lumi://pair?server=…&code=…`. Deleting yourself is `400`, a user who still has memories `409 user_has_memories` |
 | `GET /api/users/:id/devices`, `DELETE /api/users/:id/devices/:deviceId` | Admin only, such as for a lost phone |
 | `GET, POST /api/conversations`, `DELETE /api/conversations/:id` | Own conversations |
 | `GET /api/conversations/:id/messages?before=&limit=` | Message history. Each message lists the memories saved from it, including later by the extractor |

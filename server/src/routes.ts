@@ -1,0 +1,286 @@
+import type { Database } from "bun:sqlite";
+import {
+  RuleError,
+  adminListDevices,
+  adminRevokeDevice,
+  authenticate,
+  createPairingCode,
+  createUser,
+  deleteUser,
+  listDevices,
+  listUsers,
+  pairDevice,
+  pairingUrl,
+  revokeDevice,
+  updateProfile,
+  type Device,
+} from "./auth.ts";
+import { ForbiddenError, NotFoundError, getUser, type User } from "./store.ts";
+
+const PAIR_ATTEMPTS_PER_MINUTE = 10;
+const COOKIE_NAME = "lumi_token";
+const COOKIE_MAX_AGE = 365 * 24 * 60 * 60;
+
+export class HttpError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+const STATUS_BY_CODE: Record<string, number> = { bad_request: 400, user_has_memories: 409 };
+
+export function errorResponse(status: number, code: string, message: string): Response {
+  return Response.json({ error: { code, message } }, { status });
+}
+
+function toErrorResponse(error: unknown): Response | undefined {
+  if (error instanceof HttpError) return errorResponse(error.status, error.code, error.message);
+  if (error instanceof RuleError) return errorResponse(STATUS_BY_CODE[error.code] ?? 400, error.code, error.message);
+  if (error instanceof NotFoundError) return errorResponse(404, "not_found", "Not found");
+  if (error instanceof ForbiddenError) return errorResponse(403, "forbidden", "Forbidden");
+  return undefined;
+}
+
+export type Auth = { user: User; device: Device; viaCookie: boolean };
+
+/**
+ * Proof that a browser request comes from our own page: `Origin` matches `Host`. Without `Origin` (same-origin GET),
+ * `Sec-Fetch-Site: same-origin` will do, but never for WebSocket upgrades.
+ */
+function sameSite(req: Request): boolean {
+  const origin = req.headers.get("origin");
+  if (origin) return URL.canParse(origin) && new URL(origin).host === req.headers.get("host");
+  if (req.headers.get("upgrade")?.toLowerCase() === "websocket") return false;
+  return req.headers.get("sec-fetch-site") === "same-origin";
+}
+
+/**
+ * Identity comes only from the token: `Authorization: Bearer`, or the cookie of the browser test page.
+ * A cookie request must prove it is same-site (CSRF), see sameSite. Throws HttpError.
+ */
+export function authenticateRequest(db: Database, req: Request, now: number): Auth {
+  const bearer = req.headers.get("authorization")?.match(/^Bearer (\S+)$/i)?.[1];
+  const cookie = req.headers.get("cookie")?.match(new RegExp(`(?:^|;\\s*)${COOKIE_NAME}=([^;\\s]+)`))?.[1];
+  const token = bearer ?? cookie;
+  const auth = token ? authenticate(db, token, now) : undefined;
+  if (!auth) throw new HttpError(401, "unauthorized", "Missing or invalid token");
+  const viaCookie = bearer === undefined;
+  if (viaCookie && !sameSite(req)) throw new HttpError(403, "forbidden", "Origin does not match");
+  return { ...auth, viaCookie };
+}
+
+type Kind = "string" | "boolean" | readonly string[];
+
+/** Parses a JSON object body (the text was read already). Unknown fields, wrong types and missing fields are a 400. */
+function readBody(req: Request, text: string, required: Record<string, Kind>, optional: Record<string, Kind> = {}) {
+  // A non-simple content type forces a CORS preflight, so a hostile web page cannot post here.
+  if (req.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
+    throw new HttpError(400, "bad_request", "Content-Type must be application/json");
+  }
+  const fields = { ...required, ...optional };
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    throw new HttpError(400, "bad_request", "Body must be JSON");
+  }
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    throw new HttpError(400, "bad_request", "Body must be an object");
+  }
+  const values = body as Record<string, unknown>;
+  for (const [key, value] of Object.entries(values)) {
+    const kind = Object.hasOwn(fields, key) ? fields[key] : undefined;
+    const ok =
+      kind === "boolean"
+        ? typeof value === "boolean"
+        : kind === "string"
+          ? typeof value === "string" && value.trim() !== ""
+          : kind !== undefined && typeof value === "string" && kind.includes(value);
+    if (!ok) throw new HttpError(400, "bad_request", `Invalid field: ${key}`);
+  }
+  for (const key of Object.keys(required)) {
+    if (!Object.hasOwn(values, key)) throw new HttpError(400, "bad_request", `Missing field: ${key}`);
+  }
+  return values;
+}
+
+/** Rejects unknown locales and time zones. Returns the time zone in its canonical spelling. */
+function checkLocale(locale?: string, timeZone?: string): string | undefined {
+  try {
+    // Intl accepts unknown locales and UTC offsets silently, so check both by hand.
+    if (locale !== undefined && Intl.DateTimeFormat.supportedLocalesOf(locale).length === 0) throw new RangeError();
+    if (timeZone === undefined) return undefined;
+    if (/^[+-]/.test(timeZone)) throw new RangeError();
+    return new Intl.DateTimeFormat(locale, { timeZone }).resolvedOptions().timeZone;
+  } catch {
+    throw new HttpError(400, "bad_request", "Invalid locale or timeZone");
+  }
+}
+
+const iso = (ms: number) => new Date(ms).toISOString();
+const deviceJson = (device: Device) => ({
+  id: device.id,
+  name: device.name,
+  platform: device.platform,
+  lastSeenAt: device.lastSeenAt === null ? null : iso(device.lastSeenAt),
+});
+
+function idParam(text: string | undefined): number {
+  const id = Number(text);
+  if (!/^[1-9]\d*$/.test(text ?? "") || !Number.isSafeInteger(id)) throw new HttpError(404, "not_found", "Not found");
+  return id;
+}
+
+type Ctx = { req: Request; text: string; now: number; params: string[]; auth: Auth };
+// Handlers are synchronous: the body is read before, so nothing can change between the checks and the writes.
+type Handler = (ctx: Ctx) => Response;
+type Access = "public" | "user" | "admin";
+type Route = [method: string, path: RegExp, access: Access, handler: Handler];
+
+/** Returns the request handler of the HTTP API. `clock` is injectable for tests. */
+export function createHandler(db: Database, clock: () => number) {
+  // One counter for the whole server: behind a proxy every client has the same address, and identity must not come from the network.
+  let failedPairings: number[] = [];
+
+  const pair: Handler = ({ req, text, now }) => {
+    failedPairings = failedPairings.filter((at) => at > now - 60_000);
+    if (failedPairings.length >= PAIR_ATTEMPTS_PER_MINUTE) {
+      throw new HttpError(429, "too_many_attempts", "Too many attempts, try again in a minute");
+    }
+    const body = readBody(
+      req,
+      text,
+      { code: "string", deviceName: "string" },
+      { platform: "string", cookie: "boolean" },
+    ) as { code: string; deviceName: string; platform?: string; cookie?: boolean };
+    if (body.cookie && !sameSite(req)) throw new HttpError(403, "forbidden", "Origin does not match");
+    const paired = pairDevice(db, body.code, body.deviceName, body.platform ?? "unknown", now);
+    if (!paired) {
+      failedPairings.push(now);
+      throw new HttpError(401, "unauthorized", "Invalid or expired code");
+    }
+    if (!body.cookie) return Response.json({ token: paired.token, user: paired.user });
+    const secure = req.headers.get("origin")?.startsWith("http:") ? "" : "; Secure";
+    const cookie = `${COOKIE_NAME}=${paired.token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${COOKIE_MAX_AGE}${secure}`;
+    return Response.json({ user: paired.user }, { headers: { "Set-Cookie": cookie } });
+  };
+
+  const routes: Route[] = [
+    ["GET", /^\/api\/health$/, "public", () => Response.json({ status: "ok" })],
+    ["POST", /^\/api\/pair$/, "public", pair],
+    ["GET", /^\/api\/me$/, "user", ({ auth }) => Response.json(auth.user)],
+    [
+      "PATCH",
+      /^\/api\/me$/,
+      "user",
+      ({ req, text, auth }) => {
+        const body = readBody(req, text, {}, { name: "string", locale: "string", timeZone: "string", voice: "string" });
+        const timeZone = checkLocale(body.locale as string | undefined, body.timeZone as string | undefined);
+        return Response.json(updateProfile(db, auth.user.id, { ...body, timeZone }));
+      },
+    ],
+    ["GET", /^\/api\/devices$/, "user", ({ auth }) => Response.json(listDevices(db, auth.user.id).map(deviceJson))],
+    [
+      "DELETE",
+      /^\/api\/devices\/([^/]+)$/,
+      "user",
+      ({ auth, params }) => {
+        if (!revokeDevice(db, auth.user.id, idParam(params[0]))) throw new NotFoundError();
+        return new Response(null, { status: 204 });
+      },
+    ],
+    ["GET", /^\/api\/users$/, "admin", ({ auth }) => Response.json(listUsers(db, auth.user.id))],
+    [
+      "POST",
+      /^\/api\/users$/,
+      "admin",
+      ({ req, text, auth }) => {
+        const body = readBody(
+          req,
+          text,
+          { name: "string" },
+          { role: ["admin", "member"], locale: "string", timeZone: "string" },
+        ) as { name: string; role?: User["role"]; locale?: string; timeZone?: string };
+        const timeZone = checkLocale(body.locale, body.timeZone);
+        const user = createUser(db, auth.user.id, {
+          name: body.name,
+          role: body.role ?? "member",
+          locale: body.locale ?? "de-DE",
+          timeZone: timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+        });
+        return Response.json(user, { status: 201 });
+      },
+    ],
+    [
+      "DELETE",
+      /^\/api\/users\/([^/]+)$/,
+      "admin",
+      ({ auth, params }) => {
+        if (!deleteUser(db, auth.user.id, idParam(params[0]))) throw new NotFoundError();
+        return new Response(null, { status: 204 });
+      },
+    ],
+    [
+      "POST",
+      /^\/api\/users\/([^/]+)\/pairing-codes$/,
+      "admin",
+      ({ now, params }) => {
+        const serverUrl = process.env.LUMI_URL;
+        if (!serverUrl) throw new HttpError(500, "server_misconfigured", "LUMI_URL is not set");
+        const userId = idParam(params[0]);
+        if (!getUser(db, userId)) throw new NotFoundError();
+        const { code, expiresAt } = createPairingCode(db, userId, now);
+        return Response.json({ code, expiresAt: iso(expiresAt), url: pairingUrl(serverUrl, code) }, { status: 201 });
+      },
+    ],
+    [
+      "GET",
+      /^\/api\/users\/([^/]+)\/devices$/,
+      "admin",
+      ({ auth, params }) => {
+        const userId = idParam(params[0]);
+        if (!getUser(db, userId)) throw new NotFoundError();
+        return Response.json(adminListDevices(db, auth.user.id, userId).map(deviceJson));
+      },
+    ],
+    [
+      "DELETE",
+      /^\/api\/users\/([^/]+)\/devices\/([^/]+)$/,
+      "admin",
+      ({ auth, params }) => {
+        if (!adminRevokeDevice(db, auth.user.id, idParam(params[0]), idParam(params[1]))) throw new NotFoundError();
+        return new Response(null, { status: 204 });
+      },
+    ],
+  ];
+
+  return async (req: Request): Promise<Response> => {
+    const path = new URL(req.url).pathname;
+    try {
+      for (const [method, pattern, access, handler] of routes) {
+        const match = req.method === method ? pattern.exec(path) : null;
+        if (!match) continue;
+        const check = (now: number) => {
+          if (access === "public") return undefined;
+          const auth = authenticateRequest(db, req, now);
+          if (access === "admin" && auth.user.role !== "admin") throw new ForbiddenError();
+          return auth;
+        };
+        check(clock()); // reject early, before reading a body
+        const text = await req.text();
+        // From here on everything is one synchronous step: authenticate again, then run the handler.
+        const now = clock();
+        return handler({ req, text, now, params: match.slice(1), auth: check(now) as Auth });
+      }
+      throw new NotFoundError();
+    } catch (error) {
+      const response = toErrorResponse(error);
+      if (!response) throw error;
+      return response;
+    }
+  };
+}
