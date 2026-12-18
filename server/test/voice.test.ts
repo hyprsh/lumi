@@ -314,6 +314,18 @@ test("a transcript without letters starts no turn", async () => {
   expect(llm.requests).toHaveLength(1);
 });
 
+test("speech.started and speech.stopped are passed on, so the device can time its turns", async () => {
+  const { d, w } = await open();
+  w.send({ type: "speech.started" });
+  w.send({ type: "speech.sustained" });
+  w.send({ type: "speech.stopped" });
+  transcript(w, "Hallo");
+  await d.next("transcript");
+  expect(d.types().slice(0, 5)).toEqual(["ready", "state", "speech.started", "speech.stopped", "transcript"]);
+  expect(d.log[2]).toEqual({ type: "speech.started" });
+  expect(d.log[3]).toEqual({ type: "speech.stopped" });
+});
+
 test("tool, memory and sources events are passed on", async () => {
   const lookup = defineTool({
     name: "fake_lookup",

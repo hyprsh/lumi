@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Lumi test page</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <h1>Lumi test page</h1>
+      <span id="who"></span>
+    </header>
+    <p id="notice" role="status" hidden></p>
+
+    <form id="login" hidden>
+      <h2>Pair this browser</h2>
+      <label>Pairing code <input name="code" autocomplete="off" autocapitalize="characters" required /></label>
+      <label>Device name <input name="deviceName" autocomplete="off" required /></label>
+      <button>Pair</button>
+    </form>
+
+    <main id="app" hidden>
+      <nav>
+        <button id="new-conversation" type="button">New conversation</button>
+        <p id="lock-hint" class="meta" hidden>Locked while a reply or voice session runs.</p>
+        <ul id="conversations"></ul>
+      </nav>
+
+      <section id="chat">
+        <h2 id="conversation-title">No conversation</h2>
+        <ol id="messages"></ol>
+        <form id="composer">
+          <textarea name="text" rows="2" placeholder="Message" required></textarea>
+          <div class="row">
+            <button>Send</button>
+            <button id="cancel" type="button" disabled>Cancel</button>
+          </div>
+        </form>
+      </section>
+
+      <section id="voice">
+        <h2>Voice</h2>
+        <div class="row">
+          <button id="voice-start" type="button">Start voice</button>
+          <button id="voice-mute" type="button" disabled>Mute</button>
+          <button id="voice-end" type="button" disabled>End</button>
+          <span id="voice-state" class="badge">off</span>
+        </div>
+        <p id="voice-message" role="status"></p>
+        <table id="latency">
+          <caption>
+            Milliseconds after the end of speech (speech.stopped); barge-in from speech.started to silence. Last 20
+            turns.
+          </caption>
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Transcript</th>
+              <th>First text</th>
+              <th>First audio in</th>
+              <th>First audio played</th>
+              <th>Barge-in silent</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+          <tfoot></tfoot>
+        </table>
+      </section>
+    </main>
+  </body>
+</html>

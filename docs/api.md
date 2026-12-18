@@ -12,6 +12,7 @@ Contract between the app and the server. Draft until M1 is finished. Change this
 
 | Method and path | Purpose |
 |---|---|
+| `GET /`, `GET /<file>` | The [browser test page](voice.md#browser-test-page): only the files in `server/public/`, by exact name, else `404`. `Cache-Control: no-store`; every file has `Content-Security-Policy: default-src 'self'`, and the HTML has no inline script |
 | `GET /api/health` | `{ "status": "ok" }` or `503`. Details of each component need a token |
 | `POST /api/pair` | `{ code, deviceName, platform?, cookie? }` → `{ token, user }`. With `cookie: true` the token goes only into the `lumi_token` cookie and the body is `{ user }`; that needs a matching `Origin` (else `403`, before the code is checked). At most 10 failed attempts a minute for the whole server, then `429`: ten wrong codes block pairing for everyone for that minute. With 49-bit codes that expire this is a brake, not the protection |
 | `GET, PATCH /api/me` | Own profile |
@@ -79,6 +80,7 @@ A **memory** is `{ id, scope, mine, content, previousContent, sensitive, suggest
 |---|---|
 | `ready` | `{ conversationId, outputSampleRate }`, then `state` `listening` |
 | `state` | `{ state: "listening" \| "thinking" \| "speaking" \| "confirming" }` |
+| `speech.started`, `speech.stopped` | `{}`: the worker heard speech begin, or the turn end. For showing and timing only; `speech.started` alone does not interrupt |
 | `transcript` | `{ text, final, lang? }` from the user |
 | `response.start`, `response.text`, `response.end` | `{ response, text? }`. `response.text` is one spoken sentence as written, before speech preparation |
 | `speech.cancel` | `{ response }`. Drop buffered audio now |

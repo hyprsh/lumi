@@ -8,6 +8,7 @@
 cd server && ./node_modules/.bin/bun start        # http://127.0.0.1:3000
 cd server && LUMI_URL=https://lumi.example.ts.net ./node_modules/.bin/bun run admin:create Anna   # first admin: prints pairing code and QR
 cd server && ./node_modules/.bin/bun fmt          # format
+open http://127.0.0.1:3000/                      # browser test page, see voice.md
 cd voice-worker && uv run ruff format             # format
 cd voice-worker && HF_HUB_OFFLINE=1 uv run python -m voice_worker   # ws://127.0.0.1:8090
 cd voice-worker && HF_HUB_OFFLINE=1 uv run pytest -m models -s      # real models, about 2 min, prints timings

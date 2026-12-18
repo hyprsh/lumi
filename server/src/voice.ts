@@ -144,7 +144,9 @@ export function createVoice(db: Database, chat: Chat, options: VoiceOptions & { 
       switch (message.type) {
         case "speech.started":
           speechStartedAt = performance.now();
-          return;
+          return send({ type: "speech.started" });
+        case "speech.stopped":
+          return send({ type: "speech.stopped" });
         case "speech.sustained":
           return interrupt();
         case "transcript":
