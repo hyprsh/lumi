@@ -344,7 +344,7 @@ export function createHandler(db: Database, options: Options) {
       "user",
       ({ req, text, auth, params }) => {
         const body = readBody(req, text, { approve: "boolean" }) as { approve: boolean };
-        if (!chat.answer(auth.user.id, params[0] ?? "", body.approve)) throw new NotFoundError();
+        if (!chat.answer(auth.user.id, params[0] ?? "", body.approve ? "yes" : "no")) throw new NotFoundError();
         return new Response(null, { status: 204 });
       },
     ],

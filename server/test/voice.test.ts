@@ -673,20 +673,79 @@ test("a confirmation is passed on and asked out loud; a spoken yes runs the tool
   ]);
 });
 
-test("a spoken no declines, and the fixed closing sentence is spoken", async () => {
+test("a spoken no saves it privately, and the fixed sentence is spoken and stored", async () => {
   const { d, w, response } = await confirming();
   await answer(w, d, response, "Nein.");
   await until(() => sent(w, "speak.end").length === 1);
-  expect(spoken(w).at(-1)).toBe("Okay, dann lasse ich das.");
-  expect(familyMemories()).toEqual([]);
+  expect(spoken(w).at(-1)).toBe("Okay, ich habe es nur für dich gespeichert.");
+  expect(familyMemories()).toEqual([{ content: "Der Schornsteinfeger kommt am Montag.", scope: "user" }]);
+  expect(rows("SELECT suggested_scope FROM memories")).toEqual([{ suggested_scope: null }]);
+  expect(d.log.filter((m) => m.type === "memory")).toHaveLength(1);
   expect(llm.requests).toHaveLength(2); // warm-up and one model call: no call after the no
+  w.frame(response);
+  w.send({ type: "speech.done", response });
+  await until(() => answers().some((a) => (a.content as string).includes("nur für dich gespeichert")));
 });
 
-test("a spoken no in English gets the English closing sentence", async () => {
+test("a spoken no in English gets the English sentence", async () => {
   const { d, w, response } = await confirming(benToken);
   await answer(w, d, response, "No.", "en");
   await until(() => sent(w, "speak.end").length === 1);
-  expect(spoken(w).at(-1)).toBe("Okay, I'll leave it.");
+  expect(spoken(w).at(-1)).toBe("Okay, I saved it just for you.");
+  expect(familyMemories()).toEqual([{ content: "Der Schornsteinfeger kommt am Montag.", scope: "user" }]);
+});
+
+const PRIVATE_SENTENCE = "Okay, ich habe es nur für dich gespeichert.";
+
+test("a spoken cancel word saves nothing, and the usual closing sentence is spoken", async () => {
+  for (const [text, lang, sentence] of [
+    ["Abbrechen.", "de", "Okay, dann lasse ich das."],
+    ["Stopp.", "de", "Okay, dann lasse ich das."],
+    ["Vergiss es.", "de", "Okay, dann lasse ich das."],
+    ["Lass gut sein.", "de", "Okay, dann lasse ich das."],
+    ["Cancel.", "en", "Okay, I'll leave it."],
+    ["Never mind.", "en", "Okay, I'll leave it."],
+    ["Forget it.", "en", "Okay, I'll leave it."],
+  ] as const) {
+    const { d, w, response } = await confirming(lang === "en" ? benToken : annaToken);
+    await answer(w, d, response, text, lang);
+    await until(() => sent(w, "speak.end").length === 1);
+    expect(spoken(w).at(-1)).toBe(sentence);
+    expect(familyMemories()).toEqual([]);
+    // A cancel is an answer: the model must not ask again, as it may after a question nobody answered.
+    expect(rows("SELECT content FROM messages WHERE role = 'tool'")).toEqual([{ content: "The user declined." }]);
+    rows("DELETE FROM messages");
+    for (const device of [d]) device.ws.close();
+    await until(() => w.closed, "worker closed");
+  }
+});
+
+test("plain spoken no words save privately", async () => {
+  for (const text of ["Nein danke.", "Lieber nicht.", "Nicht für die Familie.", "Nope."]) {
+    const { d, w, response } = await confirming();
+    await answer(w, d, response, text, text === "Nope." ? "en" : "de");
+    await until(() => spoken(w).at(-1) === PRIVATE_SENTENCE);
+    expect(familyMemories()).toEqual([{ content: "Der Schornsteinfeger kommt am Montag.", scope: "user" }]);
+    rows("DELETE FROM memories");
+    d.ws.close();
+    await until(() => w.closed, "worker closed");
+  }
+});
+
+test("a tapped no through the device's confirm message saves privately", async () => {
+  const { d, confirm, w } = await confirming();
+  d.send({ type: "confirm", confirmationId: confirm.confirmationId, approve: false });
+  await until(() => sent(w, "speak.end").length === 1);
+  expect(spoken(w).at(-1)).toBe(PRIVATE_SENTENCE);
+  expect(familyMemories()).toEqual([{ content: "Der Schornsteinfeger kommt am Montag.", scope: "user" }]);
+});
+
+test("ending the session while a question waits saves nothing", async () => {
+  const { d, w } = await confirming();
+  d.ws.close();
+  await until(() => w.closed, "worker closed");
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(familyMemories()).toEqual([]);
 });
 
 test("anything else declines silently and becomes the next turn", async () => {
@@ -700,7 +759,7 @@ test("anything else declines silently and becomes the next turn", async () => {
   // The closing sentence was not heard, so it is not stored; the tool result stays.
   expect(rows("SELECT role, content FROM messages WHERE role != 'user' ORDER BY id")).toEqual([
     { role: "assistant", content: "Gern. " },
-    { role: "tool", content: "The user declined." },
+    { role: "tool", content: "No answer. Nothing was done." },
     { role: "assistant", content: "Morgen wird es sonnig." },
   ]);
   expect(spoken(w).at(-1)).toBe("Morgen wird es sonnig.");

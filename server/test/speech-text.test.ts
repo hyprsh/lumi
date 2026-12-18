@@ -835,33 +835,57 @@ const noCases = [
   "nee",
   "nö",
   "lieber nicht",
-  "lass das",
+  "no",
+  "No.",
+  "nope",
+  "no thanks",
+  "nein danke",
+  "Nein, nein.",
+  "Nee, lieber nicht.",
+  "Nein, danke.",
+  "No, please.",
+  "nicht für die Familie",
+  "not for the family",
+  "Nein, nicht für die Familie.",
+  "nur für mich",
+  "Nein, nur für mich.",
+  "just for me",
+  "No, just for me.",
+];
+// A cancellation means "do nothing", unlike a no to one question.
+const cancelCases = [
   "lass es",
   "stopp",
   "Stopp.",
   "stop",
   "Stop.",
   "abbrechen",
-  "nicht",
+  "Abbrechen!",
+  "vergiss es",
+  "lass gut sein",
+  "cancel",
+  "Cancel.",
+  "never mind",
+  "forget it",
+  "Nein, stopp.",
+  "No, cancel.",
+  // An order not to do it is not a no to the family alone.
   "auf keinen Fall",
-  "no",
-  "No.",
-  "nope",
+  "Auf gar keinen Fall!",
+  "Nein, auf keinen Fall.",
+  "nicht speichern",
+  "Bloss nicht.",
+  "don't save it",
+  "Nevermind.",
+  "lass das",
+  "nicht",
   "don't",
   "Don’t.",
   "do not",
-  "cancel",
-  "never mind",
-  "no thanks",
-  "nein danke",
   "Nee, lass das.",
   "No, don't.",
-  "Nein, nein.",
   "Nein, bitte nicht.",
-  "Nee, lieber nicht.",
   "Bitte nicht.",
-  "Nein, danke.",
-  "No, please.",
 ];
 const otherCases = [
   "Bitte.",
@@ -903,6 +927,7 @@ describe("yesOrNo", () => {
 
   test.each(yesCases)("yes: %j", (text) => expect(yesOrNo(text)).toBe("yes"));
   test.each(noCases)("no: %j", (text) => expect(yesOrNo(text)).toBe("no"));
+  test.each(cancelCases)("cancel: %j", (text) => expect(yesOrNo(text)).toBe("cancel"));
   test.each(otherCases)("other: %j", (text) => expect(yesOrNo(text)).toBe("other"));
 });
 

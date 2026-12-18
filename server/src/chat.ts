@@ -36,13 +36,32 @@ const TITLE_LENGTH = 60;
 const MAX_TOOL_ROUNDS = 5;
 const TOOL_LIMIT = "Tool limit reached. Answer with what you have.";
 const DECLINED = "The user declined.";
+const NO_ANSWER = "No answer. Nothing was done.";
 // Measured with the real model: after a no it asked again or claimed it had done it anyway, whatever the tool result
 // said. So after a no the server ends the reply itself with this sentence, in the language of the user's profile.
 // The same holds after a write that failed: it was reported as done in 5 of 16 tries.
+// A round can have several outcomes; each distinct one gets a sentence, in the order of CLOSING. `next` is the form after
+// an earlier sentence.
 const CLOSING = {
-  declined: { de: "Okay, dann lasse ich das.", en: "Okay, I'll leave it." },
-  failed: { de: "Das hat leider nicht geklappt.", en: "Sorry, that didn't work." },
+  failed: {
+    de: { first: "Das hat leider nicht geklappt.", next: "Das hat leider nicht geklappt." },
+    en: { first: "Sorry, that didn't work.", next: "Sorry, that didn't work." },
+  },
+  declined: {
+    de: { first: "Okay, dann lasse ich das.", next: "Dann lasse ich das." },
+    en: { first: "Okay, I'll leave it.", next: "I'll leave it." },
+  },
+  // A no to a family save saved it for the user alone (a tool's `declined` hook).
+  private: {
+    de: { first: "Okay, ich habe es nur für dich gespeichert.", next: "Ich habe es nur für dich gespeichert." },
+    en: { first: "Okay, I saved it just for you.", next: "I saved it just for you." },
+  },
 };
+const OUTCOMES = Object.keys(CLOSING) as (keyof typeof CLOSING)[];
+const closing = (outcomes: Set<keyof typeof CLOSING>, lang: "de" | "en") =>
+  OUTCOMES.filter((outcome) => outcomes.has(outcome))
+    .map((outcome, i) => CLOSING[outcome][lang][i === 0 ? "first" : "next"])
+    .join(" ");
 const CANCELLED = "Cancelled.";
 const CANCELLED_RUNNING = "Cancelled while running. It may have taken effect.";
 const CHANGED = "It changed while waiting. Nothing was done.";
@@ -78,11 +97,14 @@ type Confirmation = {
   summary: string;
   /** The spoken question, in `lang`. */
   question?: (lang: "de" | "en") => string;
-  answer: (approve: boolean) => void;
+  answer: (answer: Answer) => void;
 };
+/** `none`: a timeout, a cancel, or something that was neither yes nor no. */
+/** How a question ended. "cancel" declines like a no but means "do nothing"; "none" is no decision at all. */
+export type Answer = "yes" | "no" | "cancel" | "none";
 type ToolResult = { content: string; untrusted: boolean; memoryIds?: number[]; urls?: string[] };
 /** The tool round in progress: the calls the model asked for, the results so far, and whether the next one runs. */
-type Round = { calls: ToolCall[]; results: ToolResult[]; running: boolean; ended?: keyof typeof CLOSING };
+type Round = { calls: ToolCall[]; results: ToolResult[]; running: boolean; ended: Set<keyof typeof CLOSING> };
 /** A reply being generated. It runs independently of any HTTP request. */
 type Running = {
   id: string;
@@ -212,13 +234,13 @@ export function createChat(db: Database, options: ChatOptions) {
           type: "function",
           function: call,
         }));
-        const current: Round = { calls, results: [], running: false };
+        const current: Round = { calls, results: [], running: false, ended: new Set() };
         reply.round = current;
         for (const call of calls) {
           if (round === MAX_TOOL_ROUNDS) {
             publish(reply, "tool", { id: call.id, name: call.function.name, status: "error" });
             current.results.push({ content: TOOL_LIMIT, untrusted: false });
-            if (tools.get(call.function.name)?.writes) current.ended ??= "failed";
+            if (tools.get(call.function.name)?.writes) current.ended.add("failed");
             continue;
           }
           const result = await runTool(reply, ctx, call, current);
@@ -226,8 +248,8 @@ export function createChat(db: Database, options: ChatOptions) {
           current.results.push(result);
         }
         storeRound(reply, current);
-        if (current.ended) {
-          const text = CLOSING[current.ended][user.locale.startsWith("de") ? "de" : "en"];
+        if (current.ended.size > 0) {
+          const text = closing(current.ended, user.locale.startsWith("de") ? "de" : "en");
           const delta = reply.text ? `\n\n${text}` : text;
           reply.text += delta;
           publish(reply, "delta", { text: delta });
@@ -240,7 +262,7 @@ export function createChat(db: Database, options: ChatOptions) {
             options.clock(),
           );
           finish(reply, "done", { messageId: message.id, finishReason: "stop" });
-          console.log(`${log} ${current.ended}`);
+          console.log(`${log} ${OUTCOMES.filter((outcome) => current.ended.has(outcome)).join("+")}`);
           trim(user, reply.conversationId, done.usage, thinking);
           return;
         }
@@ -355,31 +377,42 @@ export function createChat(db: Database, options: ChatOptions) {
     try {
       const untrusted = () =>
         round.results.some((result) => result.untrusted) || hasUntrustedContext(db, ctx.user.id, ctx.conversationId);
+      let output: ToolOutput | undefined;
       if (tool.deletes || tool.confirm?.(args, ctx) || (tool.writes && untrusted())) {
+        // A tool's `declined` hook applies only if the question came from `confirm` alone, not from untrusted content.
+        const instead = !tool.deletes && !untrusted() ? tool.declined : undefined;
         if (!tool.summary) throw new Error(`Tool ${name} has no summary`);
         const summary = tool.summary(args, ctx);
         const state = tool.state?.(args, ctx);
         status("waiting");
         const ask = tool.question;
         const question = ask && ((lang: "de" | "en") => ask(args, ctx, lang));
-        if (!(await confirm(reply, call, summary, question))) {
+        const answer = await confirm(reply, call, summary, question);
+        // A cancel may have come right after the answer: the reply writes nothing then.
+        if (ctx.signal.aborted) return { content: CANCELLED, untrusted: false };
+        if (answer === "no" && instead) {
+          // The hook runs in this step, so a cancel cannot interrupt it.
+          output = instead(ctx, args);
+          round.ended.add("private");
+        } else if (answer !== "yes") {
           status("declined");
-          round.ended ??= "declined";
-          return { content: DECLINED, untrusted: false };
-        }
-        // The yes was for what the user saw. If that changed meanwhile, the call does not run.
-        if (tool.summary(args, ctx) !== summary || tool.state?.(args, ctx) !== state) {
-          round.ended ??= "failed";
+          round.ended.add("declined");
+          // An unanswered question is not a decision.
+          return { content: answer === "none" ? NO_ANSWER : DECLINED, untrusted: false };
+        } else if (tool.summary(args, ctx) !== summary || tool.state?.(args, ctx) !== state) {
+          // The yes was for what the user saw. If that changed meanwhile, the call does not run.
+          round.ended.add("failed");
           return fail(CHANGED);
         }
       }
-      status("running");
-      round.running = true;
-      let output: ToolOutput;
-      try {
-        output = await tool.run(ctx, args);
-      } finally {
-        round.running = false;
+      if (output === undefined) {
+        status("running");
+        round.running = true;
+        try {
+          output = await tool.run(ctx, args);
+        } finally {
+          round.running = false;
+        }
       }
       status("done");
       const result = typeof output === "string" ? { content: output } : output;
@@ -393,7 +426,7 @@ export function createChat(db: Database, options: ChatOptions) {
       // The arguments may hold private text, so they are never logged.
       console.error(`reply ${reply.id} tool ${name} failed: ${error instanceof Error ? error.message : "unknown"}`);
       status("error");
-      if (tool.writes) round.ended ??= "failed";
+      if (tool.writes) round.ended.add("failed");
       return {
         content: `Tool failed. ${error instanceof Error ? error.message : ""}`.trim(),
         untrusted: tool.external ?? false,
@@ -401,20 +434,20 @@ export function createChat(db: Database, options: ChatOptions) {
     }
   }
 
-  /** Publishes a confirmation and waits for the user's answer. Unanswered within `confirmMs` it is declined. */
+  /** Publishes a confirmation and waits for the user's answer. Unanswered within `confirmMs` it is `none`. */
   function confirm(
     reply: Running,
     call: ToolCall,
     summary: string,
     question: Confirmation["question"],
-  ): Promise<boolean> {
+  ): Promise<Answer> {
     return new Promise((resolve) => {
-      const settle = (approve: boolean) => {
+      const settle = (approve: Answer) => {
         clearTimeout(timer);
         reply.confirmation = undefined;
         resolve(approve);
       };
-      const timer = setTimeout(() => settle(false), options.confirmMs);
+      const timer = setTimeout(() => settle("none"), options.confirmMs);
       reply.confirmation = { id: crypto.randomUUID(), call, summary, question, answer: settle };
       publish(reply, "confirm", confirmEvent(reply.confirmation));
     });
@@ -426,11 +459,11 @@ export function createChat(db: Database, options: ChatOptions) {
     summary: confirmation.summary,
   });
 
-  /** `POST /api/confirmations/:id`. Returns false if it is not the user's or not pending. */
-  function answer(userId: number, confirmationId: string, approve: boolean): boolean {
+  /** `POST /api/confirmations/:id`, and what voice heard. Returns false if it is not the user's or not pending. */
+  function answer(userId: number, confirmationId: string, answer: Answer): boolean {
     for (const reply of running.values()) {
       if (reply.userId !== userId || reply.confirmation?.id !== confirmationId) continue;
-      reply.confirmation.answer(approve);
+      reply.confirmation.answer(answer);
       return true;
     }
     return false;
@@ -663,7 +696,7 @@ export function createChat(db: Database, options: ChatOptions) {
     const reply = running.get(responseId);
     if (!reply || reply.userId !== userId) return false;
     reply.controller.abort();
-    reply.confirmation?.answer(false);
+    reply.confirmation?.answer("none");
     let messageId: number | null = null;
     try {
       // A round in which a tool finished or started is kept, so a write that may have happened leaves its trace.
@@ -685,7 +718,7 @@ export function createChat(db: Database, options: ChatOptions) {
     for (const reply of running.values()) {
       if (reply.userId !== userId || reply.conversationId !== conversationId) continue;
       reply.controller.abort();
-      reply.confirmation?.answer(false);
+      reply.confirmation?.answer("none");
       finish(reply, "done", { messageId: null, finishReason: "cancelled" });
     }
     return deleteConversation(db, userId, conversationId);

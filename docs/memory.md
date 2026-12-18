@@ -67,6 +67,7 @@ The model returns `scope`, `sensitive`, `confidence` and a short `reason`, which
 
 - The extractor saves everything private. A family decision gets `suggested_scope = 'family'`: the app shows a chip to share it. Sharing it, editing its content or dismissing it (`PATCH` with `suggestedScope: null`) clears it. No notification.
 - No tool puts text into a family memory without a spoken or tapped yes: `save_memory` with scope `family`, `share_memory` to `family`, and `update_memory` on a family memory each ask first and show the exact text and tags.
+- A no to `save_memory` with scope `family` saves the same text and tags as a private memory of the user, because the likely meaning is "not for the family", not "do not remember". The reply ends with „Okay, ich habe es nur für dich gespeichert.“ / "Okay, I saved it just for you."; it gets no suggestion to share, since the user just declined. A timeout, a cancel (also a spoken "Abbrechen", "Stopp" or "Cancel"), an answer that is neither yes nor no, or untrusted content in the context (the private save would need a yes too) saves nothing. A no to the other two changes nothing.
 
 In both states `sensitive` forces private, and an extractor update sets the suggestion from its own judgment, because it never changes the scope; a sensitive memory never gets a suggestion. Known limit: with the switch on, `update_memory` on a family memory is not judged for sensitivity.
 

@@ -288,7 +288,7 @@ export function createVoice(db: Database, chat: Chat, options: VoiceOptions & { 
         case "confirm": {
           const id = data.confirmationId as string;
           // The user already went on to something else: the round's other questions are declined unasked.
-          if (t.silent) return void chat.answer(user.id, id, false);
+          if (t.silent) return void chat.answer(user.id, id, "none");
           send({ type: "confirm", ...data });
           t.spoken = true;
           setState("confirming");
@@ -432,7 +432,7 @@ export function createVoice(db: Database, chat: Chat, options: VoiceOptions & { 
           queued = { text, lang: transcriptLang };
         }
         setState("thinking");
-        chat.answer(user.id, question.id, answer === "yes");
+        chat.answer(user.id, question.id, answer === "other" ? "none" : answer);
         return;
       }
       if (state !== "listening") return;
@@ -475,7 +475,7 @@ export function createVoice(db: Database, chat: Chat, options: VoiceOptions & { 
         }
         case "confirm":
           if (typeof message.confirmationId !== "string" || typeof message.approve !== "boolean") return bad();
-          if (!chat.answer(user.id, message.confirmationId, message.approve)) {
+          if (!chat.answer(user.id, message.confirmationId, message.approve ? "yes" : "no")) {
             send({ type: "error", code: "not_found", message: "No such confirmation", fatal: false });
           }
           return;
