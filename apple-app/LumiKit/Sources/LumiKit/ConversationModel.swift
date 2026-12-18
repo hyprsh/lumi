@@ -36,6 +36,12 @@ public struct MemoryChip: Identifiable, Equatable, Sendable {
     public var canEdit: Bool { !isUndone && action != .deleted && content != nil }
     /// Share it with the family or make it private.
     public var canChangeScope: Bool { canEdit && !isFromHistory }
+    /// By the rules on `Memory`: never a sensitive memory.
+    public var canShare: Bool { canChangeScope && memory?.canShare == true }
+    /// By the rules on `Memory`: only its author.
+    public var canMakePrivate: Bool { canChangeScope && memory?.canMakePrivate == true }
+    /// The memory as this chip last saw it; nil for a chip from history or a memory deleted before this app saw it.
+    var memory: Memory?
 }
 
 /// A question before a tool runs, with the server's summary. Its outcome is what the server reported.
@@ -511,20 +517,26 @@ extension MemoryChipHost {
         }
     }
 
+    /// Like Undo, every change names the version the chip last saw, so a memory changed elsewhere is never shared or
+    /// overwritten unseen (`changed`).
     func setChipScope(_ chip: MemoryChip, _ scope: MemoryScope) async {
-        guard chip.canChangeScope else { return }
-        await change(chip) { try await $0.updateMemory(chip.memoryId, .scope(scope)) }
+        guard scope == .family ? chip.canShare : chip.canMakePrivate else { return }
+        await change(chip) { try await $0.updateMemory(chip.memoryId, .scope(scope), ifUpdatedAt: chip.updatedAt) }
     }
 
     func editChip(_ chip: MemoryChip, _ content: String) async {
         let content = content.trimmingCharacters(in: .whitespacesAndNewlines)
         guard chip.canEdit, !content.isEmpty, content != chip.content else { return }
-        await change(chip) { try await $0.updateMemory(chip.memoryId, .content(content)) }
+        await change(chip) {
+            try await $0.updateMemory(chip.memoryId, .content(content), ifUpdatedAt: chip.updatedAt)
+        }
     }
 
     func keepChipPrivate(_ chip: MemoryChip) async {
         guard chip.suggestsSharing else { return }
-        await change(chip) { try await $0.updateMemory(chip.memoryId, .dismissSuggestion) }
+        await change(chip) {
+            try await $0.updateMemory(chip.memoryId, .dismissSuggestion, ifUpdatedAt: chip.updatedAt)
+        }
     }
 
     /// Runs a memory request and applies the memory it returns, then `update`, to the chip.
@@ -639,7 +651,8 @@ extension MemoryChip {
         content = memory.content
         previousContent = memory.previousContent
         updatedAt = memory.updatedAt
-        suggestsSharing = memory.suggestedScope == .family
+        suggestsSharing = memory.suggestsSharing
+        self.memory = memory
     }
 }
 

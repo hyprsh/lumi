@@ -228,7 +228,8 @@ struct MemoryChipView: View {
     }
 
     private var hasActions: Bool {
-        (chip.suggestsSharing && !chip.isUndone) || chip.canUndo || chip.canEdit || chip.canChangeScope
+        (chip.suggestsSharing && !chip.isUndone) || chip.canUndo || chip.canEdit || chip.canShare
+            || chip.canMakePrivate
     }
 
     @ViewBuilder private var actions: some View {
@@ -256,10 +257,10 @@ struct MemoryChipView: View {
                     actionLabel("Edit")
                 }
             }
-            if chip.canChangeScope {
-                action(chip.scope == .family ? "Make Private" : "Share With Family") {
-                    await model.setScope(chip, chip.scope == .family ? .user : .family)
-                }
+            if chip.canShare {
+                action("Share With Family") { await model.setScope(chip, .family) }
+            } else if chip.canMakePrivate {
+                action("Make Private") { await model.setScope(chip, .user) }
             }
         }
     }

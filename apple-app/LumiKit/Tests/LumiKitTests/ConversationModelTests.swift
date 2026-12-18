@@ -788,8 +788,61 @@ struct ConversationModelTests {
         await model.keepPrivate(chip)
         #expect(model.entries.first?.memories.first?.suggestsSharing == false)
         #expect(
-            String(decoding: StubProtocol.requests(to: server).last?.httpBody ?? Data(), as: UTF8.self)
-                == #"{"suggestedScope":null}"#)
+            try json(StubProtocol.requests(to: server).last) == [
+                "suggestedScope": NSNull(), "ifUpdatedAt": "2026-12-18T09:30:00.000Z",
+            ])
+    }
+
+    // Share, Make Private and Edit name the version the chip last saw, as Undo does, so a memory changed elsewhere is
+    // never shared or overwritten unseen.
+    @Test func aChipsChangesNameTheVersionItSaw() async throws {
+        let server = memoryServer()
+        let model = ConversationModel(device: device(server))
+        model.beginTurn("Ben likes cake")
+        model.apply(.memory(.saved(try decodeMemory(ChatFixtures.memory(id: 5, content: "Ben likes cake")))))
+        var chip = try #require(model.entries.first?.memories.first)
+        #expect(chip.canShare && !chip.canMakePrivate)
+        await model.edit(chip, "Ben likes plum cake")
+        chip = try #require(model.entries.first?.memories.first)
+        await model.setScope(chip, .family)
+        chip = try #require(model.entries.first?.memories.first)
+        #expect(chip.canMakePrivate && !chip.canShare)
+        await model.setScope(chip, .user)
+        let patches = StubProtocol.requests(to: server).filter { $0.httpMethod == "PATCH" }
+        #expect(
+            try patches.map(json) == [
+                ["content": "Ben likes plum cake", "ifUpdatedAt": "2026-12-18T09:30:00.000Z"],
+                ["scope": "family", "ifUpdatedAt": "2026-12-18T09:31:00.000Z"],
+                ["scope": "user", "ifUpdatedAt": "2026-12-18T09:30:00.000Z"],
+            ])
+    }
+
+    @Test func aChipOffersOnlyWhatTheRulesAllow() async throws {
+        let server = memoryServer()
+        let model = ConversationModel(device: device(server))
+        model.beginTurn("Remember both")
+        let sensitive = MemoriesModelTests.memory(id: 6, scope: "user", sensitive: true)
+        let others = MemoriesModelTests.memory(id: 7, mine: false)
+        model.apply(.memory(.saved(try decodeMemory(sensitive))))
+        model.apply(.memory(.saved(try decodeMemory(others))))
+        let chips = try #require(model.entries.first?.memories)
+        #expect(!chips[0].canShare && !chips[0].canMakePrivate)
+        #expect(!chips[1].canShare && !chips[1].canMakePrivate)
+        await model.setScope(chips[0], .family)
+        await model.setScope(chips[1], .user)
+        #expect(StubProtocol.requests(to: server).isEmpty)
+    }
+
+    @Test func aChipsShareOfAChangedMemorySaysSo() async throws {
+        let server = StubProtocol.baseURL { _ in
+            .response(status: 409, body: #"{"error":{"code":"changed","message":"Changed meanwhile"}}"#)
+        }
+        let model = ConversationModel(device: device(server))
+        model.beginTurn("Ben likes cake")
+        model.apply(.memory(.saved(try decodeMemory(ChatFixtures.memory(id: 5, content: "Ben likes cake")))))
+        await model.setScope(try #require(model.entries.first?.memories.first), .family)
+        #expect(model.error as? APIError == .server(status: 409, code: "changed"))
+        #expect(model.entries.first?.memories.first?.scope == .user)
     }
 
     @Test func aDeletedMemoryHasNoActions() throws {
