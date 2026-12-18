@@ -21,6 +21,7 @@ import { createExtractor, type ExtractorOptions } from "./extract.ts";
 import { createMemories, memoryJson, normalizeTags, type MemoryOptions } from "./memory.ts";
 import { staticFile } from "./static.ts";
 import { defaultTools, webSearchTool } from "./tools.ts";
+import type { Health } from "./health.ts";
 import { createVoice, type VoiceData, type VoiceOptions } from "./voice.ts";
 import type { SearchProvider } from "./web-search.ts";
 import {
@@ -211,6 +212,8 @@ export type Options = Partial<Omit<ChatOptions, "memories" | "onTurn">> &
     /** Without a provider there is no `web_search` tool. */
     search?: { providers: SearchProvider[]; timeoutMs?: number };
     voice?: VoiceOptions;
+    /** Builds the watcher of the model servers; without it `GET /api/health` is always ok. */
+    health?: (busy: () => boolean) => Health;
   };
 
 /** Returns the request handler of the HTTP API and the handler of the voice socket. */
@@ -228,6 +231,7 @@ export function createHandler(db: Database, options: Options) {
     extract,
     search,
     voice: voiceOptions = { url: "ws://127.0.0.1:8090" },
+    health: createWatcher,
   } = options;
   const memories = createMemories(db, embed, memory);
   memories.wake(); // the sweep at start
@@ -253,6 +257,7 @@ export function createHandler(db: Database, options: Options) {
     onTurn: extractor.interrupt,
   });
   const voice = createVoice(db, chat, { ...voiceOptions, clock });
+  const health = createWatcher?.(() => chat.busy() || voice.busy());
   // One counter for the whole server: behind a proxy every client has the same address, and identity must not come from the network.
   let failedPairings: number[] = [];
 
@@ -280,7 +285,13 @@ export function createHandler(db: Database, options: Options) {
   };
 
   const routes: Route[] = [
-    ["GET", /^\/api\/health$/, "public", () => Response.json({ status: "ok" })],
+    [
+      "GET",
+      /^\/api\/health$/,
+      "public",
+      () =>
+        health?.degraded() ? Response.json({ status: "degraded" }, { status: 503 }) : Response.json({ status: "ok" }),
+    ],
     ["POST", /^\/api\/pair$/, "public", pair],
     ["GET", /^\/api\/me$/, "user", ({ auth }) => Response.json(auth.user)],
     [
@@ -564,5 +575,5 @@ export function createHandler(db: Database, options: Options) {
       return response;
     }
   };
-  return { fetch, websocket: voice.websocket };
+  return { fetch, websocket: voice.websocket, health };
 }

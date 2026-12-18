@@ -75,6 +75,8 @@ launchctl kickstart -k gui/$(id -u)/lumi.llm    # restart one
 
 Logs are in `~/Library/Logs/lumi/<job>.log`; `lumi.logs` runs daily at 04:00 and moves each log over 20 MB to `<job>.log.1`. All jobs bind 127.0.0.1. A run script with a missing binary or model folder prints one error line and exits 1; it never downloads. Jobs start in any order: the server does not wait for the model servers and reports a missing one per request. They start when the user logs in, so for a restart without help the Mac needs automatic login (System Settings, Users & Groups). macOS lists the jobs under System Settings › General › Login Items & Extensions; turning them off there stops them. `uninstall.sh` leaves the logs in `~/Library/Logs/lumi`. The model servers run with `--log-file off --log-level warn` because their default log holds prompts and memories. Tailscale Serve stays as under Network.
 
+To let the server restart a hanging model server, set `LUMI_LLM_JOB=lumi.llm`, `LUMI_EMBED_JOB=lumi.embed` and `LUMI_VOICE_JOB=lumi.voice` in `server/.env`. Without a label a hang is only logged and `GET /api/health` answers 503.
+
 ## Network
 
 Tailscale is running and HTTPS certificates are enabled for the tailnet.

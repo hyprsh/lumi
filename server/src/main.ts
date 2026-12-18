@@ -1,4 +1,5 @@
 import { openDatabase } from "./db.ts";
+import { chatCheck, createHealth, embedCheck, voiceCheck } from "./health.ts";
 import { startServer } from "./server.ts";
 import { brave, searxng } from "./web-search.ts";
 
@@ -28,5 +29,11 @@ const server = startServer(db, Number(process.env.PORT ?? 3000), {
   autoFamily,
   search: { providers },
   voice,
+  health: (busy) =>
+    createHealth({
+      checks: { llm: chatCheck(llm), embed: embedCheck(embed), voice: voiceCheck(voice.url) },
+      jobs: { llm: process.env.LUMI_LLM_JOB, embed: process.env.LUMI_EMBED_JOB, voice: process.env.LUMI_VOICE_JOB },
+      busy,
+    }),
 });
 console.log(`Lumi listens on ${server.url}`);
