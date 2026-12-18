@@ -965,44 +965,180 @@ test("every tool that can ask has a short spoken question with the memory text, 
 
 // --- Slow tools, spoken style, timestamps ---
 
-const fakeSearch = defineTool({
-  name: "web_search",
-  description: "Searches the web.",
-  parameters: z.object({ query: z.string() }),
-  writes: false,
-  run: () => "No results.",
+const WAIT = 60; // stands in for WAIT_SENTENCE_MS
+const searchTool = (hold?: Promise<unknown>) =>
+  defineTool({
+    name: "web_search",
+    description: "Searches the web.",
+    parameters: z.object({ query: z.string() }),
+    writes: false,
+    run: async () => {
+      await hold;
+      return "No results.";
+    },
+  });
+const fakeSearch = searchTool();
+const withWait = (waitSentenceMs: number) => ({ url: worker.url, playbackMs: 100, waitSentenceMs });
+const slowSearch = (hold: Promise<unknown>) => ({ tools: [...defaultTools, searchTool(hold)], voice: withWait(WAIT) });
+const storedAnswers = () =>
+  rows("SELECT content FROM messages WHERE role = 'assistant' ORDER BY id").map((r) => r.content);
+
+test("a slow tool still running after the pause: the fixed sentence is spoken once, is not stored, the reply follows", async () => {
+  const hold = gate();
+  restart(slowSearch(hold.promise));
+  worker.state.auto = true;
+  const { d, w } = await open();
+  llm.script(callTools({ name: "web_search", args: { query: "Wetter" } }), reply("Morgen wird es sonnig."));
+  transcript(w, "Wie wird das Wetter?");
+  await until(() => spoken(w).length === 1, "waiting sentence");
+  hold.open();
+  await d.next("response.end");
+  expect(spoken(w)).toEqual(["Ich schaue kurz nach.", "Morgen wird es sonnig."]);
+  expect(storedAnswers()).toEqual(["", "Morgen wird es sonnig."]);
 });
 
-test("before a slow tool, with nothing spoken yet, a fixed sentence is spoken that is not stored", async () => {
-  restart({ tools: [...defaultTools, fakeSearch] });
+test("a tool result before the pause: no fixed sentence, the reply is spoken", async () => {
+  restart({ tools: [...defaultTools, fakeSearch], voice: withWait(400) });
   worker.state.auto = true;
   const { d, w } = await open();
   llm.script(callTools({ name: "web_search", args: { query: "Wetter" } }), reply("Morgen wird es sonnig."));
   transcript(w, "Wie wird das Wetter?");
   await d.next("response.end");
-  expect(spoken(w)).toEqual(["Ich schaue kurz nach.", "Morgen wird es sonnig."]);
-  expect(rows("SELECT content FROM messages WHERE role = 'assistant' ORDER BY id").map((r) => r.content)).toEqual([
-    "",
-    "Morgen wird es sonnig.",
-  ]);
+  await Bun.sleep(500); // past the pause: the timer must be gone
+  expect(spoken(w)).toEqual(["Morgen wird es sonnig."]);
 });
 
-test("no fixed sentence when the reply already said something, or in English for an English profile", async () => {
-  restart({ tools: [...defaultTools, fakeSearch] });
+test("two slow tools in a row: one fixed sentence, timed from the first", async () => {
+  const hold = gate();
+  let calls = 0;
+  const secondIsSlow = defineTool({
+    name: "web_search",
+    description: "Searches the web.",
+    parameters: z.object({ query: z.string() }),
+    writes: false,
+    run: async () => {
+      if (++calls === 2) await hold.promise;
+      return "No results.";
+    },
+  });
+  restart({ tools: [...defaultTools, secondIsSlow], voice: withWait(WAIT) });
   worker.state.auto = true;
   const { d, w } = await open();
   llm.script(
-    [{ text: "Ich suche." }, ...callTools({ name: "web_search", args: { query: "Wetter" } })],
-    reply("Sonnig."),
+    callTools({ id: "c1", name: "web_search", args: { query: "a" } }),
+    callTools({ id: "c2", name: "web_search", args: { query: "b" } }),
+    reply("Morgen wird es sonnig."),
+  );
+  transcript(w, "Wie wird das Wetter?");
+  await until(() => spoken(w).length === 1, "waiting sentence");
+  await Bun.sleep(3 * WAIT); // a timer started again by the second tool would speak now
+  expect(spoken(w)).toEqual(["Ich schaue kurz nach."]);
+  hold.open();
+  await d.next("response.end");
+  expect(spoken(w)).toEqual(["Ich schaue kurz nach.", "Morgen wird es sonnig."]);
+});
+
+test("a short first sentence that waits for the next one is the answer: no fixed sentence", async () => {
+  restart({ tools: [...defaultTools, fakeSearch], voice: withWait(WAIT) });
+  worker.state.auto = true;
+  const { d, w } = await open();
+  llm.script(callTools({ name: "web_search", args: { query: "x" } }), [
+    { text: "Ja. " },
+    { delay: 3 * WAIT },
+    { text: "Morgen wird es sonnig." },
+    { finish: "stop", usage: { prompt: 10, completion: 5 } },
+  ]);
+  transcript(w, "Wird es morgen sonnig?");
+  await d.next("response.end");
+  expect(spoken(w)).toEqual(["Ja. Morgen wird es sonnig."]);
+});
+
+test("no fixed sentence when the reply already said something", async () => {
+  restart({ tools: [...defaultTools, fakeSearch], voice: withWait(WAIT) });
+  worker.state.auto = true;
+  const { d, w } = await open();
+  llm.script(
+    [{ text: "Ich suche gerade nach." }, ...callTools({ name: "web_search", args: { query: "Wetter" } })],
+    reply("Es wird sonnig."),
   );
   transcript(w, "Wie wird das Wetter?");
   await d.next("response.end");
-  expect(spoken(w)).toEqual(["Ich suche.", "Sonnig."]);
-  const english = await open(benToken);
-  llm.script(callTools({ name: "web_search", args: { query: "weather" } }), reply("Sunny."));
-  transcript(english.w, "What's the weather like?", "en");
-  await english.d.next("response.end");
-  expect(spoken(english.w)).toEqual(["Let me check.", "Sunny."]);
+  await Bun.sleep(2 * WAIT);
+  expect(spoken(w)).toEqual(["Ich suche gerade nach.", "Es wird sonnig."]);
+});
+
+// The recogniser does not say which language it heard (the worker copies the session's), so the words decide.
+test("the fixed sentence is in the language of the words just spoken, else the profile's", async () => {
+  const hold = gate();
+  restart(slowSearch(hold.promise));
+  worker.state.auto = true;
+  const run = async (token: string, said: string, lang?: string) => {
+    const { d, w } = await open(token);
+    llm.script(callTools({ name: "web_search", args: { query: "x" } }), reply("Es wird sonnig."));
+    w.send({ type: "transcript", text: said, final: true, ...(lang && { lang }) });
+    await until(() => spoken(w).length === 1, "waiting sentence");
+    return { d, w };
+  };
+  const german = await run(annaToken, "What is the weather like?", "de");
+  expect(spoken(german.w)).toEqual(["Let me check."]);
+  expect(sent(german.w, "speak")[0]?.lang).toBe("en");
+  const english = await run(benToken, "Wie wird das Wetter?", "en");
+  expect(spoken(english.w)).toEqual(["Ich schaue kurz nach."]);
+  expect(sent(english.w, "speak")[0]?.lang).toBe("de");
+  const unclear = await run(benToken, "Okay.", "en");
+  expect(spoken(unclear.w)).toEqual(["Let me check."]);
+  const other = await run(annaToken, "Quel temps fait-il?", "de");
+  expect(spoken(other.w)).toEqual(["Ich schaue kurz nach."]);
+  hold.open();
+});
+
+async function slowTurn() {
+  const hold = gate();
+  restart(slowSearch(hold.promise));
+  worker.state.auto = true;
+  const opened = await open();
+  llm.script(callTools({ name: "web_search", args: { query: "Wetter" } }), reply("Morgen wird es sonnig."));
+  transcript(opened.w, "Wie wird das Wetter?");
+  await until(() => states(opened.d).includes("thinking"), "thinking");
+  return { ...opened, hold };
+}
+
+test("an interruption before the pause: nothing is spoken afterwards", async () => {
+  const { w, hold } = await slowTurn();
+  w.send({ type: "speech.sustained" });
+  await Bun.sleep(3 * WAIT);
+  hold.open();
+  await Bun.sleep(WAIT);
+  expect(spoken(w)).toEqual([]);
+});
+
+test("the device closing before the pause: nothing is spoken afterwards", async () => {
+  const { d, w, hold } = await slowTurn();
+  d.ws.close();
+  await Bun.sleep(3 * WAIT);
+  hold.open();
+  expect(spoken(w)).toEqual([]);
+});
+
+test("the worker closing before the pause: nothing is spoken afterwards", async () => {
+  const { d, w, hold } = await slowTurn();
+  w.close();
+  await d.closed;
+  await Bun.sleep(3 * WAIT);
+  hold.open();
+  expect(spoken(w)).toEqual([]);
+});
+
+test("a question after a slow tool: the fixed sentence is not spoken into it", async () => {
+  restart({ tools: [...defaultTools, fakeSearch], voice: withWait(WAIT) });
+  worker.state.auto = true;
+  const { d, w } = await open();
+  llm.script(callTools({ name: "web_search", args: { query: "x" } }, SAVE_FAMILY), reply("Das ist gespeichert."));
+  transcript(w, "Such das und merk es dir für alle");
+  await d.next("confirm");
+  await Bun.sleep(3 * WAIT);
+  expect(spoken(w)).toHaveLength(1);
+  expect(spoken(w)).not.toContain("Ich schaue kurz nach.");
 });
 
 test("the model is told when it is being heard: one fixed sentence in the system prompt, a marker in spoken messages", async () => {

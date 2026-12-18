@@ -26,6 +26,8 @@ export type VoiceOptions = {
   url: string;
   /** How long to wait for the device's `playback` after a cancel. */
   playbackMs?: number;
+  /** Only for tests: the pause before the waiting sentence, `WAIT_SENTENCE_MS` otherwise. */
+  waitSentenceMs?: number;
 };
 export type VoiceData = {
   user: User;
@@ -37,7 +39,9 @@ export type VoiceData = {
   session?: { audio: (data: Uint8Array) => void; text: (text: string) => void; stop: () => void };
 };
 
-// Spoken before a slow tool when nothing of the reply was spoken yet. Not stored.
+// Spoken when `WAIT_SENTENCE_MS` after the turn's first slow tool started nothing was spoken or queued. Not stored.
+// A filler helped at 4 s and gave nothing at 1.5 s (arXiv 2507.22352); to be settled by ear.
+const WAIT_SENTENCE_MS = 2_500;
 const ONE_MOMENT = { de: "Ich schaue kurz nach.", en: "Let me check." };
 const SLOW_TOOLS = new Set(["web_search", "web_fetch"]);
 // After this, words that follow a dropped reply are a new message: the user has moved on.
@@ -76,13 +80,17 @@ type Turn = {
   silent: boolean;
   /** The open question: its segment, and when its first audio reached the device. */
   question?: { id: string; segment: number; audioAt?: number };
+  /** The language of the waiting sentence: that of the words just spoken (the recogniser does not report one). */
+  waitLang: Lang;
+  /** The one waiting sentence of this turn, set by its first slow tool; reply text, a question and the turn's end clear it. */
+  waitTimer?: Timer;
   started: number;
   times: Record<string, number>;
   usage?: Usage;
 };
 
 export function createVoice(db: Database, chat: Chat, options: VoiceOptions & { clock: () => number }) {
-  const { url, playbackMs = 500, clock } = options;
+  const { url, playbackMs = 500, waitSentenceMs = WAIT_SENTENCE_MS, clock } = options;
   const sessions = new Map<number, { conversationId: number; holds: () => boolean; stop: () => void }>();
   const activeTurns = new Set<Turn>();
 
@@ -230,6 +238,7 @@ export function createVoice(db: Database, chat: Chat, options: VoiceOptions & { 
         replyDone: false,
         ended: false,
         silent: false,
+        waitLang: sentenceLanguage(text, lang),
         started: performance.now(),
         times: {},
       };
@@ -278,6 +287,7 @@ export function createVoice(db: Database, chat: Chat, options: VoiceOptions & { 
       switch (event) {
         case "delta":
           t.times.firstTokenMs ??= performance.now() - t.started;
+          clearTimeout(t.waitTimer); // the answer is being written, also when a short first sentence still waits
           t.text += data.text as string;
           return sentences(t, t.splitter.push(data.text as string));
         case "tool":
@@ -285,7 +295,7 @@ export function createVoice(db: Database, chat: Chat, options: VoiceOptions & { 
           sentences(t, t.splitter.flush());
           if (state === "confirming" && data.status !== "waiting") setState("thinking");
           if (data.status === "running" && SLOW_TOOLS.has(data.name as string) && !t.spoken && !t.segments.length) {
-            say(t, ONE_MOMENT[lang]);
+            t.waitTimer ??= setTimeout(() => say(t, ONE_MOMENT[t.waitLang]), waitSentenceMs);
           }
           return;
         case "confirm": {
@@ -293,6 +303,7 @@ export function createVoice(db: Database, chat: Chat, options: VoiceOptions & { 
           // The user already went on to something else: the round's other questions are declined unasked.
           if (t.silent) return void chat.answer(user.id, id, "none");
           send({ type: "confirm", ...data });
+          clearTimeout(t.waitTimer);
           t.spoken = true;
           setState("confirming");
           const question = chat.question(user.id, id, lang);
@@ -341,6 +352,7 @@ export function createVoice(db: Database, chat: Chat, options: VoiceOptions & { 
 
     function endTurn(t: Turn, how: string) {
       if (!activeTurns.delete(t)) return;
+      clearTimeout(t.waitTimer);
       if (turn === t) {
         turn = undefined;
         if (state !== "listening") setState("listening");
