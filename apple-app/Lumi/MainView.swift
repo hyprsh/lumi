@@ -56,10 +56,16 @@ struct MainView: View {
             let engine: any VoiceEngine =
                 ProcessInfo.processInfo.isiOSAppOnMac ? SilentAudioEngine() : AudioEngine()
         #endif
-        _state = State(
-            initialValue: AppState(
-                chats: ConversationModels(device: device), talk: TalkModel(device: device, engine: engine),
-                microphone: MicrophoneAccess()))
+        let state = AppState(
+            chats: ConversationModels(device: device), talk: TalkModel(device: device, engine: engine),
+            microphone: MicrophoneAccess())
+        #if DEBUG
+            if let demo = ChatDemo.current {
+                state.section = .chats
+                state.chatsPath = [.conversation(id: 7, title: "Spare key", running: demo.running)]
+            }
+        #endif
+        _state = State(initialValue: state)
     }
 
     var body: some View {

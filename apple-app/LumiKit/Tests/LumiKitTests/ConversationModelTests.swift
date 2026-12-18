@@ -542,6 +542,361 @@ struct ConversationModelTests {
         #expect(model.entries.map(\.text) == ["Note 40", "Note 42"])
     }
 
+    // MARK: A reply running when the chat opens
+
+    /// A server whose conversation 7 has the user's message 41; `answered` says for each load whether Lumi's answer 42
+    /// is there yet.
+    func runningServer(_ streams: [StubProtocol.Reply], answered: Queue<Bool> = Queue([])) -> URL {
+        server(streams) { _ in
+            let user =
+                #"{"id":41,"role":"user","modality":"text","content":"Tell me a long story","interrupted":false,"#
+                + #""createdAt":"2026-12-18T09:30:00.000Z","memories":[]}"#
+            let answer =
+                #"{"id":42,"role":"assistant","modality":"text","content":"Once upon a time.","interrupted":false,"#
+                + #""createdAt":"2026-12-18T09:30:05.000Z","memories":[],"sources":[]}"#
+            return .response(status: 200, body: answered.pop() == true ? "[\(user),\(answer)]" : "[\(user)]")
+        }
+    }
+
+    // After a relaunch the chat list names the reply that still runs: opening the chat attaches without text.
+    @Test func openingAChatWithARunningReplyAttaches() async throws {
+        let sources = ("sources", #"{"query":"stories","items":[{"title":"Tales","url":"https://example.org/t"}]}"#)
+        let server = runningServer([stream([start, delta("Once upon"), sources, delta(" a time."), done()])])
+        let model = ConversationModel(device: device(server), conversationId: 7)
+        await model.load(running: "c-1")
+        await model.streamTask?.value
+        #expect(try requests(server, "/api/chat").map(json) == [["conversationId": 7, "clientMessageId": "c-1"]])
+        #expect(model.entries.map(\.text) == ["Tell me a long story", "Once upon a time."])
+        #expect(model.entries.map(\.messageId) == [41, 42])
+        #expect(model.entries[1].sources.map(\.query) == ["stories"])
+        #expect(model.reply == nil && model.error == nil)
+        #expect(model.answerOfLastTurn == "Once upon a time.")
+        // Opened again with the same, now stale, name: it does not attach again.
+        await model.load(running: "c-1")
+        await model.streamTask?.value
+        #expect(requests(server, "/api/chat").count == 1)
+    }
+
+    // The reply ended between the list and the messages: the replay does not add it twice.
+    @Test func aRunningReplyThatEndedMeanwhileShowsOnce() async throws {
+        let server = runningServer(
+            [stream([start, delta("Once upon a time."), done()])], answered: Queue([true, true]))
+        let model = ConversationModel(device: device(server), conversationId: 7)
+        await model.load(running: "c-1")
+        await model.streamTask?.value
+        #expect(model.entries.map(\.messageId) == [41, 42])
+        #expect(model.reply == nil)
+    }
+
+    // `404`: the reply ended meanwhile, so the messages are loaded again and show it.
+    @Test func aRunningReplyThatIsGoneLoadsTheMessages() async throws {
+        let server = runningServer(
+            [.response(status: 404, body: #"{"error":{"code":"not_found","message":"Not found"}}"#)],
+            answered: Queue([false, true]))
+        let model = ConversationModel(device: device(server), conversationId: 7)
+        await model.load(running: "c-1")
+        await model.streamTask?.value
+        #expect(model.entries.map(\.text) == ["Tell me a long story", "Once upon a time."])
+        #expect(model.reply == nil && model.error == nil)
+        model.draft = "Another one"
+        #expect(model.canSend)
+        #expect(requests(server, "/api/conversations/7/messages").count == 2)
+    }
+
+    // A network error is no answer: opening the chat again attaches again.
+    @Test func aFailedAttachIsTriedAgain() async throws {
+        let server = runningServer([
+            .response(status: 503, body: #"{"error":{"code":"unavailable","message":"Unavailable"}}"#),
+            stream([start, delta("Once upon a time."), done()]),
+        ])
+        let model = ConversationModel(device: device(server), conversationId: 7)
+        await model.load(running: "c-1")
+        await model.streamTask?.value
+        #expect(model.reply == nil && model.error as? APIError == .server(status: 503, code: "unavailable"))
+        model.error = nil
+        await model.load(running: "c-1")
+        await model.streamTask?.value
+        #expect(requests(server, "/api/chat").count == 2)
+        #expect(model.entries.map(\.messageId) == [41, 42])
+    }
+
+    // Sent here, left while it ran, the list loaded with it running, and it ended: opening the chat does not replay it.
+    @Test func theChatsOwnFinishedTurnIsNotAttachedAgain() async throws {
+        let server = runningServer(
+            [stream([start, delta("Once upon a time."), done()])], answered: Queue([false, true]))
+        let model = ConversationModel(device: device(server), conversationId: 7)
+        await model.load()
+        model.draft = "Tell me a long story"
+        model.send()
+        await model.streamTask?.value
+        let id = try #require(try json(requests(server, "/api/chat").first)["clientMessageId"] as? String)
+        await model.load(running: id)
+        await model.streamTask?.value
+        #expect(requests(server, "/api/chat").count == 1)
+        #expect(model.reply == nil)
+    }
+
+    // A slow page from before a turn the user sent and finished meanwhile neither replaces it nor attaches.
+    @Test func aLatePageKeepsTheNewerTurn() async throws {
+        let released = Flag()
+        let old =
+            #"[{"id":40,"role":"user","modality":"text","content":"Earlier","interrupted":false,"#
+            + #""createdAt":"2026-12-18T09:20:00.000Z","memories":[]}]"#
+        let pages = Queue<StubProtocol.Reply>([
+            .response(status: 200, body: old),
+            .stream(parts: [.init(old, when: { released.isSet })], contentType: "application/json"),
+        ])
+        let replyB = ("start", #"{"conversationId":7,"userMessageId":41,"responseId":"r-2"}"#)
+        let server = server([stream([replyB, delta("B done."), done(42)])]) { _ in
+            pages.pop() ?? .response(status: 200, body: old)
+        }
+        let model = ConversationModel(device: device(server), conversationId: 7)
+        await model.load()
+        let opening = Task { await model.load(running: "c-A") }
+        try await waitUntil { requests(server, "/api/conversations/7/messages").count == 2 }
+        model.draft = "B"
+        model.send()
+        await model.streamTask?.value
+        released.set()
+        await opening.value
+        await model.streamTask?.value
+        #expect(model.entries.map(\.text) == ["Earlier", "B", "B done."])
+        #expect(requests(server, "/api/chat").count == 1)
+    }
+
+    // Opened again, a chat shows what the server sends now, also when no message was added: a memory that changed or
+    // that its author made private meanwhile.
+    @Test func aReopenedChatShowsTheServersPage() async throws {
+        let memory = { (content: String, updated: String) in
+            #"{"id":5,"scope":"family","mine":false,"content":"\#(content)","previousContent":null,"#
+                + #""sensitive":false,"suggestedScope":null,"tags":[],"createdBy":"user","#
+                + #""updatedAt":"\#(updated)","action":"saved","changedSince":false}"#
+        }
+        let page = { (memories: String) in
+            #"[{"id":40,"role":"user","modality":"text","content":"Ben likes cake","interrupted":false,"#
+                + #""createdAt":"2026-12-18T09:30:00.000Z","memories":[\#(memories)]}]"#
+        }
+        let pages = Queue([
+            page(memory("Ben likes cake", "2026-12-18T09:30:00.000Z")),
+            page(memory("Ben likes plum cake", "2026-12-18T09:40:00.000Z")), page(""),
+        ])
+        let server = StubProtocol.baseURL { _ in .response(status: 200, body: pages.pop() ?? "[]") }
+        let model = ConversationModel(device: device(server), conversationId: 7)
+        await model.load()
+        #expect(model.entries.first?.memories.map(\.content) == ["Ben likes cake"])
+        await model.load()
+        #expect(model.entries.first?.memories.map(\.content) == ["Ben likes plum cake"])
+        #expect(model.entries.first?.memories.first?.updatedAt?.serverText == "2026-12-18T09:40:00.000Z")
+        await model.load()
+        #expect(model.entries.first?.memories.isEmpty == true)
+    }
+
+    /// Sends a turn that saves memory 5, then opens the chat again with `page`, which the server sends for it now.
+    func reopenAfterALiveTurn(_ page: (_ memory: String, _ sources: String) -> String) async throws -> ConversationModel
+    {
+        let saved = ChatFixtures.memory(id: 5, content: "Ben likes cake")
+        let entry = #"\#(saved.dropLast()),"action":"saved","changedSince":false}"#
+        let body = page(entry, "[]")
+        let server = server([
+            stream([start, ("memory", #"{"memory":\#(saved),"action":"saved"}"#), delta("Noted."), done()])
+        ]) { _ in .response(status: 200, body: body) }
+        let model = ConversationModel(device: device(server))
+        model.draft = "Ben likes cake"
+        model.send()
+        await model.streamTask?.value
+        #expect(model.entries.first?.memories.first?.canUndo == true)
+        await model.load()
+        #expect(requests(server, "/api/conversations/7/messages").count == 1)
+        return model
+    }
+
+    nonisolated static func livePage(memory: String, sources: String) -> String {
+        #"[{"id":41,"role":"user","modality":"text","content":"Ben likes cake","interrupted":false,"#
+            + #""createdAt":"2026-12-18T09:30:00.000Z","memories":[\#(memory)]},{"id":42,"role":"assistant","#
+            + #""modality":"text","content":"Noted.","interrupted":false,"createdAt":"2026-12-18T09:30:02.000Z","#
+            + #""memories":[],"sources":\#(sources)}]"#
+    }
+
+    // A page that shows what this session shows keeps the session's chips, with their Undo.
+    @Test func aReopenedChatKeepsItsLiveChipsWhileThePageAgrees() async throws {
+        let model = try await reopenAfterALiveTurn { Self.livePage(memory: $0, sources: $1) }
+        #expect(model.entries.first?.memories.first?.canUndo == true)
+    }
+
+    // Another device changed the memory's tags: same text and scope, a newer version. The server's page wins.
+    @Test func aReopenedChatTakesANewerVersionOfAMemory() async throws {
+        let model = try await reopenAfterALiveTurn { _, sources in
+            let changed =
+                MemoriesModelTests.memory(
+                    id: 5, scope: "user", content: "Ben likes cake", tags: ["ben", "food"],
+                    updated: "2026-12-18T09:45:00.000Z"
+                ).dropLast() + #","action":"saved","changedSince":true}"#
+            return Self.livePage(memory: String(changed), sources: sources)
+        }
+        let chip = try #require(model.entries.first?.memories.first)
+        #expect(chip.updatedAt?.serverText == "2026-12-18T09:45:00.000Z")
+        #expect(!chip.canUndo)
+    }
+
+    @Test func aReopenedChatTakesDifferentSources() async throws {
+        let model = try await reopenAfterALiveTurn { memory, _ in
+            Self.livePage(
+                memory: memory, sources: #"[{"query":"cake","items":[{"title":"Cake","url":"https://example.org/c"}]}]"#
+            )
+        }
+        #expect(model.entries[1].sources.map(\.query) == ["cake"])
+        #expect(model.entries.first?.memories.first?.canUndo == false)
+    }
+
+    nonisolated static func messages(_ ids: ClosedRange<Int>, memoryOn: Int? = nil) -> String {
+        let memory =
+            #"{"id":5,"scope":"family","mine":false,"content":"Ben likes cake","previousContent":null,"#
+            + #""sensitive":false,"suggestedScope":null,"tags":[],"createdBy":"user","#
+            + #""updatedAt":"2026-12-18T09:30:00.000Z","action":"saved","changedSince":false}"#
+        let messages = ids.map {
+            #"{"id":\#($0),"role":"user","modality":"text","content":"Note \#($0)","interrupted":false,"#
+                + #""createdAt":"2026-12-18T09:30:00.000Z","memories":[\#($0 == memoryOn ? memory : "")]}"#
+        }
+        return "[\(messages.joined(separator: ","))]"
+    }
+
+    // Scrolled back to a memory its author has made private since: opening the chat again shows the newest page
+    // alone, without it; older pages load again when scrolled to.
+    @Test func aReopenedChatDropsWhatItLoadedBeyondTheNewestPage() async throws {
+        let server = StubProtocol.baseURL { request in
+            let before = request.url?.query()?.contains("before=") == true
+            return .response(status: 200, body: before ? Self.messages(1...10, memoryOn: 5) : Self.messages(11...60))
+        }
+        let model = ConversationModel(device: device(server), conversationId: 7)
+        await model.load()
+        await model.loadEarlier()
+        #expect(model.entries.count == 60 && model.entries[4].memories.count == 1)
+        await model.load()
+        #expect(model.entries.map(\.messageId) == Array(11...60))
+        #expect(model.hasEarlier)
+    }
+
+    // Opened again while its own reply runs: the history waits for the reply, then shows what the server sends.
+    @Test func aChatOpenedWhileItsTurnRunsLoadsAfterTheTurn() async throws {
+        let released = Flag()
+        let pages = Queue([Self.messages(40...40, memoryOn: 40), Self.messages(40...42)])
+        let server = server([
+            .stream(parts: [
+                .init(ChatFixtures.stream([start, delta("Once")])),
+                .init(ChatFixtures.stream([delta(" upon a time."), done()]), when: { released.isSet }),
+            ])
+        ]) { _ in .response(status: 200, body: pages.pop() ?? "[]") }
+        let model = ConversationModel(device: device(server), conversationId: 7)
+        await model.load()
+        #expect(model.entries.first?.memories.count == 1)
+        model.draft = "Tell me a story"
+        model.send()
+        try await waitUntil { model.reply?.text == "Once" }
+        await model.load()
+        released.set()
+        await model.streamTask?.value
+        #expect(requests(server, "/api/conversations/7/messages").count == 2)
+        #expect(model.entries.first?.memories.isEmpty == true)
+        #expect(model.entries.map(\.messageId) == [40, 41, 42])
+    }
+
+    // Two loads overlap: the answer to the newer request wins, also when the older one arrives last.
+    @Test func theNewestLoadWins() async throws {
+        let released = Flag()
+        let pages = Queue<StubProtocol.Reply>([
+            .response(status: 200, body: Self.messages(40...40, memoryOn: 40)),
+            .stream(
+                parts: [.init(Self.messages(40...40, memoryOn: 40), when: { released.isSet })],
+                contentType: "application/json"),
+            .response(status: 200, body: Self.messages(40...40)),
+        ])
+        let server = StubProtocol.baseURL { _ in pages.pop() ?? .response(status: 500, body: "") }
+        let model = ConversationModel(device: device(server), conversationId: 7)
+        await model.load()
+        let older = Task { await model.load() }
+        try await waitUntil { StubProtocol.requests(to: server).count == 2 }
+        await model.load()
+        #expect(model.entries.first?.memories.isEmpty == true)
+        released.set()
+        await older.value
+        #expect(model.entries.first?.memories.isEmpty == true)
+    }
+
+    // An earlier page that arrives after the list was replaced does not belong in front of it.
+    @Test func anEarlierPageAfterANewerLoadIsDropped() async throws {
+        let released = Flag()
+        let pages = Queue<StubProtocol.Reply>([
+            .response(status: 200, body: Self.messages(11...60)),
+            .stream(parts: [.init(Self.messages(1...10), when: { released.isSet })], contentType: "application/json"),
+            .response(status: 200, body: Self.messages(12...61)),
+        ])
+        let server = StubProtocol.baseURL { _ in pages.pop() ?? .response(status: 500, body: "") }
+        let model = ConversationModel(device: device(server), conversationId: 7)
+        await model.load()
+        let earlier = Task { await model.loadEarlier() }
+        try await waitUntil { StubProtocol.requests(to: server).count == 2 }
+        await model.load()
+        released.set()
+        await earlier.value
+        #expect(model.entries.map(\.messageId) == Array(12...61))
+    }
+
+    // The store closed a model whose first load was on its way: the page still shows, never an endless spinner.
+    @Test func aFirstLoadIsNeverDropped() async throws {
+        let released = Flag()
+        let server = StubProtocol.baseURL { _ in
+            .stream(parts: [.init(Self.messages(40...40), when: { released.isSet })], contentType: "application/json")
+        }
+        let model = ConversationModel(device: device(server), conversationId: 7)
+        let loading = Task { await model.load() }
+        try await waitUntil { StubProtocol.requests(to: server).count == 1 }
+        model.close()
+        released.set()
+        await loading.value
+        #expect(model.isLoaded && model.entries.map(\.messageId) == [40])
+    }
+
+    // The connection broke before `start`, but the server stored the message and answers it: once the list names
+    // it, opening the chat attaches.
+    @Test func aSendThatFailedBeforeStartIsAttachedLater() async throws {
+        let server = runningServer([
+            .failure(.networkConnectionLost), stream([start, delta("Once upon a time."), done()]),
+        ])
+        let model = ConversationModel(device: device(server), conversationId: 7)
+        await model.load()
+        model.draft = "Tell me a long story"
+        model.send()
+        await model.streamTask?.value
+        let id = try #require(try json(requests(server, "/api/chat").first)["clientMessageId"] as? String)
+        await model.load(running: id)
+        await model.streamTask?.value
+        #expect(requests(server, "/api/chat").count == 2)
+        #expect(model.entries.map(\.text) == ["Tell me a long story", "Once upon a time."])
+    }
+
+    @Test func aChatWithoutARunningReplyDoesNotAttach() async throws {
+        let server = runningServer([])
+        let model = ConversationModel(device: device(server), conversationId: 7)
+        await model.load()
+        await model.load(running: nil)
+        #expect(requests(server, "/api/chat").isEmpty)
+        #expect(model.reply == nil)
+    }
+
+    // A turn of this session is followed already; the list's name for it does not start a second stream.
+    @Test func aTurnOfThisSessionIsNotAttachedTwice() async throws {
+        let server = server([
+            .stream(parts: [.init(ChatFixtures.stream([start, delta("Halb")])), .init("", when: { false })])
+        ])
+        let model = ConversationModel(device: device(server))
+        model.draft = "Long story"
+        model.send()
+        try await waitUntil { model.reply?.text == "Halb" }
+        await model.load(running: "other")
+        #expect(requests(server, "/api/chat").count == 1)
+        model.close()
+    }
+
     // MARK: Keeping models
 
     // Opened from the list before the server named the new chat: once it does, the list opens the new chat's model.
@@ -601,15 +956,24 @@ struct ConversationModelTests {
 
     // MARK: Memory chips
 
-    func memoryServer() -> URL {
+    /// A messages page as docs/api.md describes it: the user's message with the full memory it saved, and Lumi's
+    /// answer with the sources of its search.
+    nonisolated static let historyPage =
+        #"[{"id":40,"role":"user","modality":"text","content":"Ben likes cake","interrupted":false,"#
+        + #""createdAt":"2026-12-18T09:30:00.000Z","memories":[{"id":5,"scope":"user","mine":true,"#
+        + #""content":"Ben likes cake","previousContent":null,"sensitive":false,"suggestedScope":"family","#
+        + #""tags":["ben","cake"],"createdBy":"tool","updatedAt":"2026-12-18T09:30:00.000Z","action":"saved","#
+        + #""changedSince":false}],"sources":[]},"#
+        + #"{"id":41,"role":"assistant","modality":"text","content":"Noted, and here is a recipe.","#
+        + #""interrupted":false,"createdAt":"2026-12-18T09:30:02.000Z","memories":[],"#
+        + #""sources":[{"query":"cake recipe","items":[{"title":"Cake","url":"https://example.org/cake"}]},"#
+        + #"{"items":[{"title":"Plum cake","url":"https://example.org/plum"}]}]}]"#
+
+    func memoryServer(history: String = historyPage) -> URL {
         StubProtocol.baseURL { request in
             switch (request.httpMethod, request.url?.path()) {
             case ("GET", "/api/conversations/7/messages"):
-                return .response(
-                    status: 200,
-                    body: #"[{"id":40,"role":"user","modality":"text","content":"Ben likes cake","#
-                        + #""interrupted":false,"createdAt":"2026-12-18T09:30:00.000Z","#
-                        + #""memories":[{"id":5,"scope":"user","content":"Ben likes cake"}]}]"#)
+                return .response(status: 200, body: history)
             case ("DELETE", _):
                 return .response(status: 204, body: "")
             default:
@@ -653,20 +1017,23 @@ struct ConversationModelTests {
         }
         let memory = #""id":5,"scope":"family","content":"Ben likes cake""#
         #expect(try actions(#"{\#(memory),"action":"updated"},{\#(memory),"action":"shared"}"#) == [.updated, .shared])
-        // An older server names no action, and an action this build does not know reads as saved.
-        #expect(try actions(#"{\#(memory)},{\#(memory),"action":"merged"}"#) == [.saved, .saved])
+        // An older server names no action; an action this build does not know gives no chip, as in the stream.
+        #expect(try actions(#"{\#(memory)},{\#(memory),"action":"merged"}"#) == [.saved])
     }
 
-    // A chip from history may stand for a memory saved weeks ago, or the family's: only its text can change here.
-    @Test func aChipFromHistoryCanOnlyBeEdited() async throws {
+    // A chip from history may stand for a memory saved weeks ago, or the family's: only its text can change here, and
+    // the change names the version the server sent, so a memory shared meanwhile is never overwritten.
+    @Test func aChipFromHistoryIsEditedWithItsVersion() async throws {
         let server = memoryServer()
         let model = ConversationModel(device: device(server), conversationId: 7)
         await model.load()
         var chip = try #require(model.entries.first?.memories.first)
-        #expect(chip.action == .saved)
-        #expect(chip.canEdit && !chip.canUndo && !chip.canChangeScope)
+        #expect(chip.action == .saved && chip.updatedAt?.serverText == "2026-12-18T09:30:00.000Z")
+        #expect(chip.canEdit && !chip.canUndo && !chip.canChangeScope && !chip.canShare)
+        // Its suggestion to share is for the Memories view.
+        #expect(!chip.suggestsSharing && chip.shareQuestion == nil && chip.undoQuestion == nil)
         await model.undo(chip)
-        await model.setScope(chip, .family)
+        await model.keepPrivate(chip)
         await model.edit(chip, "Ben likes plum cake")
         chip = try #require(model.entries.first?.memories.first)
         #expect(chip.content == "Ben likes plum cake")
@@ -674,9 +1041,162 @@ struct ConversationModelTests {
         let memoryRequests = StubProtocol.requests(to: server).filter { $0.url?.path() == "/api/memories/5" }
         #expect(memoryRequests.map(\.httpMethod) == ["PATCH"])
         #expect(
-            memoryRequests.map { String(decoding: $0.httpBody ?? Data(), as: UTF8.self) } == [
-                #"{"content":"Ben likes plum cake"}"#
+            try memoryRequests.map(json) == [
+                ["content": "Ben likes plum cake", "ifUpdatedAt": "2026-12-18T09:30:00.000Z"]
             ])
+    }
+
+    @Test func aChipFromHistoryOfAChangedMemorySaysSo() async throws {
+        let server = StubProtocol.baseURL { request in
+            request.httpMethod == "GET"
+                ? .response(status: 200, body: Self.historyPage)
+                : .response(status: 409, body: #"{"error":{"code":"changed","message":"Changed meanwhile"}}"#)
+        }
+        let model = ConversationModel(device: device(server), conversationId: 7)
+        await model.load()
+        await model.edit(try #require(model.entries.first?.memories.first), "Ben likes plum cake")
+        #expect(model.error as? APIError == .server(status: 409, code: "changed"))
+        #expect(model.entries.first?.memories.first?.content == "Ben likes cake")
+    }
+
+    // An older server sends no version: such a chip only says what the message did, and never writes.
+    @Test func aChipFromAnOlderHistoryOffersNothing() async throws {
+        let server = memoryServer(
+            history: #"[{"id":40,"role":"user","modality":"text","content":"Ben likes cake","#
+                + #""interrupted":false,"createdAt":"2026-12-18T09:30:00.000Z","#
+                + #""memories":[{"id":5,"scope":"user","content":"Ben likes cake","action":"updated"}]}]"#)
+        let model = ConversationModel(device: device(server), conversationId: 7)
+        await model.load()
+        let chip = try #require(model.entries.first?.memories.first)
+        #expect(chip.action == .updated && chip.content == "Ben likes cake")
+        #expect(!chip.canEdit && !chip.canUndo && !chip.canShare && !chip.canMakePrivate && !chip.suggestsSharing)
+        await model.edit(chip, "Ben likes plum cake")
+        await model.undo(chip)
+        #expect(requests(server, "/api/memories/5").isEmpty)
+    }
+
+    @Test func sourcesFromHistoryShowUnderTheReply() async throws {
+        let model = ConversationModel(device: device(memoryServer()), conversationId: 7)
+        await model.load()
+        #expect(model.entries.map(\.sources.count) == [0, 2])
+        #expect(model.entries[1].sources.map(\.query) == ["cake recipe", nil])
+        #expect(model.entries[1].sources[1].items.map(\.url) == ["https://example.org/plum"])
+    }
+
+    // MARK: Sharing asks first
+
+    func liveChip(_ model: ConversationModel, _ memory: String = ChatFixtures.memory(id: 5, content: "Ben likes cake"))
+        throws -> MemoryChip
+    {
+        model.beginTurn("Ben likes cake")
+        model.apply(.memory(.saved(try decodeMemory(memory))))
+        return try #require(model.entries.last?.memories.first)
+    }
+
+    @Test func sharingAChipAsksWithTheTextAndTagsAndSendsTheVersion() async throws {
+        let server = memoryServer()
+        let model = ConversationModel(device: device(server))
+        let chip = try liveChip(model)
+        let question = try #require(chip.shareQuestion)
+        #expect(question.write.draft.content == "Ben likes cake" && question.write.draft.tags == ["ben"])
+        #expect(question.write.draft.scope == .family && !question.undoes)
+        // Asking, and cancelling, send nothing.
+        #expect(StubProtocol.requests(to: server).isEmpty)
+        await model.share(question)
+        #expect(
+            try StubProtocol.requests(to: server).map(json) == [
+                ["scope": "family", "ifUpdatedAt": "2026-12-18T09:30:00.000Z"]
+            ])
+        #expect(model.entries.first?.memories.first?.scope == .family)
+        #expect(model.entries.first?.memories.first?.isUndone == false)
+    }
+
+    @Test func aSuggestionsShareAsksToo() async throws {
+        let server = memoryServer()
+        let model = ConversationModel(device: device(server))
+        let chip = try liveChip(model, ChatFixtures.memory(id: 5, content: "Lake on Sunday", suggested: "family"))
+        #expect(chip.suggestsSharing)
+        let question = try #require(chip.shareQuestion)
+        #expect(question.write.draft.content == "Lake on Sunday")
+        await model.share(question)
+        #expect(
+            try StubProtocol.requests(to: server).map(json) == [
+                ["scope": "family", "ifUpdatedAt": "2026-12-18T09:30:00.000Z"]
+            ])
+    }
+
+    @Test func aSensitiveMemoryIsNeverShared() async throws {
+        let server = memoryServer()
+        let model = ConversationModel(device: device(server))
+        let chip = try liveChip(model, MemoriesModelTests.memory(id: 6, scope: "user", sensitive: true))
+        #expect(!chip.canShare && chip.shareQuestion == nil)
+        let other = try liveChip(model, MemoriesModelTests.memory(id: 7, scope: "user"))
+        // A question made for another chip does not share this one.
+        await model.share(ShareQuestion(chip: chip, write: try #require(other.shareQuestion).write, undoes: false))
+        #expect(StubProtocol.requests(to: server).isEmpty)
+    }
+
+    // MARK: Undo that would share
+
+    func madePrivate(_ model: ConversationModel, sensitive: Bool = false) throws -> MemoryChip {
+        model.beginTurn("Keep the cake private")
+        let memory = MemoriesModelTests.memory(id: 5, scope: "user", content: "Ben likes cake", sensitive: sensitive)
+        model.apply(.memory(.shared(try decodeMemory(memory))))
+        return try #require(model.entries.last?.memories.first)
+    }
+
+    @Test func anUndoThatWouldShareAsksFirst() async throws {
+        let server = memoryServer()
+        let model = ConversationModel(device: device(server))
+        let chip = try madePrivate(model)
+        #expect(chip.canUndo && chip.undoShares)
+        // Without the question nothing is sent.
+        await model.undo(chip)
+        #expect(StubProtocol.requests(to: server).isEmpty)
+        let question = try #require(chip.undoQuestion)
+        #expect(question.undoes && question.write.draft.content == "Ben likes cake")
+        #expect(question.write.draft.tags == ["ben"])
+        await model.share(question)
+        #expect(
+            try StubProtocol.requests(to: server).map(json) == [
+                ["scope": "family", "ifUpdatedAt": "2026-12-18T09:30:00.000Z"]
+            ])
+        let undone = try #require(model.entries.last?.memories.first)
+        #expect(undone.isUndone && undone.scope == .family)
+    }
+
+    @Test func anUndoThatWouldShareASensitiveMemoryIsNotOffered() async throws {
+        let server = memoryServer()
+        let model = ConversationModel(device: device(server))
+        let chip = try madePrivate(model, sensitive: true)
+        #expect(!chip.canUndo && chip.undoQuestion == nil)
+        await model.undo(chip)
+        #expect(StubProtocol.requests(to: server).isEmpty)
+    }
+
+    // Undoing a share makes it private again: nothing reaches the family, so it does not ask.
+    // Its Undo is that Share already: the chip shows it once.
+    @Test func anUndoThatWouldShareHidesShare() async throws {
+        let model = ConversationModel(device: device(memoryServer()))
+        let chip = try madePrivate(model)
+        #expect(chip.canShare && chip.undoShares && !chip.showsShare)
+        #expect(try liveChip(model).showsShare)
+    }
+
+    @Test func anUndoOfAShareDoesNotAsk() async throws {
+        let server = memoryServer()
+        let model = ConversationModel(device: device(server))
+        model.beginTurn("Share the cake")
+        let memory = ChatFixtures.memory(id: 5, scope: "family", content: "Ben likes cake")
+        model.apply(.memory(.shared(try decodeMemory(memory))))
+        let chip = try #require(model.entries.first?.memories.first)
+        #expect(chip.canUndo && !chip.undoShares && chip.undoQuestion == nil)
+        await model.undo(chip)
+        #expect(
+            try StubProtocol.requests(to: server).map(json) == [
+                ["scope": "user", "ifUpdatedAt": "2026-12-18T09:30:00.000Z"]
+            ])
+        #expect(model.entries.first?.memories.first?.isUndone == true)
     }
 
     @Test func aLiveChipIsSharedAndUndone() async throws {
@@ -687,7 +1207,7 @@ struct ConversationModelTests {
         model.apply(.memory(.saved(try decodeMemory(saved))))
         var chip = try #require(model.entries.first?.memories.first)
         #expect(chip.canUndo && chip.canEdit && chip.canChangeScope)
-        await model.setScope(chip, .family)
+        await model.share(try #require(chip.shareQuestion))
         chip = try #require(model.entries.first?.memories.first)
         #expect(chip.scope == .family)
         await model.undo(chip)
@@ -804,10 +1324,10 @@ struct ConversationModelTests {
         #expect(chip.canShare && !chip.canMakePrivate)
         await model.edit(chip, "Ben likes plum cake")
         chip = try #require(model.entries.first?.memories.first)
-        await model.setScope(chip, .family)
+        await model.share(try #require(chip.shareQuestion))
         chip = try #require(model.entries.first?.memories.first)
         #expect(chip.canMakePrivate && !chip.canShare)
-        await model.setScope(chip, .user)
+        await model.makePrivate(chip)
         let patches = StubProtocol.requests(to: server).filter { $0.httpMethod == "PATCH" }
         #expect(
             try patches.map(json) == [
@@ -828,8 +1348,8 @@ struct ConversationModelTests {
         let chips = try #require(model.entries.first?.memories)
         #expect(!chips[0].canShare && !chips[0].canMakePrivate)
         #expect(!chips[1].canShare && !chips[1].canMakePrivate)
-        await model.setScope(chips[0], .family)
-        await model.setScope(chips[1], .user)
+        #expect(chips[0].shareQuestion == nil && chips[1].shareQuestion == nil)
+        await model.makePrivate(chips[1])
         #expect(StubProtocol.requests(to: server).isEmpty)
     }
 
@@ -840,7 +1360,7 @@ struct ConversationModelTests {
         let model = ConversationModel(device: device(server))
         model.beginTurn("Ben likes cake")
         model.apply(.memory(.saved(try decodeMemory(ChatFixtures.memory(id: 5, content: "Ben likes cake")))))
-        await model.setScope(try #require(model.entries.first?.memories.first), .family)
+        await model.share(try #require(model.entries.first?.memories.first?.shareQuestion))
         #expect(model.error as? APIError == .server(status: 409, code: "changed"))
         #expect(model.entries.first?.memories.first?.scope == .user)
     }

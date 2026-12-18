@@ -541,6 +541,33 @@ struct TalkModelTests {
         #expect(model.entries.first?.memories.first?.isUndone == false)
     }
 
+    // Talk's chips ask before sharing as the chat's do: the question holds the text and tags, and Share sends the
+    // version it showed.
+    @Test func sharingAChipAsksFirst() async throws {
+        let server = StubProtocol.baseURL { _ in
+            .response(status: 200, body: ChatFixtures.memory(id: 5, scope: "family", content: "Ben likes apple cake"))
+        }
+        let model = model(server: server)
+        let socket = try await live(model)
+        socket.server(#"{"type":"transcript","text":"Ben likes apple cake","final":true}"#)
+        let memory = ChatFixtures.memory(id: 5, content: "Ben likes apple cake")
+        socket.server(#"{"type":"memory","action":"saved","memory":\#(memory)}"#)
+        let sensitive = MemoriesModelTests.memory(id: 6, scope: "user", sensitive: true)
+        socket.server(#"{"type":"memory","action":"saved","memory":\#(sensitive)}"#)
+        try await waitUntil { model.entries.first?.memories.count == 2 }
+        let chips = try #require(model.entries.first?.memories)
+        #expect(chips[1].shareQuestion == nil)
+        let question = try #require(chips[0].shareQuestion)
+        #expect(question.write.draft.content == "Ben likes apple cake" && question.write.draft.tags == ["ben"])
+        #expect(StubProtocol.requests(to: server).isEmpty)
+        await model.share(question)
+        let request = try #require(StubProtocol.requests(to: server).last)
+        #expect(request.httpMethod == "PATCH")
+        let body = try JSONDecoder().decode([String: String].self, from: request.httpBody ?? Data())
+        #expect(body == ["scope": "family", "ifUpdatedAt": "2026-12-18T09:30:00.000Z"])
+        #expect(model.entries.first?.memories.first?.scope == .family)
+    }
+
     @Test func anUndoneMemoryIsMarked() async throws {
         let model = model()
         let socket = try await live(model)

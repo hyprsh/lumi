@@ -119,6 +119,7 @@ private struct TalkSession: View {
     let talk: TalkModel
     let openChat: (Int) -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var questionOpen = false
 
     var body: some View {
         VStack(spacing: 12) {
@@ -149,6 +150,7 @@ private struct TalkSession: View {
         .padding(.top, 8)
         .padding(.bottom, 12)
         .modifier(Announcements(talk: talk))
+        .waitsForShareQuestion($questionOpen)
         .alert("Lumi Couldn’t Do That", isPresented: errorShown) {
             Button("OK") {}
         } message: {
@@ -159,7 +161,7 @@ private struct TalkSession: View {
     /// A 401 unpairs and the welcome screen replaces this one, so it gets no alert.
     private var errorShown: Binding<Bool> {
         Binding {
-            talk.error != nil && talk.error as? APIError != .unauthorized
+            talk.error != nil && talk.error as? APIError != .unauthorized && !questionOpen
         } set: {
             if !$0 { talk.error = nil }
         }

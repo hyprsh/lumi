@@ -23,25 +23,55 @@ public struct MemoryChip: Identifiable, Equatable, Sendable {
     /// changes here. Undo and the scope live in the Memories view.
     public internal(set) var isFromHistory = false
 
-    /// Saved: delete it. Updated: restore the earlier text. Shared: set the scope back.
+    /// Saved: delete it. Updated: restore the earlier text. Shared: set the scope back, into the family only where it
+    /// may be shared.
     public var canUndo: Bool {
         guard !isUndone, !isFromHistory else { return false }
         switch action {
-        case .saved, .shared: return true
+        case .saved: return true
+        case .shared: return !undoShares || canShare
         case .updated: return previousContent != nil
         case .deleted: return false
         }
     }
 
-    public var canEdit: Bool { !isUndone && action != .deleted && content != nil }
+    /// Undo would put the memory back into the family: the turn made it private. It asks first (`undoQuestion`).
+    public var undoShares: Bool { action == .shared && scope == .user }
+    /// Offers Share With Family: an Undo that would share is that Share already.
+    public var showsShare: Bool { canShare && !undoShares }
+
+    /// Needs the memory's version: a chip from an older server's history has none and offers nothing.
+    public var canEdit: Bool { !isUndone && action != .deleted && content != nil && memory != nil }
     /// Share it with the family or make it private.
     public var canChangeScope: Bool { canEdit && !isFromHistory }
     /// By the rules on `Memory`: never a sensitive memory.
     public var canShare: Bool { canChangeScope && memory?.canShare == true }
     /// By the rules on `Memory`: only its author.
     public var canMakePrivate: Bool { canChangeScope && memory?.canMakePrivate == true }
-    /// The memory as this chip last saw it; nil for a chip from history or a memory deleted before this app saw it.
+    /// The memory as this chip last saw it; nil for a memory deleted before this app saw it, and for a chip from an
+    /// older server's history.
     var memory: Memory?
+
+    /// The question before Share and a suggestion's Share With Family.
+    public var shareQuestion: ShareQuestion? { question(undoes: false) }
+    /// The question before an Undo that would share.
+    public var undoQuestion: ShareQuestion? { undoShares && canUndo ? question(undoes: true) : nil }
+
+    private func question(undoes: Bool) -> ShareQuestion? {
+        guard canShare, let memory else { return nil }
+        return ShareQuestion(chip: self, write: .share(memory), undoes: undoes)
+    }
+}
+
+/// The question before a chip puts its memory into the family, as in the Memories view: the text and tags the family
+/// will get, from the memory as the chip last saw it. Confirming sends that version, so a memory changed meanwhile is
+/// refused (`changed`).
+public struct ShareQuestion: Equatable, Sendable {
+    /// The chip as it was when the question was asked.
+    public let chip: MemoryChip
+    public let write: MemoryWrite
+    /// Confirming undoes the chip's change, which had made the memory private.
+    public let undoes: Bool
 }
 
 /// A question before a tool runs, with the server's summary. Its outcome is what the server reported.
@@ -110,11 +140,14 @@ public struct ChatEntry: Identifiable, Equatable, Sendable {
         role = message.role
         text = message.content
         interrupted = message.interrupted
-        memories = message.memories.map {
+        sources = message.sources ?? []
+        // An action this build does not know gives no chip, as in the stream.
+        memories = message.memories.compactMap {
+            guard let action = $0.chipAction else { return nil }
             var chip = MemoryChip(
-                id: "m\(message.id)/\($0.id)", memoryId: $0.id,
-                action: $0.action.flatMap(MemoryChip.Action.init) ?? .saved, scope: $0.scope, content: $0.content)
+                id: "m\(message.id)/\($0.id)", memoryId: $0.id, action: action, scope: $0.scope, content: $0.content)
             chip.isFromHistory = true
+            if let memory = $0.memory { chip.show(memory) }
             return chip
         }
     }
@@ -182,6 +215,10 @@ public final class ConversationModel: MemoryChipHost {
     /// it, and the same id is never stored twice.
     private var failedSend: (text: String, clientMessageId: String)?
     private var isLoadingEarlier = false
+    /// Numbers the history loads: only the answer to the newest one is applied.
+    private var loadNumber = 0
+    /// The chat was opened again while its turn ran: the newest page loads once the turn has ended.
+    private var loadsAfterTurn = false
     /// A new number makes the events of an older stream be dropped.
     private var generation = 0
     private(set) var chipEpoch = 0
@@ -191,10 +228,15 @@ public final class ConversationModel: MemoryChipHost {
 
     private struct Turn {
         let clientMessageId: String
-        let text: String
-        let entryID: String
+        /// Nil when attaching to a reply that ran when the chat was opened.
+        let text: String?
+        /// The user's message; for an attached reply known from `start`.
+        var entryID: String?
         var started = false
     }
+    /// The `clientMessageId` of the last turn this model sent or attached to: the chat list may still name it as
+    /// running, and it is never attached to again.
+    private var followedMessageId: String?
 
     public init(device: DeviceSession, conversationId: Int? = nil) {
         self.device = device
@@ -205,12 +247,40 @@ public final class ConversationModel: MemoryChipHost {
     // MARK: Messages
 
     /// Loads the newest messages; again when the chat is opened again, because another device may have added to it.
-    public func load() async {
-        guard let conversationId, !isLoaded || turn == nil else { return }
+    /// `running` is the `clientMessageId` the chat list names as still being answered: without a turn of its own, the
+    /// model then attaches to that reply, once (after a relaunch).
+    public func load(running: String? = nil) async {
+        let generation = generation
+        await loadNewest()
+        // A turn that started meanwhile is newer than the list's name.
+        guard let running, isLoaded, turn == nil, generation == self.generation, running != followedMessageId
+        else { return }
+        followedMessageId = running
+        answerOfLastTurn = nil
+        turn = Turn(clientMessageId: running, text: nil)
+        reply = StreamingReply()
+        stream()
+    }
+
+    private func loadNewest() async {
+        guard let conversationId else { return }
+        guard !isLoaded || turn == nil else {
+            loadsAfterTurn = true
+            return
+        }
+        let generation = generation
+        loadNumber += 1
+        let number = loadNumber
         do {
             let page = try await device.call { try await $0.messages(in: conversationId, limit: Self.pageSize) }
-            // Unchanged: keep the entries, with what the chips of this session show.
-            guard !isLoaded || page.last?.id != entries.last?.messageId, turn == nil else { return }
+            guard number == loadNumber else { return }
+            // A turn that ran meanwhile is newer than this page (a first load has nothing newer to keep). A page that
+            // shows what is shown keeps the entries, with what the chips and questions of this session show.
+            guard turn == nil, generation == self.generation || !isLoaded else {
+                if turn != nil { loadsAfterTurn = true }
+                return
+            }
+            guard !isLoaded || !shows(page) else { return }
             entries = page.map(ChatEntry.init)
             hasEarlier = page.count == Self.pageSize
             isLoaded = true
@@ -222,14 +292,28 @@ public final class ConversationModel: MemoryChipHost {
         }
     }
 
+    /// The entries show this page and nothing more: the same messages, text and sources, and chips for the same
+    /// memories in the same versions. Older pages loaded since are dropped, so nothing there stays unchecked.
+    private func shows(_ page: [ChatMessage]) -> Bool {
+        guard entries.count == page.count else { return false }
+        return zip(entries, page).allSatisfy { entry, message in
+            entry.messageId == message.id && entry.text == message.content && entry.interrupted == message.interrupted
+                && entry.sources == message.sources ?? []
+                && entry.memories.map(\.shown).sorted() == message.memories.compactMap(\.shown).sorted()
+        }
+    }
+
     public func loadEarlier() async {
         guard let conversationId, hasEarlier, !isLoadingEarlier, let first = entries.first?.messageId else { return }
         isLoadingEarlier = true
         defer { isLoadingEarlier = false }
+        let number = loadNumber
         do {
             let page = try await device.call {
                 try await $0.messages(in: conversationId, before: first, limit: Self.pageSize)
             }
+            // The list was loaded again meanwhile: this page may not fit in front of it.
+            guard number == loadNumber else { return }
             entries.insert(contentsOf: page.map(ChatEntry.init), at: 0)
             hasEarlier = page.count == Self.pageSize
         } catch {
@@ -301,9 +385,10 @@ public final class ConversationModel: MemoryChipHost {
             failedSend?.text == text ? failedSend?.clientMessageId ?? UUID().uuidString : UUID().uuidString
         failedSend = nil
         answerOfLastTurn = nil
-        let turn = Turn(clientMessageId: clientMessageId, text: text, entryID: "c\(clientMessageId)")
-        self.turn = turn
-        entries.append(ChatEntry(id: turn.entryID, role: .user, text: text))
+        let entryID = "c\(clientMessageId)"
+        followedMessageId = clientMessageId
+        turn = Turn(clientMessageId: clientMessageId, text: text, entryID: entryID)
+        entries.append(ChatEntry(id: entryID, role: .user, text: text))
         reply = StreamingReply()
     }
 
@@ -329,23 +414,46 @@ public final class ConversationModel: MemoryChipHost {
                 if self.reply?.phase == .streaming { self.reply?.phase = .lost }
             } catch {
                 guard generation == self.generation else { return }
-                if self.turn?.started == false {
+                if self.turn?.started == false, self.turn?.text == nil {
+                    await failAttach(error)
+                } else if self.turn?.started == false {
                     failSend(error)
                 } else if !(error is CancellationError || error as? APIError == .cancelled) {
                     self.reply?.phase = .lost
                 }
             }
+            // Opened again while the turn ran: now its history shows.
+            if self.turn == nil, loadsAfterTurn {
+                loadsAfterTurn = false
+                await loadNewest()
+            }
+        }
+    }
+
+    /// Attaching to the reply the chat list named failed: `400` (an id the server does not know) or `404` (another or a
+    /// deleted conversation) load the messages again. Any other failure is no answer: opening the chat again attaches
+    /// again.
+    private func failAttach(_ error: any Error) async {
+        turn = nil
+        reply = nil
+        switch error {
+        case APIError.server(400, _), APIError.server(404, _): await loadNewest()
+        default:
+            followedMessageId = nil
+            fail(error)
         }
     }
 
     /// Nothing of the turn reached the server, or the server refused it: the text goes back into the field.
     private func failSend(_ error: any Error) {
-        guard let turn else { return }
+        guard let turn, let text = turn.text else { return }
         entries.removeAll { $0.id == turn.entryID }
         reply = nil
         self.turn = nil
-        if draft.isEmpty { draft = turn.text }
-        failedSend = (turn.text, turn.clientMessageId)
+        if draft.isEmpty { draft = text }
+        failedSend = (text, turn.clientMessageId)
+        // The server may have stored it and be answering: the chat list may name it as running.
+        followedMessageId = nil
         fail(error)
     }
 
@@ -356,6 +464,8 @@ public final class ConversationModel: MemoryChipHost {
         case .start(let conversationId, let userMessageId, let responseId):
             if self.conversationId == nil { named?(conversationId) }
             self.conversationId = conversationId
+            // An attached reply belongs to a loaded message.
+            if turn.entryID == nil { turn.entryID = entries.last { $0.messageId == userMessageId }?.id }
             updateEntry(turn.entryID) { $0.messageId = userMessageId }
             turn.started = true
             self.turn = turn
@@ -406,9 +516,12 @@ public final class ConversationModel: MemoryChipHost {
     private func finish(messageId: Int?, cancelled: Bool) {
         guard let turn, let reply else { return }
         reply.endQuestions()
-        if messageId != nil || !reply.text.isEmpty || !reply.sources.isEmpty || !reply.confirmations.isEmpty {
-            var answer = ChatEntry(
-                id: messageId.map { "m\($0)" } ?? "r\(turn.clientMessageId)", role: .assistant, text: reply.text)
+        let answerID = messageId.map { "m\($0)" } ?? "r\(turn.clientMessageId)"
+        // An attached reply that ended before the messages loaded is there already.
+        if !entries.contains(where: { $0.id == answerID }),
+            messageId != nil || !reply.text.isEmpty || !reply.sources.isEmpty || !reply.confirmations.isEmpty
+        {
+            var answer = ChatEntry(id: answerID, role: .assistant, text: reply.text)
             answer.messageId = messageId
             answer.interrupted = cancelled
             answer.sources = reply.sources
@@ -448,9 +561,11 @@ public final class ConversationModel: MemoryChipHost {
 
     // MARK: Memory chips
 
+    /// An Undo that would share needs its question: `share(_:)` with the chip's `undoQuestion`.
     public func undo(_ chip: MemoryChip) async { await undoChip(chip) }
-    /// Shares it with the family or makes it private.
-    public func setScope(_ chip: MemoryChip, _ scope: MemoryScope) async { await setChipScope(chip, scope) }
+    /// Shares it, or undoes a change that made it private, once the question was answered with Share.
+    public func share(_ question: ShareQuestion) async { await shareChip(question) }
+    public func makePrivate(_ chip: MemoryChip) async { await makeChipPrivate(chip) }
     public func edit(_ chip: MemoryChip, _ content: String) async { await editChip(chip, content) }
     /// Dismisses the suggestion to share it.
     public func keepPrivate(_ chip: MemoryChip) async { await keepChipPrivate(chip) }
@@ -461,7 +576,7 @@ public final class ConversationModel: MemoryChipHost {
 
     // MARK: Helpers
 
-    private func updateEntry(_ id: String, _ change: (inout ChatEntry) -> Void) {
+    private func updateEntry(_ id: String?, _ change: (inout ChatEntry) -> Void) {
         guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
         change(&entries[index])
     }
@@ -506,9 +621,10 @@ extension MemoryChipHost {
                 $0.isUndone = true
             }
         case .shared:
-            let back: MemoryScope = chip.scope == .family ? .user : .family
+            // Back into the family only after the question (`shareChip`).
+            guard !chip.undoShares else { return }
             await change(chip) {
-                try await $0.updateMemory(chip.memoryId, .scope(back), ifUpdatedAt: chip.updatedAt)
+                try await $0.updateMemory(chip.memoryId, .scope(.user), ifUpdatedAt: chip.updatedAt)
             } update: {
                 $0.isUndone = true
             }
@@ -517,11 +633,24 @@ extension MemoryChipHost {
         }
     }
 
-    /// Like Undo, every change names the version the chip last saw, so a memory changed elsewhere is never shared or
-    /// overwritten unseen (`changed`).
-    func setChipScope(_ chip: MemoryChip, _ scope: MemoryScope) async {
-        guard scope == .family ? chip.canShare : chip.canMakePrivate else { return }
-        await change(chip) { try await $0.updateMemory(chip.memoryId, .scope(scope), ifUpdatedAt: chip.updatedAt) }
+    /// Sends the version the question showed, so a memory changed since is never shared unseen (`changed`).
+    func shareChip(_ question: ShareQuestion) async {
+        let chip = question.chip
+        guard let memory = question.write.memory, memory.id == chip.memoryId,
+            question.undoes ? chip.undoShares && chip.canUndo : chip.canShare
+        else { return }
+        await change(chip) {
+            try await $0.updateMemory(memory.id, .scope(.family), ifUpdatedAt: memory.updatedAt)
+        } update: {
+            if question.undoes { $0.isUndone = true }
+        }
+    }
+
+    /// Like Undo, every change names the version the chip last saw, so a memory changed elsewhere is never overwritten
+    /// unseen (`changed`).
+    func makeChipPrivate(_ chip: MemoryChip) async {
+        guard chip.canMakePrivate else { return }
+        await change(chip) { try await $0.updateMemory(chip.memoryId, .scope(.user), ifUpdatedAt: chip.updatedAt) }
     }
 
     func editChip(_ chip: MemoryChip, _ content: String) async {
@@ -637,7 +766,20 @@ extension ChatEntry {
     }
 }
 
+extension ChatMessage.SavedMemory {
+    /// `saved` from an older server that names none; nil for an action this build does not know.
+    var chipAction: MemoryChip.Action? { action.map(MemoryChip.Action.init) ?? .saved }
+
+    /// What a chip of it shows, to tell whether a page shows the same as the chips do.
+    var shown: String? {
+        chipAction == nil ? nil : "\(id) \(memory?.updatedAt.serverText ?? "") \(scope) \(content)"
+    }
+}
+
 extension MemoryChip {
+    /// What it shows, as `ChatMessage.SavedMemory.shown` says it.
+    var shown: String { "\(memoryId) \(updatedAt?.serverText ?? "") \(scope.map { "\($0)" } ?? "") \(content ?? "")" }
+
     init(id: String, memoryId: Int, action: Action, scope: MemoryScope? = nil, content: String? = nil) {
         self.id = id
         self.memoryId = memoryId
@@ -651,7 +793,8 @@ extension MemoryChip {
         content = memory.content
         previousContent = memory.previousContent
         updatedAt = memory.updatedAt
-        suggestsSharing = memory.suggestsSharing
+        // A chip from history offers only Edit.
+        suggestsSharing = !isFromHistory && memory.suggestsSharing
         self.memory = memory
     }
 }
