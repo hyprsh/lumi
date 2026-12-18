@@ -1,5 +1,8 @@
 // Text on its way to the speech model: sentences from a token stream, spoken form of a sentence, yes or no, language.
 
+import { toCardinal as deCardinal, toOrdinal as deOrdinal } from "n2words/de";
+import { toCardinal as enCardinal, toOrdinal as enOrdinal } from "n2words/en";
+
 type Lang = "de" | "en";
 
 const SENTENCE_LIMIT = 300;
@@ -9,6 +12,7 @@ const CLOSERS = new Set(['"', "'", "”", "’", "“", "‘", "»", "«", ")", 
 // Never end a sentence.
 const ABBREVIATIONS = new Set(["bzw", "ca", "nr", "dr", "prof", "hr", "fr", "st", "mr", "mrs", "ms", "vs"]);
 const MONTHS = "Januar Februar März April Mai Juni Juli August September Oktober November Dezember".split(" ");
+const MONTHS_EN = "January February March April May June July August September October November December".split(" ");
 // A number with a period after one of these is an ordinal ("am 3. Mai", "der 2. Stock"); German nouns are upper case, so the word before the number decides.
 const BEFORE_ORDINAL = new Set(
   "der die das dem den des ein eine einem einen einer am im zum zur beim vom ans ins jeden jedes jeder jedem the a an my your his her our their".split(
@@ -200,10 +204,12 @@ const REPLACEMENTS: Record<Lang, Replacement[]> = {
       (_, hour = "", minute = "") => oClock(hour, minute),
     ],
     [
-      /(?<![\d.,:])(\d{1,2})\.(\d{1,2})\.(?:(\d{4}|\d{2})(?!\d))?(?!\d)/gu,
-      (all, day = "", month = "", year) => {
+      // Without a year at the end of a sentence it is a date only after a date word: "Der Wert ist 2.5." is a number.
+      /(?<![\d.,:])(\d{1,2})\.(\d{1,2})\.(?:(\d{4}|\d{2})(?!\d)|(?!\d)(?!\s*$)|(?<=(?<!\p{L})(?:am|vom|bis|zum|ab|den|der|dem|seit)\s+\d{1,2}\.\d{1,2}\.)(?!\d)(?=(\s*)$))/giu,
+      (all, day = "", month = "", year, atEnd) => {
         const name = MONTHS[Number(month) - 1];
-        return name && Number(day) >= 1 && Number(day) <= 31 ? `${Number(day)}. ${name}${year ? ` ${year}` : ""}` : all;
+        const date = `${Number(day)}. ${name}${year ? ` ${year}` : ""}${atEnd === undefined ? "" : "."}`;
+        return name && Number(day) >= 1 && Number(day) <= 31 ? date : all;
       },
     ],
     [
@@ -238,6 +244,447 @@ const REPLACEMENTS: Record<Lang, Replacement[]> = {
   ],
 };
 
+// German nouns that take "eine" after a 1 ("eine Minute", "eine halbe Tasse"); any other noun takes "ein".
+const FEMININE = new Set(
+  "Minute Stunde Sekunde Woche Nacht Million Milliarde Tonne Tasse Flasche Packung Dose Prise Zehe Scheibe Portion Person Tablette Kugel Seite Runde".split(
+    " ",
+  ),
+);
+// German neuter units: "ein halbes Kilo".
+const NEUTER = new Set("Kilo Kilogramm Gramm Pfund Glas Stück Päckchen Prozent".split(" "));
+const DIGIT_WORDS: Record<Lang, string[]> = {
+  de: "null eins zwei drei vier fünf sechs sieben acht neun".split(" "),
+  en: "zero one two three four five six seven eight nine".split(" "),
+};
+const CARDINAL = { de: deCardinal, en: enCardinal };
+const LARGEST = 999_999_999_999; // larger numbers are read digit by digit
+// Emergency and service numbers, read digit by digit after these words.
+const SHORT_NUMBERS = new Set(["110", "112", "115", "911", "116116", "116117"]);
+const SHORT_BEFORE = /(?<!\p{L})(?:die|nummer|number|wähle?|unter|call|dial)\s+$/iu;
+// After these words digit groups are a phone number, never a range or thousands.
+const PHONE_BEFORE = /(?<!\p{L})(?:call|dial|phone|rufe?|wähle?|nummer|number|tel\.?|telefon)[:\s]+$/iu;
+const VULGAR: Record<string, string> = { "½": "1/2", "¼": "1/4", "¾": "3/4" };
+const SUPERSCRIPT = "⁰¹²³⁴⁵⁶⁷⁸⁹";
+const SUBSCRIPT = "₀₁₂₃₄₅₆₇₈₉";
+// Names of the parts for fractions: "zwei Drittel", "two thirds".
+const PARTS: Record<Lang, string[]> = {
+  de: ",,,Drittel,Viertel,Fünftel,Sechstel,Siebtel,Achtel,Neuntel,Zehntel,Elftel,Zwölftel".split(","),
+  en: ",,,third,quarter,fifth,sixth,seventh,eighth,ninth,tenth,eleventh,twelfth".split(","),
+};
+// After "um 2.50" one of these makes it an amount or a measure, not a time.
+const NOT_TIME = new RegExp(
+  String.raw`^\s?(?:€|\$|%|°|Euro|Dollar|Cent|Prozent|Grad|${[...new Set(Object.values(UNITS).flat(2))].join("|")})(?:n|e|s)?(?!\p{L})`,
+  "u",
+);
+const UNIT_NAMES = {
+  de: { km: "kilometer", cm: "zentimeter", m: "meter" },
+  en: { km: "kilometre", cm: "centimetre", m: "metre" },
+};
+
+const capitalized = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
+const digitByDigit = (digits: string, lang: Lang) =>
+  [...digits].map((digit) => DIGIT_WORDS[lang][Number(digit)]).join(" ");
+/** Digit groups read digit by digit, a comma between groups so the voice pauses; long groups in fours. */
+const digitGroups = (groups: string[], lang: Lang) =>
+  groups
+    .flatMap((group) => (group.length > 8 ? (group.match(/\d{1,4}/g) ?? []) : [group]))
+    .map((group) => digitByDigit(group, lang))
+    .join(", ");
+const tooLarge = (digits: string) => Number(digits) > LARGEST;
+const fromScript = (chars: string, digits: string) => [...chars].map((char) => String(digits.indexOf(char))).join("");
+
+/** "2/3" in words, or undefined for a fraction without a name; `beforeNoun` gives English "a third" for "one third". */
+function fractionWords(a: string, b: string, lang: Lang, beforeNoun: boolean): string | undefined {
+  const part = PARTS[lang][Number(b)];
+  if (!part || tooLarge(a)) return undefined;
+  const n = Number(a);
+  if (lang === "de") return `${n === 1 ? "ein" : deCardinal(n)} ${part}`;
+  return n === 1 ? `${beforeNoun ? "a" : "one"} ${part}` : `${enCardinal(n)} ${part}s`;
+}
+
+/** Digits of any script as ASCII digits; Unicode keeps each script's 0 to 9 in one run, so the run gives the value. */
+function asciiDigits(text: string): string {
+  return text.replace(/(?![0-9])\p{Nd}/gu, (digit) => {
+    let code = digit.codePointAt(0) ?? 0;
+    let value = 0;
+    while (/\p{Nd}/u.test(String.fromCodePoint(code - 1))) {
+      code--;
+      value++;
+    }
+    return String(value % 10);
+  });
+}
+
+/** Digits of other scripts, "½" and powers written with plain digits and words, before anything else. */
+function plainNumbers(text: string, lang: Lang): string {
+  const de = lang === "de";
+  return (
+    asciiDigits(text)
+      .replace(/US\$\s?(\d+(?:[.,]\d+)*)/gu, de ? "$1 US-Dollar" : "$1 US dollars")
+      .replace(/(?:(\d)\s?)?([½¼¾])/gu, (_: string, whole: string | undefined, fraction: string) =>
+        whole ? `${whole} ${VULGAR[fraction]}` : (VULGAR[fraction] ?? ""),
+      )
+      .replace(
+        /(\d+(?:[.,]\d+)*)\s?(km|cm|m)([²³])(?![\p{L}\p{N}])/gu,
+        (_: string, n: string, unit: "km" | "cm" | "m", power: string) =>
+          de
+            ? `${n} ${power === "²" ? "Quadrat" : "Kubik"}${UNIT_NAMES.de[unit]}`
+            : `${n} ${power === "²" ? "square" : "cubic"} ${UNIT_NAMES.en[unit]}${n === "1" ? "" : "s"}`,
+      )
+      // "H₂O" → "H 2 O", "CO₂" → "C O 2": the capitals of a formula are letters.
+      .replace(/[\p{L}₀-₉]*[₀-₉][\p{L}₀-₉]*/gu, (formula) =>
+        formula
+          .replace(/[₀-₉]+/gu, (digits) => ` ${fromScript(digits, SUBSCRIPT)} `)
+          .replace(/(?<=\p{Lu})(?=\p{Lu})/gu, " ")
+          .replace(/\s+/gu, " ")
+          .trim(),
+      )
+      .replace(/(⁻?)([⁰¹²³⁴-⁹]+)/gu, (_: string, minus: string, power: string) => {
+        const n = fromScript(power, SUPERSCRIPT);
+        if (de) return ` hoch ${minus ? "minus " : ""}${n}`;
+        if (!minus && (n === "2" || n === "3")) return n === "2" ? " squared" : " cubed";
+        return ` to the power of ${minus ? "minus " : ""}${n}`;
+      })
+  );
+}
+
+function year(n: number, lang: Lang): string {
+  const [high, low] = [Math.floor(n / 100), n % 100];
+  if (lang === "de") return `${deCardinal(high)}hundert${low ? deCardinal(low) : ""}`;
+  return `${enCardinal(high)} ${low === 0 ? "hundred" : low < 10 ? `oh ${enCardinal(low)}` : enCardinal(low)}`;
+}
+
+const isEnglishYear = (n: number) => (n >= 1100 && n <= 1999) || (n >= 2010 && n <= 2099);
+const englishOrdinal = (digits: string) =>
+  tooLarge(digits) ? digitGroups([digits], "en") : Number(digits) ? enOrdinal(Number(digits)) : "zero";
+
+/**
+ * A whole number in words. `before` and `after` are the text around it; `plain` is false when the number had
+ * separators or a fraction, which is never a year.
+ */
+function integerWords(digits: string, lang: Lang, before: string, after: string, plain = true): string {
+  if ((digits.length > 1 && digits.startsWith("0")) || tooLarge(digits)) return digitGroups([digits], lang);
+  const n = Number(digits);
+  if (plain && digits.length === 4) {
+    // de: a year unless a noun follows ("1500 Gramm"); en: only where a year is expected ("in 1998", "May 2026").
+    if (lang === "de" && n >= 1100 && n <= 1999 && !/^\s+\p{Lu}/u.test(after)) return year(n, lang);
+    const yearBefore = new RegExp(
+      String.raw`(?:(?<!\p{L})(?:in|since|from|until|by|of|year)|${MONTHS_EN.join("|")}|\d{4}\s+(?:to|through))\s+$`,
+      "iu",
+    );
+    const yearAfter = /^\s+(?:to|through)\s+\d{4}(?!\d)/u.test(after); // "1990 to 1995"
+    if (lang === "en" && isEnglishYear(n) && (yearBefore.test(before) || yearAfter)) return year(n, lang);
+  }
+  if (lang === "de" && n === 1) {
+    // "ein Uhr", "eine Minute", "ein bis zwei Tage"; on its own "eins".
+    const noun = /^\s+(?:(?:bis|oder|und)\s+[\d.,]+\s+)?(\p{Lu}\p{L}+)/u.exec(after)?.[1];
+    if (noun) return [noun, noun.slice(0, -1), noun.slice(0, -2)].some((stem) => FEMININE.has(stem)) ? "eine" : "ein";
+  }
+  return CARDINAL[lang](n);
+}
+
+/**
+ * A number as written ("2.500", "3,5", "1.250,50", "3.14.15") in words. Both marks: the last is the decimal mark.
+ * One mark used twice or more between groups of three: thousands. One mark once before three digits: by language.
+ */
+function numberWords(token: string, lang: Lang, before: string, after: string): string {
+  const marks = token.match(/[.,]/g) ?? [];
+  let groups = [token];
+  let fraction: string | undefined;
+  if (new Set(marks).size === 2) {
+    const at = Math.max(token.lastIndexOf("."), token.lastIndexOf(","));
+    groups = token.slice(0, at).split(/[.,]/);
+    fraction = token.slice(at + 1);
+  } else if (marks.length >= 2 && /^\d{1,3}(?:[.,]\d{3})+$/.test(token)) {
+    groups = token.split(/[.,]/);
+  } else if (marks.length >= 2) {
+    // "3.14.15", "1,2,3": the parts one after the other.
+    return token
+      .split(/([.,])/)
+      .map((part) =>
+        part === "," ? ", " : part === "." ? (lang === "de" ? " Punkt " : " point ") : integerWords(part, lang, "", ""),
+      )
+      .join("");
+  } else if (marks.length === 1) {
+    const [whole = "", rest = ""] = token.split(/[.,]/);
+    if (rest.length === 3 && marks[0] === (lang === "de" ? "." : ",")) groups = [whole, rest];
+    else [groups, fraction] = [[whole], rest];
+  }
+  const whole = groups.join("");
+  const words = tooLarge(whole)
+    ? digitGroups(groups, lang)
+    : integerWords(whole, lang, before, fraction === undefined ? after : "", marks.length === 0);
+  if (fraction === undefined) return words;
+  // German reads two decimals as a number ("eins Komma achtzig"), English digit by digit.
+  const decimals =
+    lang === "de" && fraction.length === 2 && !fraction.startsWith("0")
+      ? deCardinal(Number(fraction))
+      : digitByDigit(fraction, lang);
+  return `${words} ${lang === "de" ? "Komma" : "point"} ${decimals}`;
+}
+
+/** `text` with each match of `pattern` replaced by `replace(match, before, after, lineStart)`. */
+function replaceAround(
+  text: string,
+  pattern: RegExp,
+  replace: (match: RegExpExecArray, before: string, after: string, lineStart: boolean) => string,
+): string {
+  let result = "";
+  let last = 0;
+  for (const match of text.matchAll(pattern)) {
+    const end = match.index + match[0].length;
+    const lineStart = /^[ \t]*$/.test(text.slice(text.lastIndexOf("\n", match.index - 1) + 1, match.index));
+    result += text.slice(last, match.index) + replace(match, text.slice(0, match.index), text.slice(end), lineStart);
+    last = end;
+  }
+  return result + text.slice(last);
+}
+
+/** "N." as an ordinal, or the number before the end of the sentence. */
+function ordinal(match: RegExpExecArray, before: string, after: string, lineStart: boolean, lang: Lang): string {
+  const digits = match[1] ?? "";
+  const n = Number(digits);
+  if (n === 0 || tooLarge(digits)) return match[0];
+  const next = /^\s*(\p{L}+)/u.exec(after)?.[1] ?? "";
+  const word = /\p{L}+(?=\s+$)/u.exec(before)?.[0].toLowerCase() ?? "";
+  const month = (lang === "de" ? MONTHS : MONTHS_EN).includes(next);
+  const decides = BEFORE_ORDINAL.has(word) || POSSESSIVE.test(word);
+  // "Er wurde 3. im Rennen": a lower-case word goes on with the sentence.
+  if (!month && !decides && !(lang === "de" && /^[ \t]+\p{Ll}/u.test(after))) return match[0];
+  // The period stays where it ends the sentence; "1.Mai" gets a space.
+  const end = /^\p{L}/u.test(after) ? " " : /^[ \t]+\S/.test(after) ? "" : ".";
+  if (lang === "en") return enOrdinal(n) + end;
+  // The word before gives the ending: "der dritte", "am dritten", "ihr dritter"; without one "Dritter Mai",
+  // "bis fünften Mai", "wurde dritter".
+  const ending = !decides
+    ? month && !lineStart
+      ? "n"
+      : "r"
+    : word === "ein" || /^(mein|dein|sein|ihr|unser|euer)$/.test(word)
+      ? "r"
+      : /^(der|die|das|ins|ans|jeder|jedes|dieser|dieses)$/.test(word) || word.endsWith("e")
+        ? ""
+        : "n";
+  const spoken = deOrdinal(n) + ending;
+  return (lineStart ? capitalized(spoken) : spoken) + end;
+}
+
+/** Every number in words, in the language's own way: the German speech model cannot read digits. */
+function numbersAsWords(text: string, lang: Lang): string {
+  const de = lang === "de";
+  const to = de ? "bis" : "to";
+  const times = de ? "mal" : "times";
+  let spoken = text
+    // ".5" → "0.5"
+    .replace(/(?<![\p{L}\p{N}.,])([.,])(?=\d)/gu, "0$1")
+    // ISO dates become the dates of the language, spoken by the date rules below.
+    .replace(/(?<![\p{N}.-])(\d{4})-(\d{2})-(\d{2})(?![\p{N}-])/gu, (all: string, y = "", m = "", d = "") => {
+      const month = (de ? MONTHS : MONTHS_EN)[Number(m) - 1];
+      if (!month || Number(d) < 1 || Number(d) > 31) return all;
+      return de ? `${Number(d)}. ${month} ${y}` : `${month} ${Number(d)}, ${y}`;
+    });
+  if (de) {
+    spoken = spoken
+      .replace(/€\s?(\d+(?:[.,]\d+)*)/gu, "$1 Euro")
+      .replace(/\$\s?(\d+(?:[.,]\d+)*)/gu, "$1 Dollar")
+      // "um 7.30" is a time.
+      .replace(
+        /(?<=(?<!\p{L})(?:um|ab|bis|gegen|vor|nach|seit)\s+)(\d{1,2})\.(\d{2})(?![\p{N}]|[.,]\d)/giu,
+        (all: string, h: string, m: string, offset: number, whole: string) =>
+          Number(h) > 24 || Number(m) > 59 || NOT_TIME.test(whole.slice(offset + all.length)) ? all : `${h}:${m}`,
+      );
+  } else {
+    spoken = spoken
+      // "On 12/25" is a date.
+      .replace(
+        /(?<=(?<!\p{L})(?:on|by|from|until)\s+)(\d{1,2})\/(\d{1,2})(?:\/(\d{4}|\d{2}))?(?![\p{N}/])/giu,
+        (all: string, m: string, d: string, y?: string) => {
+          const month = MONTHS_EN[Number(m) - 1];
+          return month && Number(d) >= 1 && Number(d) <= 31 ? `${month} ${Number(d)}${y ? `, ${y}` : ""}` : all;
+        },
+      )
+      // "a.m." after a time or an hour; "5 am I right?" keeps its verb.
+      .replace(
+        /(?<=(?<![\d.,:])(?:\d{1,2}:\d{2}|1[0-2]|0?\d))\s?([ap])(\.?)m\.?(?!\p{L})/giu,
+        (all: string, half: string, dot: string, offset: number, whole: string) =>
+          !dot && all.trim() === "am" && /^\s+I(?!\p{L})/u.test(whole.slice(offset + all.length))
+            ? all
+            : ` ${half.toLowerCase()}.m.`,
+      );
+  }
+  spoken = spoken
+    // Amounts: "$5-10" → "5–10 dollars", "1,250.50 dollars" → "1250 dollars 50", "0 Euro 50" → "50 Cent".
+    .replace(/(\d+(?:[.,]\d+)?) (Euro|Dollar|euros|dollars)\s?[-–]\s?(\d+(?:[.,]\d+)?)(?!\p{N})/gu, "$1–$3 $2")
+    .replace(
+      /(?<![\p{N}.,])(\d{1,3}(?:[.,]\d{3})+|\d+)[.,](\d{2}) (Euro|Dollar|euros|dollars)\b/gu,
+      (_: string, whole: string, cents: string, unit: string) =>
+        `${whole.replace(/[.,]/g, "")} ${unit}${cents === "00" ? "" : ` ${Number(cents)}`}`,
+    )
+    .replace(/(?<![\p{N}.,])0 (?:Euro|Dollar|euros|dollars) (\d+)/gu, de ? "$1 Cent" : "$1 cents")
+    .replace(/(?<![\p{N}.,])1 (dollar|euro|cent)s\b/gu, "1 $1")
+    .replace(/(?<=Uhr )0(?=\d(?!\p{N}))/gu, "")
+    // Phone numbers with an area code in brackets: "(030) 123456", "(555) 123-4567", "+49 (0)171 2345678".
+    .replace(/(?<=\+\d{1,3}) \(0\)\s?/gu, " ")
+    .replace(/\((\d{2,5})\)\s?(?=\d)/gu, "$1 ")
+    // "1 1/2" → "eineinhalb", "1 1/3" → "eins und ein Drittel", "2 1/4" → "two and a quarter"
+    .replace(
+      /(?<![\p{N}.,/])(\d{1,3}) (\d{1,2})\/(\d{1,2})(?![\p{N}/])/gu,
+      (all: string, n: string, a: string, b: string) => {
+        if (Number(a) >= Number(b)) return all;
+        if (a === "1" && b === "2") {
+          return de ? `${n === "1" ? "ein" : deCardinal(Number(n))}einhalb` : `${enCardinal(Number(n))} and a half`;
+        }
+        const part = fractionWords(a, b, lang, true);
+        return part ? `${n} ${de ? "und" : "and"} ${part}` : all;
+      },
+    );
+
+  // Digit groups: phone numbers, account numbers, service numbers, "1 000 000", ranges.
+  spoken = replaceAround(
+    spoken,
+    /(?<![\p{L}\p{N}.,:/+–-])(\+?)(\d+(?:[ /-]\d+)*)(?![\p{L}\p{N}]|[.,:/–-]\d)/gu,
+    ([all, plus = "", body = ""], before) => {
+      const groups = body.split(/[ /-]/);
+      const digits = groups.join("");
+      const sign = plus ? "plus " : "";
+      if (SHORT_NUMBERS.has(digits) && SHORT_BEFORE.test(before)) return digitGroups(groups, lang);
+      if (((plus || body.startsWith("0")) && digits.length > 3) || digits.length >= 13) {
+        return sign + digitGroups(groups, lang);
+      }
+      if (groups.length === 1 || body.includes("/")) return all;
+      if (PHONE_BEFORE.test(before)) return sign + digitGroups(groups, lang);
+      if (/^\d{1,3}(?: \d{3})+$/.test(body)) return plus + digits;
+      const [a = "", b = ""] = groups;
+      const leadingZero = groups.some((group) => group.length > 1 && group.startsWith("0"));
+      const years = /^(?:1\d|20)\d\d$/.test(a) && /^(?:1\d|20)\d\d$/.test(b) && Number(b) > Number(a); // "1990-1995"
+      if (
+        plus ||
+        groups.length > 2 ||
+        body.includes(" ") ||
+        leadingZero ||
+        (a.length >= 3 && b.length >= 4 && !years)
+      ) {
+        return sign + digitGroups(groups, lang); // "123-4567", "05-10", "1-2-3"
+      }
+      if (a.length === 4 && b.length === 2 && Number(b) > Number(a) % 100) {
+        // "1914-18": a year range, the second number plain.
+        const first = de || !isEnglishYear(Number(a)) ? integerWords(a, lang, "", "") : year(Number(a), lang);
+        return `${first} ${to} ${b}`;
+      }
+      // "10-5" is a score, except after "Uhr" ("7 Uhr 30-8 Uhr 15"); "3-5", "50-1000" are ranges.
+      if (Number(b) <= Number(a) && a.length <= 3 && !/Uhr\s+$/.test(before)) return `${a} ${de ? "zu" : "to"} ${b}`;
+      return all;
+    },
+  );
+
+  spoken = spoken.replace(
+    /(?<![\p{L}\p{N}.,:\-–])(\d+(?:[.,:]\d+)?)(?:-|\s?–\s?)(?=\d+(?:[.,:]\d+)?(?![\p{N}\-–]|[.,:]\d))/gu,
+    `$1 ${to} `,
+  );
+  // "1/2 Tasse" → "eine halbe Tasse", "1/2 cup" → "half a cup"; other fractions "a durch b", "a over b".
+  spoken = replaceAround(
+    spoken,
+    /(?<![\p{N}/.,])(\d+)\/(\d+)(?![\p{N}/]|[.,]\d)/gu,
+    ([, a = "", b = ""], _before, after) => {
+      const fraction = `${a}/${b}`;
+      const next = /^\s+(\p{L}+)/u.exec(after)?.[1];
+      if (fraction === "1/2") {
+        if (de) return next && FEMININE.has(next) ? "eine halbe" : next && NEUTER.has(next) ? "ein halbes" : "0,5";
+        return next ? (next === "of" ? "half" : "half a") : "one half";
+      }
+      return fractionWords(a, b, lang, next !== undefined) ?? `${a} ${de ? "durch" : "over"} ${b}`;
+    },
+  );
+  spoken = spoken
+    .replace(/(\d)\s?[x×*]\s?(?=\d)/gu, `$1 ${times} `)
+    // "1x täglich" → "einmal täglich", "2x a day" → "twice a day"
+    .replace(/(?<![\p{L}\p{N}.,])(\d+)\s?[x×](?![\p{L}\p{N}])/gu, (_: string, n: string) => {
+      if (de) return `${n === "1" ? "ein" : integerWords(n, lang, "", "")}mal`;
+      return n === "1" ? "once" : n === "2" ? "twice" : `${n} times`;
+    })
+    .replace(/(?<![\p{L}\p{N}.,:])[-−](?=\d)/gu, "minus ")
+    .replace(/(?<![\p{L}\p{N}])\+(?=\d)/gu, "plus ")
+    .replace(/§\s?(?=\d)/gu, de ? "Paragraf " : "section ")
+    .replace(/(?<![\p{L}\p{N}&])#\s?(?=\d)/gu, de ? "Nummer " : "number ");
+
+  // Times the earlier rules left as "7:30"; anything else with a colon is a score or a ratio.
+  if (de) {
+    spoken = spoken.replace(
+      /(?<![\p{N}.:])(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s?Uhr(?!\p{L}))?(?!\p{N}|:\d)/gu,
+      (all, h = "", m = "", s) =>
+        Number(h) > 24 || Number(m) > 59
+          ? all
+          : `${Number(h)} Uhr${m === "00" ? "" : ` ${Number(m)}`}${s && s !== "00" ? ` und ${Number(s)} Sekunden` : ""}`,
+    );
+  } else {
+    spoken = spoken.replace(
+      /(?<![\p{N}.:])(\d{1,2}):(\d{2})(?::(\d{2}))?( [ap]\.m\.)?(?!\p{N}|:\d)/gu,
+      (all, h = "", m = "", s, half = "") => {
+        if (Number(h) > 24 || Number(m) > 59) return all;
+        const minutes =
+          m === "00" ? (half ? "" : " o'clock") : ` ${Number(m) < 10 ? "oh " : ""}${enCardinal(Number(m))}`;
+        return `${enCardinal(Number(h))}${minutes}${s && s !== "00" ? ` and ${enCardinal(Number(s))} seconds` : ""}${half}`;
+      },
+    );
+  }
+  spoken = spoken.replace(/(\d):(?=\d)/gu, `$1 ${de ? "zu" : "to"} `);
+
+  // List numbers at the start of a line: "1. Milch" → "Eins: Milch."; before a month it is a date.
+  const months = (de ? MONTHS : MONTHS_EN).join("|");
+  spoken = spoken.replace(
+    new RegExp(
+      String.raw`^([ \t]*)(\d{1,3})(?:\.\)?|\))[ \t]*(?![\d.])(?!(?:${months})(?!\p{L}))(\S[^\n]*?)[ \t]*$`,
+      "gmu",
+    ),
+    (_: string, indent: string, n: string, item: string) =>
+      `${indent}${capitalized(CARDINAL[lang](Number(n)))}: ${item}${/[.!?…:;]$/.test(item) ? "" : "."}`,
+  );
+  spoken = replaceAround(spoken, /(?<![\p{L}\p{N}.,:])(\d+)\.(?!\p{N})/gu, (match, before, after, lineStart) =>
+    ordinal(match, before, after, lineStart, lang),
+  );
+  if (de) {
+    spoken = spoken
+      // "2te", "5tes", "20ste"
+      .replace(/(?<![\p{L}\p{N}])(\d+)s?t(e[nrsm]?)(?!\p{L})/gu, (all: string, n: string, ending: string) =>
+        Number(n) === 0 || tooLarge(n) ? all : deOrdinal(Number(n)).slice(0, -1) + ending,
+      )
+      // "90er", "1990ern"
+      .replace(
+        /(?<![\p{L}\p{N}])(\d+)(er\p{L}*)/gu,
+        (_: string, n: string, rest: string) => integerWords(n, lang, "", "") + rest,
+      );
+  } else {
+    spoken = spoken
+      // "May 3, 2026", "December 24 to 28"
+      .replace(
+        new RegExp(
+          String.raw`\b(${months}) (\d{1,2})(?:st|nd|rd|th)?(?:( to | and | or | through )(\d{1,2})(?:st|nd|rd|th)?)?(?![\p{N}:]|[.,]\d)(?:(,? )(\d{4})(?!\p{N}))?`,
+          "gu",
+        ),
+        (_: string, month: string, day: string, link?: string, last?: string, gap = "", y?: string) =>
+          `${month} ${englishOrdinal(day)}${last ? `${link}${englishOrdinal(last)}` : ""}${y ? gap + (isEnglishYear(Number(y)) ? year(Number(y), lang) : enCardinal(Number(y))) : ""}`,
+      )
+      .replace(
+        new RegExp(String.raw`(?<![\p{L}\p{N}.,:])(the )?(\d{1,2})(?:st|nd|rd|th)?(?: of)? (${months})\b`, "giu"),
+        (_: string, the: string | undefined, day: string, month: string) =>
+          `${the || "the "}${englishOrdinal(day)} of ${month}`,
+      )
+      .replace(/(?<![\p{L}\p{N}])(\d+)(?:st|nd|rd|th)(?![\p{L}\p{N}])/giu, (_: string, n: string) => englishOrdinal(n))
+      // "90s", "1990s"
+      .replace(/(?<![\p{L}\p{N}])(\d+0)s(?![\p{L}\p{N}])/gu, (_: string, n: string) => {
+        if (tooLarge(n)) return digitGroups([n], lang);
+        const words = n.length === 4 && isEnglishYear(Number(n)) ? year(Number(n), lang) : enCardinal(Number(n));
+        return words.endsWith("y") ? `${words.slice(0, -1)}ies` : `${words}s`;
+      });
+  }
+
+  // Letters and digits in one word are spoken apart: "A4" → "A vier", "3D" → "drei D".
+  spoken = spoken.replace(/(?<=\p{L})(?=\d)|(?<=\d)(?=\p{L})/gu, " ");
+  return replaceAround(spoken, /\d+(?:[.,]\d+)*/gu, ([token = ""], before, after) =>
+    numberWords(token, lang, before, after),
+  );
+}
+
 /** Markdown marks, links, e-mail addresses and pictographs removed; the words stay. */
 function withoutMarkup(text: string): string {
   return text
@@ -266,11 +713,11 @@ function withoutMarkup(text: string): string {
 
 /** One sentence as it should be spoken; empty when nothing speakable is left. */
 export function prepareForSpeech(text: string, lang: Lang): string {
-  let spoken = withoutMarkup(text);
+  let spoken = withoutMarkup(plainNumbers(text, lang));
   for (const [pattern, replacement] of REPLACEMENTS[lang]) {
     spoken = spoken.replace(pattern, replacement as string);
   }
-  spoken = spoken
+  spoken = numbersAsWords(spoken, lang)
     .replace(/\s+/gu, " ")
     .replace(/ ([.,;:!?])/gu, "$1")
     .trim();

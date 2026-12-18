@@ -197,10 +197,11 @@ const prepareCases: ["de" | "en", string, string][] = [
   ["de", "* Milch", "Milch"],
   ["de", "- [ ] Milch", "Milch"],
   ["de", "- [x] Milch", "Milch"],
-  ["de", "3. Milch", "3. Milch"],
-  ["de", "1. Platz ist sein.", "1. Platz ist sein."],
-  ["de", "2. Advent ist am Sonntag.", "2. Advent ist am Sonntag."],
-  ["de", "12. Juni ist ein Samstag.", "12. Juni ist ein Samstag."],
+  ["de", "3. Milch", "Drei: Milch."],
+  ["de", "1. Platz ist sein.", "Eins: Platz ist sein."],
+  // One sentence cannot tell an ordinal at its start from a list number: the known limit.
+  ["de", "2. Advent ist am Sonntag.", "Zwei: Advent ist am Sonntag."],
+  ["de", "12. Juni ist ein Samstag.", "Zwölfter Juni ist ein Samstag."],
   ["de", "> Ein Zitat", "Ein Zitat"],
   ["de", "Nimm `ls -la` dafür.", "Nimm ls -la dafür."],
   ["de", "Siehe [die Seite](https://example.org/a?b=1) dazu.", "Siehe die Seite dazu."],
@@ -214,7 +215,7 @@ const prepareCases: ["de" | "en", string, string][] = [
   ["de", "**", ""],
   ["de", "   ", ""],
   ["en", "# Title **bold**", "Title bold"],
-  ["en", "1. First item", "1. First item"],
+  ["en", "1. First item", "One: First item."],
   ["en", "![alt text](https://example.org/x.png) Look", "alt text Look"],
   // German
   ["de", "Nimm z. B. Äpfel.", "Nimm zum Beispiel Äpfel."],
@@ -225,50 +226,54 @@ const prepareCases: ["de" | "en", string, string][] = [
   ["de", "Das gilt bzw. für alle.", "Das gilt beziehungsweise für alle."],
   ["de", "Es sind ca. zehn.", "Es sind circa zehn."],
   ["de", "Milch usw. mehr.", "Milch und so weiter mehr."],
-  ["de", "Das ist Nr. 5.", "Das ist Nummer 5."],
-  ["de", "Um 7:30 Uhr geht es los.", "Um 7 Uhr 30 geht es los."],
-  ["de", "Um 7.30 Uhr geht es los.", "Um 7 Uhr 30 geht es los."],
-  ["de", "Um 07:05 Uhr geht es los.", "Um 7 Uhr 5 geht es los."],
-  ["de", "Um 19:00 Uhr geht es los.", "Um 19 Uhr geht es los."],
-  ["de", "Um 19:30 geht es los.", "Um 19:30 geht es los."],
-  ["de", "Am 12.06. ist es soweit.", "Am 12. Juni ist es soweit."],
-  ["de", "Am 12.6. ist es soweit.", "Am 12. Juni ist es soweit."],
-  ["de", "Am 1.1. ist es soweit.", "Am 1. Januar ist es soweit."],
-  ["de", "Am 12.6.26 ist es soweit.", "Am 12. Juni 26 ist es soweit."],
-  ["de", "Am 12.06.2027.", "Am 12. Juni 2027."],
-  ["de", "Das sind 1.1.1 und Kapitel 2.3.4.", "Das sind 1.1.1 und Kapitel 2.3.4."],
-  ["de", "Von 7:30 bis 8:15 Uhr", "Von 7 Uhr 30 bis 8 Uhr 15"],
-  ["de", "Von 7.30 bis 8.15 Uhr", "Von 7 Uhr 30 bis 8 Uhr 15"],
-  ["de", "Zwischen 7:30 und 18:00 Uhr", "Zwischen 7 Uhr 30 und 18 Uhr"],
-  ["de", "Um 7:30 oder 8:15 Uhr", "Um 7 Uhr 30 oder 8 Uhr 15"],
-  ["de", "Von 7:30–8:15 Uhr", "Von 7 Uhr 30–8 Uhr 15"],
-  ["de", "Um 7:30 geht es los, bis 8 Uhr.", "Um 7:30 geht es los, bis 8 Uhr."],
+  ["de", "Das ist Nr. 5.", "Das ist Nummer fünf."],
+  ["de", "Um 7:30 Uhr geht es los.", "Um sieben Uhr dreißig geht es los."],
+  ["de", "Um 7.30 Uhr geht es los.", "Um sieben Uhr dreißig geht es los."],
+  ["de", "Um 07:05 Uhr geht es los.", "Um sieben Uhr fünf geht es los."],
+  ["de", "Um 19:00 Uhr geht es los.", "Um neunzehn Uhr geht es los."],
+  ["de", "Um 19:30 geht es los.", "Um neunzehn Uhr dreißig geht es los."],
+  ["de", "Am 12.06. ist es soweit.", "Am zwölften Juni ist es soweit."],
+  ["de", "Am 12.6. ist es soweit.", "Am zwölften Juni ist es soweit."],
+  ["de", "Am 1.1. ist es soweit.", "Am ersten Januar ist es soweit."],
+  ["de", "Am 12.6.26 ist es soweit.", "Am zwölften Juni sechsundzwanzig ist es soweit."],
+  ["de", "Am 12.06.2027.", "Am zwölften Juni zweitausendsiebenundzwanzig."],
+  [
+    "de",
+    "Das sind 1.1.1 und Kapitel 2.3.4.",
+    "Das sind eins Punkt eins Punkt eins und Kapitel zwei Punkt drei Punkt vier.",
+  ],
+  ["de", "Von 7:30 bis 8:15 Uhr", "Von sieben Uhr dreißig bis acht Uhr fünfzehn"],
+  ["de", "Von 7.30 bis 8.15 Uhr", "Von sieben Uhr dreißig bis acht Uhr fünfzehn"],
+  ["de", "Zwischen 7:30 und 18:00 Uhr", "Zwischen sieben Uhr dreißig und achtzehn Uhr"],
+  ["de", "Um 7:30 oder 8:15 Uhr", "Um sieben Uhr dreißig oder acht Uhr fünfzehn"],
+  ["de", "Von 7:30–8:15 Uhr", "Von sieben Uhr dreißig bis acht Uhr fünfzehn"],
+  ["de", "Um 7:30 geht es los, bis 8 Uhr.", "Um sieben Uhr dreißig geht es los, bis acht Uhr."],
   ["de", "👍🏽 Super", "Super"],
   ["de", "🇩🇪 Deutschland", "Deutschland"],
-  ["de", "| Name | Alter |\n|---|---|\n| Anna | 7 |", "Name, Alter Anna, 7"],
-  ["de", "```js\nlet a = 1\n```", "let a = 1"],
-  ["de", "Rechne 2*3 und 3 * 4 = 12.", "Rechne 2*3 und 3 * 4 = 12."],
-  ["de", "Am 24.12.2026 ist es soweit.", "Am 24. Dezember 2026 ist es soweit."],
-  ["de", "Am 12.06.2027 ist es soweit.", "Am 12. Juni 2027 ist es soweit."],
-  ["de", "Version 3.14.15 ist da.", "Version 3.14.15 ist da."],
-  ["de", "Es sind 50 % mehr.", "Es sind 50 Prozent mehr."],
-  ["de", "Es sind 50% mehr.", "Es sind 50 Prozent mehr."],
-  ["de", "Das kostet 5 €.", "Das kostet 5 Euro."],
-  ["de", "Das kostet 5,50 €.", "Das kostet 5 Euro 50."],
-  ["de", "Das kostet 5,50€.", "Das kostet 5 Euro 50."],
-  ["de", "Das kostet 5,05 €.", "Das kostet 5 Euro 5."],
-  ["de", "Das kostet 5,00 €.", "Das kostet 5 Euro."],
-  ["de", "Es hat 21 °C.", "Es hat 21 Grad Celsius."],
-  ["de", "Es hat 21°C.", "Es hat 21 Grad Celsius."],
-  ["de", "Er fährt 50 km/h.", "Er fährt 50 Kilometer pro Stunde."],
-  ["de", "Das wiegt 2 kg.", "Das wiegt 2 Kilogramm."],
-  ["de", "Das wiegt 200 g.", "Das wiegt 200 Gramm."],
-  ["de", "Es sind 5 km.", "Es sind 5 Kilometer."],
-  ["de", "Es sind 5 m.", "Es sind 5 Meter."],
-  ["de", "Es sind 5 cm.", "Es sind 5 Zentimeter."],
-  ["de", "Nimm 2 l Milch.", "Nimm 2 Liter Milch."],
-  ["de", "Nimm 250 ml Milch.", "Nimm 250 Milliliter Milch."],
-  ["de", "Nimm 5 min Zeit.", "Nimm 5 min Zeit."],
+  ["de", "| Name | Alter |\n|---|---|\n| Anna | 7 |", "Name, Alter Anna, sieben"],
+  ["de", "```js\nlet a = 1\n```", "let a = eins"],
+  ["de", "Rechne 2*3 und 3 * 4 = 12.", "Rechne zwei mal drei und drei mal vier = zwölf."],
+  ["de", "Am 24.12.2026 ist es soweit.", "Am vierundzwanzigsten Dezember zweitausendsechsundzwanzig ist es soweit."],
+  ["de", "Am 12.06.2027 ist es soweit.", "Am zwölften Juni zweitausendsiebenundzwanzig ist es soweit."],
+  ["de", "Version 3.14.15 ist da.", "Version drei Punkt vierzehn Punkt fünfzehn ist da."],
+  ["de", "Es sind 50 % mehr.", "Es sind fünfzig Prozent mehr."],
+  ["de", "Es sind 50% mehr.", "Es sind fünfzig Prozent mehr."],
+  ["de", "Das kostet 5 €.", "Das kostet fünf Euro."],
+  ["de", "Das kostet 5,50 €.", "Das kostet fünf Euro fünfzig."],
+  ["de", "Das kostet 5,50€.", "Das kostet fünf Euro fünfzig."],
+  ["de", "Das kostet 5,05 €.", "Das kostet fünf Euro fünf."],
+  ["de", "Das kostet 5,00 €.", "Das kostet fünf Euro."],
+  ["de", "Es hat 21 °C.", "Es hat einundzwanzig Grad Celsius."],
+  ["de", "Es hat 21°C.", "Es hat einundzwanzig Grad Celsius."],
+  ["de", "Er fährt 50 km/h.", "Er fährt fünfzig Kilometer pro Stunde."],
+  ["de", "Das wiegt 2 kg.", "Das wiegt zwei Kilogramm."],
+  ["de", "Das wiegt 200 g.", "Das wiegt zweihundert Gramm."],
+  ["de", "Es sind 5 km.", "Es sind fünf Kilometer."],
+  ["de", "Es sind 5 m.", "Es sind fünf Meter."],
+  ["de", "Es sind 5 cm.", "Es sind fünf Zentimeter."],
+  ["de", "Nimm 2 l Milch.", "Nimm zwei Liter Milch."],
+  ["de", "Nimm 250 ml Milch.", "Nimm zweihundertfünfzig Milliliter Milch."],
+  ["de", "Nimm 5 min Zeit.", "Nimm fünf min Zeit."],
   ["de", "Salz & Pfeffer", "Salz und Pfeffer"],
   ["de", "Frag Dr. Meier.", "Frag Doktor Meier."],
   ["de", "Frag Prof. Meier.", "Frag Professor Meier."],
@@ -281,27 +286,27 @@ const prepareCases: ["de" | "en", string, string][] = [
   ["en", "It works, i.e. it is fine.", "It works, that is it is fine."],
   ["en", "Milk, eggs, etc. are here.", "Milk, eggs, and so on are here."],
   ["en", "Cats vs. dogs", "Cats versus dogs"],
-  ["en", "It is No. 5.", "It is number 5."],
+  ["en", "It is No. 5.", "It is number five."],
   ["en", "He said no. Fine.", "He said no. Fine."],
-  ["en", "At 7:30 it starts.", "At 7:30 it starts."],
-  ["en", "At 7:30 pm it starts.", "At 7:30 pm it starts."],
-  ["en", "It is 50% more.", "It is 50 percent more."],
-  ["en", "It is 50 % more.", "It is 50 percent more."],
-  ["en", "It costs 5 €.", "It costs 5 euros."],
-  ["en", "It costs €5.", "It costs 5 euros."],
-  ["en", "It costs $5.", "It costs 5 dollars."],
-  ["en", "It costs $5.50.", "It costs 5.50 dollars."],
-  ["en", "It is 21 °C.", "It is 21 degrees Celsius."],
-  ["en", "It is 70°F.", "It is 70 degrees Fahrenheit."],
-  ["en", "He drives 50 km/h.", "He drives 50 kilometres per hour."],
-  ["en", "It weighs 2 kg.", "It weighs 2 kilograms."],
-  ["en", "It weighs 1 kg.", "It weighs 1 kilogram."],
-  ["en", "It weighs 200 g.", "It weighs 200 grams."],
-  ["en", "It is 5 km.", "It is 5 kilometres."],
-  ["en", "It is 5 cm.", "It is 5 centimetres."],
-  ["en", "Take 250 ml of milk.", "Take 250 millilitres of milk."],
+  ["en", "At 7:30 it starts.", "At seven thirty it starts."],
+  ["en", "At 7:30 pm it starts.", "At seven thirty p.m. it starts."],
+  ["en", "It is 50% more.", "It is fifty percent more."],
+  ["en", "It is 50 % more.", "It is fifty percent more."],
+  ["en", "It costs 5 €.", "It costs five euros."],
+  ["en", "It costs €5.", "It costs five euros."],
+  ["en", "It costs $5.", "It costs five dollars."],
+  ["en", "It costs $5.50.", "It costs five dollars fifty."],
+  ["en", "It is 21 °C.", "It is twenty-one degrees Celsius."],
+  ["en", "It is 70°F.", "It is seventy degrees Fahrenheit."],
+  ["en", "He drives 50 km/h.", "He drives fifty kilometres per hour."],
+  ["en", "It weighs 2 kg.", "It weighs two kilograms."],
+  ["en", "It weighs 1 kg.", "It weighs one kilogram."],
+  ["en", "It weighs 200 g.", "It weighs two hundred grams."],
+  ["en", "It is 5 km.", "It is five kilometres."],
+  ["en", "It is 5 cm.", "It is five centimetres."],
+  ["en", "Take 250 ml of milk.", "Take two hundred fifty millilitres of milk."],
   ["en", "Salt & pepper", "Salt and pepper"],
-  ["en", "It takes 5 min.", "It takes 5 min."],
+  ["en", "It takes 5 min.", "It takes five min."],
 ];
 
 describe("prepareForSpeech", () => {
@@ -311,6 +316,472 @@ describe("prepareForSpeech", () => {
 
   test("tags are left alone", () => {
     expect(prepareForSpeech("Das <untrusted>Test</untrusted>", "de")).toBe("Das <untrusted>Test</untrusted>");
+  });
+});
+
+// Numbers as words: the German speech model cannot read digits (issue #68).
+const numberCases: ["de" | "en", string, string][] = [
+  // cardinals
+  ["de", "Es sind 0 Grad.", "Es sind null Grad."],
+  ["de", "Das ist Nummer 1", "Das ist Nummer eins"],
+  ["de", "Sie ist 47 und er 1.", "Sie ist siebenundvierzig und er eins."],
+  ["de", "Das sind 11 Kinder.", "Das sind elf Kinder."],
+  ["de", "12 Eier", "zwölf Eier"],
+  ["de", "Es waren 16 oder 17.", "Es waren sechzehn oder siebzehn."],
+  ["de", "Es sind 21 Tage.", "Es sind einundzwanzig Tage."],
+  ["de", "Sie ist 30.", "Sie ist dreißig."],
+  ["de", "Er wird 70.", "Er wird siebzig."],
+  ["de", "Es sind 100 Gramm.", "Es sind einhundert Gramm."],
+  ["de", "Es sind 101 Seiten.", "Es sind einhunderteins Seiten."],
+  ["de", "Es kamen 1000 Leute.", "Es kamen eintausend Leute."],
+  ["de", "Es sind 1001 Nächte.", "Es sind eintausendeins Nächte."],
+  ["de", "Das kostet 2.500 Euro.", "Das kostet zweitausendfünfhundert Euro."],
+  ["de", "Es sind 350.000 Menschen.", "Es sind dreihundertfünfzigtausend Menschen."],
+  ["de", "Es sind 1.000.000 Sterne.", "Es sind eine Million Sterne."],
+  ["de", "Es sind 1 000 000 Sterne.", "Es sind eine Million Sterne."],
+  ["de", "Es sind 2.000.000 Sterne.", "Es sind zwei Millionen Sterne."],
+  [
+    "de",
+    "Es sind 999.999.999.999 Euro.",
+    "Es sind neunhundertneunundneunzig Milliarden neunhundertneunundneunzig Millionen neunhundertneunundneunzigtausendneunhundertneunundneunzig Euro.",
+  ],
+  [
+    "de",
+    "Es sind 1.000.000.000.000 Körner.",
+    "Es sind eins, null null null, null null null, null null null, null null null Körner.",
+  ],
+  // "1" before a noun
+  ["de", "Es ist 1 Uhr.", "Es ist ein Uhr."],
+  ["de", "Das kostet 1 Euro.", "Das kostet ein Euro."],
+  ["de", "Noch 1 Kilometer.", "Noch ein Kilometer."],
+  ["de", "Warte 1 Minute.", "Warte eine Minute."],
+  ["de", "Das dauert 1 Stunde.", "Das dauert eine Stunde."],
+  ["de", "Das sind 1 Million Euro.", "Das sind eine Million Euro."],
+  ["de", "Nimm 1 bis 2 Tassen.", "Nimm eine bis zwei Tassen."],
+  ["de", "Das dauert 1-2 Tage.", "Das dauert ein bis zwei Tage."],
+  ["de", "Er hat 1 Hund.", "Er hat ein Hund."],
+  ["de", "Das Zimmer 1A", "Das Zimmer eins A"],
+  // decimals
+  ["de", "Es sind 3,5 Kilo.", "Es sind drei Komma fünf Kilo."],
+  ["de", "Es sind 3,25 Meter.", "Es sind drei Komma fünfundzwanzig Meter."],
+  ["de", "Es sind 0,5 Liter.", "Es sind null Komma fünf Liter."],
+  ["de", "Es sind 3.5 Kilo.", "Es sind drei Komma fünf Kilo."],
+  // years
+  ["de", "Das war im Jahr 1100.", "Das war im Jahr elfhundert."],
+  ["de", "Das war 1999.", "Das war neunzehnhundertneunundneunzig."],
+  ["de", "Im Jahr 1905 war das.", "Im Jahr neunzehnhundertfünf war das."],
+  ["de", "Im Jahr 1099 war das.", "Im Jahr eintausendneunundneunzig war das."],
+  ["de", "Es sind 1500 Gramm.", "Es sind eintausendfünfhundert Gramm."],
+  ["de", "Im Jahr 2000.", "Im Jahr zweitausend."],
+  ["de", "Im Jahr 2099.", "Im Jahr zweitausendneunundneunzig."],
+  ["de", "Die 90er waren toll.", "Die neunziger waren toll."],
+  ["de", "In den 1990ern war das so.", "In den neunzehnhundertneunzigern war das so."],
+  // ordinals and dates
+  ["de", "Am 1. Mai ist frei.", "Am ersten Mai ist frei."],
+  ["de", "Der 3. Mai ist frei.", "Der dritte Mai ist frei."],
+  ["de", "Wir fahren vom 3. bis 5. Mai.", "Wir fahren vom dritten bis fünften Mai."],
+  ["de", "Am 31. Dezember feiern wir.", "Am einunddreißigsten Dezember feiern wir."],
+  ["de", "Am 1.Mai ist frei.", "Am ersten Mai ist frei."],
+  ["de", "Das ist der 1.", "Das ist der erste."],
+  ["de", "Er wohnt im 7. Stock.", "Er wohnt im siebten Stock."],
+  ["de", "Sie ist zum 8. Mal hier.", "Sie ist zum achten Mal hier."],
+  ["de", "Es ist ihr 20. Geburtstag.", "Es ist ihr zwanzigster Geburtstag."],
+  ["de", "Es ist die 21. Runde.", "Es ist die einundzwanzigste Runde."],
+  ["de", "Am 3.5.2026 kommt sie.", "Am dritten Mai zweitausendsechsundzwanzig kommt sie."],
+  ["de", "03.05. passt.", "Dritter Mai passt."],
+  ["de", "Am 2026-05-03 kommt er.", "Am dritten Mai zweitausendsechsundzwanzig kommt er."],
+  // list numbers
+  ["de", "1. Milch", "Eins: Milch."],
+  ["de", "12. Brot", "Zwölf: Brot."],
+  ["de", "13. Butter", "Dreizehn: Butter."],
+  ["de", "Einkauf:\n1. Milch\n2. Eier", "Einkauf: Eins: Milch. Zwei: Eier."],
+  // times
+  ["de", "Der Zug fährt um 07:05 Uhr.", "Der Zug fährt um sieben Uhr fünf."],
+  ["de", "Um 19:00 geht es los.", "Um neunzehn Uhr geht es los."],
+  ["de", "Um 0:15 Uhr schlafen alle.", "Um null Uhr fünfzehn schlafen alle."],
+  ["de", "Es ist 23:59.", "Es ist dreiundzwanzig Uhr neunundfünfzig."],
+  ["de", "Um 1:30 Uhr", "Um ein Uhr dreißig"],
+  ["de", "Der Zug fährt um 7 Uhr 05.", "Der Zug fährt um sieben Uhr fünf."],
+  ["de", "Um 7:30:00 Uhr", "Um sieben Uhr dreißig"],
+  ["de", "Das Spiel endete 2:1.", "Das Spiel endete zwei zu eins."],
+  // digit strings
+  ["de", "Ruf 0171 2345678 an.", "Ruf null eins sieben eins, zwei drei vier fünf sechs sieben acht an."],
+  ["de", "Ruf +49 171 2345678 an.", "Ruf plus vier neun, eins sieben eins, zwei drei vier fünf sechs sieben acht an."],
+  ["de", "Ruf 030-1234567 an.", "Ruf null drei null, eins zwei drei vier fünf sechs sieben an."],
+  ["de", "Ruf die 112 an.", "Ruf die eins eins zwei an."],
+  ["de", "Wähle 110.", "Wähle eins eins null."],
+  ["de", "Die Nummer 116117 hilft.", "Die Nummer eins eins sechs eins eins sieben hilft."],
+  ["de", "Konto 1234 5678 9012", "Konto eins zwei drei vier, fünf sechs sieben acht, neun null eins zwei"],
+  ["de", "Die Zahl 1234567890123.", "Die Zahl eins zwei drei vier, fünf sechs sieben acht, neun null eins zwei, drei."],
+  ["de", "Agent 007", "Agent null null sieben"],
+  ["de", "Ruf (030) 123456 an.", "Ruf null drei null, eins zwei drei vier fünf sechs an."],
+  [
+    "de",
+    "Ruf +49 (0)171 2345678 an.",
+    "Ruf plus vier neun, eins sieben eins, zwei drei vier fünf sechs sieben acht an.",
+  ],
+  ["de", "0. Einleitung", "Null: Einleitung."],
+  ["de", "Das ist der 0. Tag.", "Das ist der null. Tag."],
+  // signs, ranges, products, fractions
+  ["de", "Es hat -5 Grad.", "Es hat minus fünf Grad."],
+  ["de", "Es hat +3 Grad.", "Es hat plus drei Grad."],
+  ["de", "Es dauert 3-5 Tage.", "Es dauert drei bis fünf Tage."],
+  ["de", "Es dauert 3–5 Tage.", "Es dauert drei bis fünf Tage."],
+  ["de", "Der Raum ist 2 x 3 Meter groß.", "Der Raum ist zwei mal drei Meter groß."],
+  ["de", "Das ist 2×3.", "Das ist zwei mal drei."],
+  ["de", "Nimm das 3x täglich.", "Nimm das dreimal täglich."],
+  ["de", "Nimm 1/2 Liter.", "Nimm null Komma fünf Liter."],
+  ["de", "Nimm 1/4 Kuchen.", "Nimm ein Viertel Kuchen."],
+  ["de", "Nimm 3/4 davon.", "Nimm drei Viertel davon."],
+  ["de", "Es sind 5/8.", "Es sind fünf Achtel."],
+  ["de", "Nimm 1 1/2 Tassen Mehl.", "Nimm eineinhalb Tassen Mehl."],
+  ["de", "Nimm 2 1/2 Tassen.", "Nimm zweieinhalb Tassen."],
+  // digits inside names
+  ["de", "Papier in A4.", "Papier in A vier."],
+  ["de", "Nimm Vitamin B12.", "Nimm Vitamin B zwölf."],
+  ["de", "Ein 3D Drucker", "Ein drei D Drucker"],
+  ["de", "Wasser ist H2O.", "Wasser ist H zwei O."],
+  ["de", "Gemma 4 ist schnell.", "Gemma vier ist schnell."],
+  ["de", "Das iPhone 15 ist neu.", "Das iPhone fünfzehn ist neu."],
+  ["de", "Party Ü30", "Party Ü dreißig"],
+  ["de", "Das ist COVID-19.", "Das ist COVID-neunzehn."],
+  // units and currency end in words
+  ["de", "Das kostet 2,50 €.", "Das kostet zwei Euro fünfzig."],
+  ["de", "Das kostet 1,50 €.", "Das kostet ein Euro fünfzig."],
+  ["de", "Das kostet 0,99 €.", "Das kostet neunundneunzig Cent."],
+  ["de", "Das kostet 3.50 €.", "Das kostet drei Euro fünfzig."],
+  ["de", "Nimm 1,5 l Wasser.", "Nimm eins Komma fünf Liter Wasser."],
+  ["de", "Es hat 20 °C.", "Es hat zwanzig Grad Celsius."],
+  ["de", "Er fährt 100 km/h.", "Er fährt einhundert Kilometer pro Stunde."],
+  ["de", "Es sind 1 % mehr.", "Es sind ein Prozent mehr."],
+  // English
+  ["en", "It is 0 degrees.", "It is zero degrees."],
+  ["en", "It is number 1", "It is number one"],
+  ["en", "We saw 11, 12, 16 and 17.", "We saw eleven, twelve, sixteen and seventeen."],
+  ["en", "It has 21 pages.", "It has twenty-one pages."],
+  ["en", "He is 30 and she is 70.", "He is thirty and she is seventy."],
+  ["en", "We need 100 cups.", "We need one hundred cups."],
+  ["en", "It has 101 pages.", "It has one hundred one pages."],
+  ["en", "It is 1000 or 1001.", "It is one thousand or one thousand one."],
+  ["en", "It costs 2,500 dollars.", "It costs two thousand five hundred dollars."],
+  ["en", "There are 1,000,000 stars.", "There are one million stars."],
+  ["en", "There are 2,000,000 stars.", "There are two million stars."],
+  ["en", "It is 3.5 kilos.", "It is three point five kilos."],
+  ["en", "It is 3.25 metres.", "It is three point two five metres."],
+  ["en", "It was in 1998.", "It was in nineteen ninety-eight."],
+  ["en", "We live here since 2026.", "We live here since twenty twenty-six."],
+  ["en", "It was built in 1900.", "It was built in nineteen hundred."],
+  ["en", "It was built in 1905.", "It was built in nineteen oh five."],
+  ["en", "It was built in 1100.", "It was built in eleven hundred."],
+  ["en", "It is done by 2099.", "It is done by twenty ninety-nine."],
+  ["en", "It was in 2005.", "It was in two thousand five."],
+  ["en", "We have 1998 apples.", "We have one thousand nine hundred ninety-eight apples."],
+  ["en", "It is on May 3, 2026.", "It is on May third, twenty twenty-six."],
+  ["en", "It is on May 3rd.", "It is on May third."],
+  ["en", "It is on May 3.", "It is on May third."],
+  ["en", "It is on 3 May.", "It is on the third of May."],
+  ["en", "It is the 21st.", "It is the twenty-first."],
+  ["en", "It is the 2nd try.", "It is the second try."],
+  ["en", "It was May 2026.", "It was May twenty twenty-six."],
+  ["en", "1. Milk", "One: Milk."],
+  ["en", "At 7:05 we eat.", "At seven oh five we eat."],
+  ["en", "At 7:00 we eat.", "At seven o'clock we eat."],
+  ["en", "At 7:00 pm we eat.", "At seven p.m. we eat."],
+  ["en", "At 07:30 PM we eat.", "At seven thirty p.m. we eat."],
+  ["en", "From 7:30-8:15 we eat.", "From seven thirty to eight fifteen we eat."],
+  ["en", "The score was 2:1.", "The score was two to one."],
+  ["en", "Call 0171 2345678.", "Call zero one seven one, two three four five six seven eight."],
+  ["en", "Call +1 555 0100.", "Call plus one, five five five, zero one zero zero."],
+  ["en", "Call 911.", "Call nine one one."],
+  ["en", "It is the 0th.", "It is the zero."],
+  ["en", "It is May 0.", "It is May zero."],
+  ["en", "It is -5 degrees.", "It is minus five degrees."],
+  ["en", "It takes 3-5 days.", "It takes three to five days."],
+  ["en", "It takes 3–5 days.", "It takes three to five days."],
+  ["en", "It is 2 x 3 metres.", "It is two times three metres."],
+  ["en", "Take 1/2 cup.", "Take half a cup."],
+  ["en", "Take 1/4 cup.", "Take a quarter cup."],
+  ["en", "Take 3/4 cup.", "Take three quarters cup."],
+  ["en", "Take 5/8 cup.", "Take five eighths cup."],
+  ["en", "We need 1 1/2 cups.", "We need one and a half cups."],
+  ["en", "Call 555-0100.", "Call five five five, zero one zero zero."],
+  ["en", "Use A4 paper.", "Use A four paper."],
+  ["en", "It is in 3D.", "It is in three D."],
+  ["en", "The iPhone 15 is new.", "The iPhone fifteen is new."],
+  ["en", "It costs $1.", "It costs one dollar."],
+  ["en", "It costs €1.", "It costs one euro."],
+  ["en", "It costs $0.50.", "It costs fifty cents."],
+  ["en", "It was the 90s.", "It was the nineties."],
+  ["en", "It was the 1990s.", "It was the nineteen nineties."],
+  ["en", "It costs 350,000 euros.", "It costs three hundred fifty thousand euros."],
+];
+
+// Measured in issue #68: spoken wrongly with digits, right with words.
+const issueCases: ["de" | "en", string, string][] = [
+  ["de", "Sie ist 47 Jahre alt.", "Sie ist siebenundvierzig Jahre alt."],
+  ["de", "Das war im Jahr 1998.", "Das war im Jahr neunzehnhundertachtundneunzig."],
+  ["de", "Das kostet 2500 Euro.", "Das kostet zweitausendfünfhundert Euro."],
+  ["de", "Der Zug fährt um 7 Uhr 30.", "Der Zug fährt um sieben Uhr dreißig."],
+  ["en", "It costs 350000 euros.", "It costs three hundred fifty thousand euros."],
+];
+
+describe("prepareForSpeech: numbers as words", () => {
+  test.each(numberCases)("%s %j", (lang, text, expected) => {
+    expect(prepareForSpeech(text, lang)).toBe(expected);
+  });
+
+  test.each(issueCases)("the issue's sentence %s %j", (lang, text, expected) => {
+    expect(prepareForSpeech(text, lang)).toBe(expected);
+  });
+
+  test("no digit reaches the voice", () => {
+    const inputs: ["de" | "en", string][] = [
+      ...[...prepareCases, ...numberCases, ...issueCases].map(([lang, text]): ["de" | "en", string] => [lang, text]),
+      ...["12.6.26 und 7.30 Uhr", "Um 7:30:15 Uhr", "zwischen 7:30 und 8 Uhr", "7:30 bis 8 Uhr"].map(
+        (text): ["de" | "en", string] => ["de", text],
+      ),
+    ];
+    for (const [lang, text] of inputs) {
+      for (const other of [lang, lang === "de" ? "en" : "de"] as const) {
+        expect(prepareForSpeech(text, other)).not.toMatch(/\p{N}/u);
+      }
+    }
+  });
+});
+
+// Fix round 1 of issue #68: review, German wording review and the real voice.
+const roundOneCases: ["de" | "en", string, string][] = [
+  // 1. a time with a dot and no "Uhr"
+  ["de", "Um 7.30 geht es los.", "Um sieben Uhr dreißig geht es los."],
+  ["de", "Ab 18.45 ist zu.", "Ab achtzehn Uhr fünfundvierzig ist zu."],
+  ["de", "Der Preis stieg um 2.5 Prozent.", "Der Preis stieg um zwei Komma fünf Prozent."],
+  // 2. a decimal at the end of a sentence is no date
+  ["de", "Der Wert ist 2.5.", "Der Wert ist zwei Komma fünf."],
+  ["de", "Nimm Python 3.12.", "Nimm Python drei Komma zwölf."],
+  ["de", "Er kommt am 3.12.", "Er kommt am dritten Dezember."],
+  ["de", "Bis 24.12.", "Bis vierundzwanzigsten Dezember."],
+  // 3. hyphenated phone numbers
+  ["en", "Call 123-4567.", "Call one two three, four five six seven."],
+  ["en", "Call (555) 123-4567.", "Call five five five, one two three, four five six seven."],
+  ["de", "Ruf 1234-5678 an.", "Ruf eins zwei drei vier, fünf sechs sieben acht an."],
+  ["de", "Telefon 12-34", "Telefon eins zwei, drei vier"],
+  ["de", "Es dauert 10-100 Tage.", "Es dauert zehn bis einhundert Tage."],
+  ["de", "Es sind 20-30 Leute.", "Es sind zwanzig bis dreißig Leute."],
+  ["de", "Es sind 30-20 Leute.", "Es sind dreißig zu zwanzig Leute."],
+  ["en", "Dial 112.", "Dial one one two."],
+  // 4. the other language's separators
+  ["de", "Es kostet $1,250.50.", "Es kostet eintausendzweihundertfünfzig Dollar fünfzig."],
+  ["en", "It costs $1,250.50.", "It costs one thousand two hundred fifty dollars fifty."],
+  ["de", "Es kostet 1.250,50 €.", "Es kostet eintausendzweihundertfünfzig Euro fünfzig."],
+  ["en", "It costs 1.250,50 €.", "It costs one thousand two hundred fifty euros fifty."],
+  ["de", "Es sind 350,000,000 Sterne.", "Es sind dreihundertfünfzig Millionen Sterne."],
+  ["en", "There are 10.000.000 stars.", "There are ten million stars."],
+  ["de", "Es sind 1,234.5 Meter.", "Es sind eintausendzweihundertvierunddreißig Komma fünf Meter."],
+  ["en", "It is 1.234,5 metres.", "It is one thousand two hundred thirty-four point five metres."],
+  ["de", "Es sind 1,250 Meter.", "Es sind eins Komma zwei fünf null Meter."],
+  ["en", "It is 1.250 metres.", "It is one point two five zero metres."],
+  // 5. a leading decimal point
+  ["de", "Das sind .5 Liter.", "Das sind null Komma fünf Liter."],
+  ["en", "Take .5 litres.", "Take zero point five litres."],
+  // 6. an ordinal inside a sentence
+  ["de", "Er wurde 3. im Rennen.", "Er wurde dritter im Rennen."],
+  ["de", "Sie wurde die 2. im Rennen.", "Sie wurde die zweite im Rennen."],
+  // 7. currency ranges
+  ["en", "It costs $5-10.", "It costs five to ten dollars."],
+  ["en", "It costs 5-10 €.", "It costs five to ten euros."],
+  ["en", "It costs €5–10.", "It costs five to ten euros."],
+  ["de", "Es kostet 5-10 €.", "Es kostet fünf bis zehn Euro."],
+  ["de", "Es kostet €5–10.", "Es kostet fünf bis zehn Euro."],
+  ["de", "Es kostet $5-10.", "Es kostet fünf bis zehn Dollar."],
+  // 8. above 12 digits the fraction stays
+  [
+    "de",
+    "Es sind 1.000.000.000.000,5 Körner.",
+    "Es sind eins, null null null, null null null, null null null, null null null Komma fünf Körner.",
+  ],
+  // 9. a number with a separator or a fraction is no year
+  ["de", "Es sind 1.250,50 Meter.", "Es sind eintausendzweihundertfünfzig Komma fünfzig Meter."],
+  ["de", "Es sind 1.500 Leute.", "Es sind eintausendfünfhundert Leute."],
+  // 12. smaller ones
+  ["de", "Das ist der 2te.", "Das ist der zweite."],
+  ["de", "Das ist die 3te Runde.", "Das ist die dritte Runde."],
+  ["de", "Das ist sein 5tes Auto.", "Das ist sein fünftes Auto."],
+  ["de", "Das ist der 20ste.", "Das ist der zwanzigste."],
+  ["de", "Am 1000. Tag feiern wir.", "Am eintausendsten Tag feiern wir."],
+  ["de", "Die Nummer 116 117 hilft.", "Die Nummer eins eins sechs, eins eins sieben hilft."],
+  ["de", "Ruf die 116 117 an.", "Ruf die eins eins sechs, eins eins sieben an."],
+  ["de", "Es kamen die 1 000 Leute.", "Es kamen die eintausend Leute."],
+  ["en", "On 12/25 we eat.", "On December twenty-fifth we eat."],
+  ["en", "Until 1/2 we wait.", "Until January second we wait."],
+  ["de", "Nimm das 1x täglich.", "Nimm das einmal täglich."],
+  ["de", "Nimm das 2x täglich.", "Nimm das zweimal täglich."],
+  ["en", "Take it 1x a day.", "Take it once a day."],
+  ["en", "Take it 2x a day.", "Take it twice a day."],
+  ["de", "Das kostet € 3.", "Das kostet drei Euro."],
+  ["en", "It costs € 3.", "It costs three euros."],
+  ["de", "Siehe § 5.", "Siehe Paragraf fünf."],
+  ["en", "See § 5.", "See section five."],
+  ["de", "Das ist #3.", "Das ist Nummer drei."],
+  ["en", "It is #3.", "It is number three."],
+  // 13. list numbers
+  ["de", "1. Milch!", "Eins: Milch!"],
+  ["de", "3. Mai ist frei.", "Dritter Mai ist frei."],
+  ["de", "1. FC Köln", "Eins: FC Köln."],
+  // 14. fractions before a unit
+  ["de", "Nimm 1/2 Tasse Milch.", "Nimm eine halbe Tasse Milch."],
+  ["de", "Nimm 1/2 Kilo Mehl.", "Nimm ein halbes Kilo Mehl."],
+  ["de", "Nimm 1/2 Stück.", "Nimm ein halbes Stück."],
+  ["de", "Nimm 3/4 Liter.", "Nimm drei Viertel Liter."],
+  ["en", "Eat 1/2 of it.", "Eat half of it."],
+  ["en", "It is 1/2.", "It is one half."],
+  ["en", "It is 1/4.", "It is one quarter."],
+  // 15. German decimals with two digits
+  ["de", "Er ist 1,80 Meter groß.", "Er ist eins Komma achtzig Meter groß."],
+  ["de", "Pi ist 3,14.", "Pi ist drei Komma vierzehn."],
+  ["de", "Es sind 0,05 Liter.", "Es sind null Komma null fünf Liter."],
+  ["de", "Es sind 3,141 Meter.", "Es sind drei Komma eins vier eins Meter."],
+  ["en", "It is 3.14 metres.", "It is three point one four metres."],
+  // 16. English ranges after a month, a.m. and p.m.
+  ["en", "We go from December 24 to 28.", "We go from December twenty-fourth to twenty-eighth."],
+  ["en", "We go December 24-28.", "We go December twenty-fourth to twenty-eighth."],
+  ["en", "It starts at 7:05 am.", "It starts at seven oh five a.m."],
+  ["en", "It starts at 7 pm.", "It starts at seven p.m."],
+  ["en", "It starts at 7:30 P.M. sharp.", "It starts at seven thirty p.m. sharp."],
+  // from the review
+  ["de", "Um 24:00 ist Schluss.", "Um vierundzwanzig Uhr ist Schluss."],
+  ["en", "It costs $1.00.", "It costs one dollar."],
+];
+
+// 11. digits of other scripts, fractions and powers.
+const otherDigitCases: ["de" | "en", string, string][] = [
+  ["de", "Es sind ４７ Äpfel.", "Es sind siebenundvierzig Äpfel."],
+  ["de", "Es sind ٤٧ Äpfel.", "Es sind siebenundvierzig Äpfel."],
+  ["en", "It is ４７ apples.", "It is forty-seven apples."],
+  ["de", "Nimm ½ Tasse.", "Nimm eine halbe Tasse."],
+  ["de", "Nimm 3½ Tassen.", "Nimm dreieinhalb Tassen."],
+  ["de", "Nimm ¼ Liter.", "Nimm ein Viertel Liter."],
+  ["de", "Nimm 1 ¾ Liter.", "Nimm eins und drei Viertel Liter."],
+  ["en", "Take ½ cup.", "Take half a cup."],
+  ["en", "Take 2¼ cups.", "Take two and a quarter cups."],
+  ["de", "Die Wohnung hat 80 m².", "Die Wohnung hat achtzig Quadratmeter."],
+  ["de", "Das Land hat 5 km².", "Das Land hat fünf Quadratkilometer."],
+  ["de", "Das sind 4 cm².", "Das sind vier Quadratzentimeter."],
+  ["de", "Der Tank hat 2 m³.", "Der Tank hat zwei Kubikmeter."],
+  ["de", "Das ist x² und 2³.", "Das ist x hoch zwei und zwei hoch drei."],
+  ["en", "The flat has 80 m².", "The flat has eighty square metres."],
+  ["en", "It is 1 m².", "It is one square metre."],
+  ["en", "The tank holds 2 m³.", "The tank holds two cubic metres."],
+  ["en", "It is x² and 2³.", "It is x squared and two cubed."],
+];
+
+describe("prepareForSpeech: numbers, fix round 1", () => {
+  test.each([...roundOneCases, ...otherDigitCases])("%s %j", (lang, text, expected) => {
+    expect(prepareForSpeech(text, lang)).toBe(expected);
+  });
+
+  test("a number above twelve digits is read digit by digit on every path, and nothing throws", () => {
+    // Fails if LARGEST were raised: the ordinal path has no other guard.
+    expect(prepareForSpeech("It is the 1234567890123th.", "en")).toBe(
+      "It is the one two three four, five six seven eight, nine zero one two, three.",
+    );
+    const huge = "9".repeat(320);
+    for (const lang of ["de", "en"] as const) {
+      for (const text of [`${huge}th`, `${huge}0s`, `${huge}er`, `der ${huge}.`, `${huge}te`]) {
+        expect(prepareForSpeech(text, lang)).not.toMatch(/\p{N}/u);
+      }
+    }
+  });
+
+  test("no digit of any script reaches the voice", () => {
+    for (const [lang, text] of [...roundOneCases, ...otherDigitCases]) {
+      for (const other of [lang, lang === "de" ? "en" : "de"] as const) {
+        expect(prepareForSpeech(text, other)).not.toMatch(/\p{N}/u);
+      }
+    }
+  });
+});
+
+// Fix round 2 of issue #68.
+const roundTwoCases: ["de" | "en", string, string][] = [
+  // S1. after "um", "ab" … a price, percentage or measure is no time
+  ["de", "Es ist um 2.50 € teurer.", "Es ist um zwei Euro fünfzig teurer."],
+  ["de", "Es kostet ab 4.50 €.", "Es kostet ab vier Euro fünfzig."],
+  ["de", "Der Preis sinkt um 1.20 Euro.", "Der Preis sinkt um ein Euro zwanzig."],
+  ["de", "Er ist bis 2.30 m hoch.", "Er ist bis zwei Komma dreißig Meter hoch."],
+  ["de", "Es stieg um 2.10 %.", "Es stieg um zwei Komma zehn Prozent."],
+  ["de", "Nach 2.50 Metern.", "Nach zwei Komma fünfzig Metern."],
+  ["de", "Seit 8.15 warte ich.", "Seit acht Uhr fünfzehn warte ich."],
+  // S2. ranges, digit groups, year ranges
+  ["de", "Das kostet 50-1000 Euro.", "Das kostet fünfzig bis eintausend Euro."],
+  ["de", "Für 20-300 Gäste.", "Für zwanzig bis dreihundert Gäste."],
+  ["de", "Es kamen 15-200 Leute.", "Es kamen fünfzehn bis zweihundert Leute."],
+  ["de", "Seiten 12-345 lesen.", "Seiten zwölf bis dreihundertfünfundvierzig lesen."],
+  ["de", "Offen von 8-17 Uhr.", "Offen von acht bis siebzehn Uhr."],
+  ["de", "Zahlen 1-100", "Zahlen eins bis einhundert"],
+  ["de", "Der Krieg ging 1914-18.", "Der Krieg ging neunzehnhundertvierzehn bis achtzehn."],
+  ["de", "Das war 2020-25.", "Das war zweitausendzwanzig bis fünfundzwanzig."],
+  ["de", "Die Jahre 1939-1945.", "Die Jahre neunzehnhundertneununddreißig bis neunzehnhundertfünfundvierzig."],
+  ["de", "Das war 2020-2025.", "Das war zweitausendzwanzig bis zweitausendfünfundzwanzig."],
+  ["en", "From 1990-95.", "From nineteen ninety to ninety-five."],
+  ["en", "It was 1990-1995.", "It was nineteen ninety to nineteen ninety-five."],
+  ["en", "In 2020-2025 we built it.", "In twenty twenty to twenty twenty-five we built it."],
+  ["en", "World War 1914-18.", "World War nineteen fourteen to eighteen."],
+  ["en", "It costs 50-1000 dollars.", "It costs fifty to one thousand dollars."],
+  ["de", "Der Code ist 1-2-3.", "Der Code ist eins, zwei, drei."],
+  ["de", "Der Code ist 05-10.", "Der Code ist null fünf, eins null."],
+  ["de", "Von 7:30-8:15 Uhr", "Von sieben Uhr dreißig bis acht Uhr fünfzehn"],
+  // S3. scores
+  ["de", "Es steht 10-5.", "Es steht zehn zu fünf."],
+  ["de", "Wir spielen 3-0.", "Wir spielen drei zu null."],
+  ["de", "Es steht 2-2.", "Es steht zwei zu zwei."],
+  ["en", "The score was 10-5.", "The score was ten to five."],
+  // S4. English "N." before a lower-case word is no ordinal
+  ["en", "I'll call at 5. ok?", "I'll call at five. ok?"],
+  ["en", "Chapter 3. then", "Chapter three. then"],
+  ["en", "I read 3. and 4.", "I read three. and four."],
+  // S5. fractions
+  ["de", "Es sind 1 1/3 Tassen.", "Es sind eins und ein Drittel Tassen."],
+  ["de", "Nimm 2 3/4 Liter.", "Nimm zwei und drei Viertel Liter."],
+  ["de", "Es sind 2/3.", "Es sind zwei Drittel."],
+  ["de", "Es sind 1/12.", "Es sind ein Zwölftel."],
+  ["de", "Es sind 5/13.", "Es sind fünf durch dreizehn."],
+  ["en", "Take 1 1/3 cups.", "Take one and a third cups."],
+  ["en", "It is 2/3.", "It is two thirds."],
+  ["en", "It is 1/3.", "It is one third."],
+  ["en", "It is 5/13.", "It is five over thirteen."],
+  // M1. subscript and superscript digits
+  ["de", "Wasser ist H₂O.", "Wasser ist H zwei O."],
+  ["de", "CO₂ ist schlecht.", "C O zwei ist schlecht."],
+  ["de", "Das ist x⁴.", "Das ist x hoch vier."],
+  ["de", "Es sind 10⁻³ Meter.", "Es sind zehn hoch minus drei Meter."],
+  ["en", "CO₂ levels rise.", "C O two levels rise."],
+  ["en", "It is x⁴.", "It is x to the power of four."],
+  ["en", "It is 10⁻³.", "It is ten to the power of minus three."],
+  // M2. "am" after a number is a time only where it can be one
+  ["en", "He is 5 am I right?", "He is five am I right?"],
+  ["en", "Yes, I'm 30 am I old?", "Yes, I'm thirty am I old?"],
+  ["en", "It starts at 7 am.", "It starts at seven a.m."],
+  ["en", "It starts at 7:30 AM.", "It starts at seven thirty a.m."],
+  // M3. list markers with a bracket
+  ["de", "1.) Milch", "Eins: Milch."],
+  ["de", "1) Milch", "Eins: Milch."],
+  ["en", "2) Eggs", "Two: Eggs."],
+  // M4. US dollars
+  ["de", "Das kostet US$ 20.", "Das kostet zwanzig US-Dollar."],
+  ["en", "It costs US$ 20.", "It costs twenty US dollars."],
+];
+
+describe("prepareForSpeech: numbers, fix round 2", () => {
+  test.each(roundTwoCases)("%s %j", (lang, text, expected) => {
+    expect(prepareForSpeech(text, lang)).toBe(expected);
+  });
+
+  test("no digit of any script reaches the voice", () => {
+    for (const [lang, text] of roundTwoCases) {
+      for (const other of [lang, lang === "de" ? "en" : "de"] as const) {
+        expect(prepareForSpeech(text, other)).not.toMatch(/\p{N}/u);
+      }
+    }
   });
 });
 
@@ -463,13 +934,13 @@ describe("sentenceLanguage", () => {
 
 describe("found in review", () => {
   test("a time rule does not fire inside a date or a time with seconds", () => {
-    expect(prepareForSpeech("12.6.26 und 7.30 Uhr", "de")).toBe("12. Juni 26 und 7 Uhr 30");
-    expect(prepareForSpeech("Um 7:30:15 Uhr", "de")).toBe("Um 7:30:15 Uhr");
+    expect(prepareForSpeech("12.6.26 und 7.30 Uhr", "de")).toBe("Zwölfter Juni sechsundzwanzig und sieben Uhr dreißig");
+    expect(prepareForSpeech("Um 7:30:15 Uhr", "de")).toBe("Um sieben Uhr dreißig und fünfzehn Sekunden");
   });
 
   test("a range that ends on a whole hour is spoken too", () => {
-    expect(prepareForSpeech("zwischen 7:30 und 8 Uhr", "de")).toBe("zwischen 7 Uhr 30 und 8 Uhr");
-    expect(prepareForSpeech("7:30 bis 8 Uhr", "de")).toBe("7 Uhr 30 bis 8 Uhr");
+    expect(prepareForSpeech("zwischen 7:30 und 8 Uhr", "de")).toBe("zwischen sieben Uhr dreißig und acht Uhr");
+    expect(prepareForSpeech("7:30 bis 8 Uhr", "de")).toBe("sieben Uhr dreißig bis acht Uhr");
   });
 
   test("borrowed English words do not make a German sentence English", () => {

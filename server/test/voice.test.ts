@@ -246,7 +246,7 @@ test("a spoken turn: transcript, voice message, sentences to the worker, audio t
   expect(await d.next("state")).toEqual({ type: "state", state: "thinking" });
   await until(() => sent(w, "speak.end").length === 1);
   expect(sent(w, "speak")).toEqual([
-    { type: "speak", response, segment: 0, text: "Um 7 Uhr 30 kommt Ben.", lang: "de" },
+    { type: "speak", response, segment: 0, text: "Um sieben Uhr dreißig kommt Ben.", lang: "de" },
     { type: "speak", response, segment: 1, text: "Danach gibt es Kuchen!", lang: "de" },
   ]);
   const texts = d.log.filter((m) => m.type === "response.text").map((m) => m.text);
