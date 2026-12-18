@@ -30,6 +30,16 @@
           }
         }
       }
+    },
+    "NSMicrophoneUsageDescription": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lumi hears you only while you talk with it."
+          }
+        }
+      }
     }
   },
   "version": "1.0"
