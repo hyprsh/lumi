@@ -207,6 +207,14 @@ test("a cancel during a hanging search ends the reply at once", async () => {
   const events = await stream.rest();
   expect(events.at(-1)?.data.finishReason).toBe("cancelled");
   expect(Date.now() - started).toBeLessThan(1000);
+  // A read still running at the cancel is stored as before; the model is not called again.
+  expect(
+    db
+      .query<{ content: string }, []>("SELECT content FROM messages WHERE role = 'tool'")
+      .all()
+      .map((r) => r.content),
+  ).toEqual(["Cancelled while running. It may have taken effect."]);
+  expect(llm.requests).toHaveLength(1);
 });
 
 test("without a provider there is no web_search tool", async () => {

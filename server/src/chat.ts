@@ -265,9 +265,8 @@ export function createChat(db: Database, options: ChatOptions) {
             if (tools.get(call.function.name)?.writes) current.ended.add("failed");
             continue;
           }
-          const result = await runTool(reply, ctx, call, current);
+          await runTool(reply, ctx, call, current);
           if (signal.aborted) return;
-          current.results.push(result);
         }
         storeRound(reply, current);
         if (current.ended.size > 0) {
@@ -375,17 +374,19 @@ export function createChat(db: Database, options: ChatOptions) {
   }
 
   /**
-   * Runs one tool call and returns its result for the model. Unknown tools and invalid arguments run nothing. A delete,
-   * or a write while untrusted content is in the active context or in earlier results of this round, runs only after
-   * the user confirms. In text chat a write the tool calls safe without asking runs anyway, once per memory and reply;
+   * Runs one tool call and adds its result for the model to the round, in the step in which the call ends: a cancel
+   * right after that step stores the result instead of `Cancelled.`. Unknown tools and invalid arguments run nothing.
+   * A delete, or a write while untrusted content is in the active context or in earlier results of this round, runs
+   * only after the user confirms. In text chat a write the tool calls safe without asking runs anyway, once per memory and reply;
    * voice still asks, since a speaking user may not be looking at the screen.
    */
-  async function runTool(reply: Running, ctx: ToolContext, call: ToolCall, round: Round): Promise<ToolResult> {
+  async function runTool(reply: Running, ctx: ToolContext, call: ToolCall, round: Round): Promise<void> {
     const { name } = call.function;
     const status = (value: string) => publish(reply, "tool", { id: call.id, name, status: value });
-    const fail = (content: string): ToolResult => {
+    const done = (result: ToolResult) => void round.results.push(result);
+    const fail = (content: string) => {
       status("error");
-      return { content, untrusted: false };
+      done({ content, untrusted: false });
     };
     const tool = tools.get(name);
     if (!tool) return fail(`Unknown tool: ${name}`);
@@ -423,7 +424,7 @@ export function createChat(db: Database, options: ChatOptions) {
         // Shown as the user spells it; `summary` itself is compared after the answer.
         const answer = await confirm(reply, call, spell(ctx.user, summary), question);
         // A cancel may have come right after the answer: the reply writes nothing then.
-        if (ctx.signal.aborted) return { content: CANCELLED, untrusted: false };
+        if (ctx.signal.aborted) return done({ content: CANCELLED, untrusted: false });
         if (answer === "no" && instead) {
           // The hook runs in this step, so a cancel cannot interrupt it.
           output = instead(ctx, args);
@@ -432,7 +433,7 @@ export function createChat(db: Database, options: ChatOptions) {
           status("declined");
           round.ended.add("declined");
           // An unanswered question is not a decision.
-          return { content: answer === "none" ? NO_ANSWER : DECLINED, untrusted: false };
+          return done({ content: answer === "none" ? NO_ANSWER : DECLINED, untrusted: false });
         } else if (tool.summary(args, ctx) !== summary || tool.state?.(args, ctx) !== state) {
           // The yes was for what the user saw. If that changed meanwhile, the call does not run.
           round.ended.add("failed");
@@ -443,7 +444,9 @@ export function createChat(db: Database, options: ChatOptions) {
         status("running");
         round.running = true;
         try {
-          output = await tool.run(ctx, args);
+          // A tool that returns at once is not awaited, so no cancel fits between its write and its result.
+          const value = tool.run(ctx, args);
+          output = value instanceof Promise ? await value : value;
         } finally {
           round.running = false;
         }
@@ -455,21 +458,21 @@ export function createChat(db: Database, options: ChatOptions) {
         unasked.set(ctx.conversationId, ids);
       }
       const result = typeof output === "string" ? { content: output } : output;
-      return {
+      done({
         content: result.content,
         untrusted: (tool.external ?? false) || (result.untrusted ?? false),
         memoryIds: result.memoryIds,
         urls: result.urls,
-      };
+      });
     } catch (error) {
       // The arguments may hold private text, so they are never logged.
       console.error(`reply ${reply.id} tool ${name} failed: ${error instanceof Error ? error.message : "unknown"}`);
       status("error");
       if (tool.writes) round.ended.add("failed");
-      return {
+      done({
         content: `Tool failed. ${error instanceof Error ? error.message : ""}`.trim(),
         untrusted: tool.external ?? false,
-      };
+      });
     }
   }
 
