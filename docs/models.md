@@ -124,7 +124,7 @@ Measured on the host on 2026-12-18. Word errors on four sets of invented sentenc
 - `mlx-community/pocket-tts` is English only. Use Kyutai's own Python package for German. Its voice files are pinned to a revision; download `languages/<model>/embeddings/` of that revision once, then it runs offline.
 - Gradium Phonon 40M German is gated and **non-commercial** (CC BY-NC), so it is out.
 
-**Voices:** 27 built-in voices, each usable with every language model. Which voice Lumi uses is the owner's decision. Licenses, from [kyutai/tts-voices](https://huggingface.co/kyutai/tts-voices):
+**Voices:** 27 built-in voices, each usable with every language model. The owner chose `eve` for German (with the `german` model) and English on 2026-12-18; it is the worker's default voice. Licenses, from [kyutai/tts-voices](https://huggingface.co/kyutai/tts-voices):
 
 | License | Voices |
 |---|---|

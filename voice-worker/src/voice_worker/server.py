@@ -18,6 +18,8 @@ from websockets.exceptions import ConnectionClosed
 from voice_worker.audio import float_to_pcm16, pcm16_to_float
 from voice_worker.listener import Listener
 
+DEFAULT_VOICE = "eve"  # the owner's choice; a session may name another
+
 log = logging.getLogger(__name__)
 
 LANGS = ("de", "en")
@@ -131,7 +133,7 @@ class Session:
         speaking = self.worker.speaking
         match message:
             case {"type": "start"} if self.listener is None:
-                voice = message.get("voice", "alba")
+                voice = message.get("voice", DEFAULT_VOICE)
                 if not isinstance(voice, str) or voice not in speaking.voices:
                     return self.send_json(type="error", message=f"unknown voice: {voice}")
                 if message.get("lang") not in (None, *LANGS):

@@ -66,6 +66,20 @@ def test_start_answers_ready_and_rejects_an_unknown_voice():
     asyncio.run(main())
 
 
+def test_start_without_a_voice_uses_the_default_voice():
+    async def main():
+        speaking = FakeSpeaking()
+        async with running(speaking=speaking) as url, connect(url) as ws:
+            await started(ws)
+            await send(ws, "speak", response=1, segment=0, text="eins", lang="de")
+            await send(ws, "speak.end", response=1)
+            while (message := await ws.recv()) != json.dumps({"type": "speak.done", "response": 1}):
+                assert isinstance(message, bytes) or json.loads(message)["type"] == "segment.done"
+        assert speaking.loaded == ["eve"]
+
+    asyncio.run(main())
+
+
 def test_audio_before_start_is_an_error():
     async def main():
         async with running() as url, connect(url) as ws:

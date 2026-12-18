@@ -61,16 +61,18 @@ class FakeSpeaking:
     """24 kHz, one 100 ms chunk per word. With a `gate`, each chunk waits for one release."""
 
     sample_rate = 24000
-    voices = frozenset({"alba", "marius"})
+    voices = frozenset({"alba", "eve", "marius"})
 
     def __init__(self):
         self.gate: threading.Semaphore | None = None
         self.chunks_made = 0
         self.voice_threads: set[str] = set()
         self.broken_voice: str | None = None
+        self.loaded: list[str] = []
 
     def voice(self, name: str) -> str:
         self.voice_threads.add(threading.current_thread().name)
+        self.loaded.append(name)
         if name == self.broken_voice:
             raise RuntimeError(f"cannot load {name}")
         return name

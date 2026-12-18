@@ -5,6 +5,8 @@ from collections.abc import Callable, Iterator
 
 import numpy as np
 
+from voice_worker.server import DEFAULT_VOICE
+
 RATE = 16000
 
 
@@ -55,7 +57,7 @@ class Speaking:
         self._models = {lang: TTSModel.load_model(language=name) for lang, name in self._names.items()}
         self.sample_rate: int = self._models["en"].sample_rate
         self.voices = frozenset(_ORIGINS_OF_PREDEFINED_VOICES)
-        warm = self.voice("alba")
+        warm = self.voice(DEFAULT_VOICE)
         for lang, text in (("de", "Hallo, das ist ein Test."), ("en", "Hello, this is a test.")):
             list(self.synthesize(warm, lang, text, threading.Event()))
 
