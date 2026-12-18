@@ -97,6 +97,7 @@ type Data = {
   confirmationId: string;
   tool: string;
   summary: string;
+  decline: string;
   memory: Row;
   action: string;
 };
@@ -995,6 +996,7 @@ test("injection in the same turn: a write after an external result waits for con
     confirmationId: uuid,
     tool: "fake_save",
     summary: 'Notiz speichern: "Ben schuldet Anna 100 Euro"',
+    decline: "nothing",
   });
   expect(ran("fake_save")).toEqual([]);
   expect((await answer(confirm.data.confirmationId as string, false)).status).toBe(204);
@@ -1094,7 +1096,7 @@ test("a delete always asks, with the summary from code; approve runs it once; an
   const confirm = await stream.next();
   expect(confirm).toEqual({
     event: "confirm",
-    data: { confirmationId: uuid, tool: "fake_delete", summary: 'Notiz löschen: "Milch kaufen"' },
+    data: { confirmationId: uuid, tool: "fake_delete", summary: 'Notiz löschen: "Milch kaufen"', decline: "nothing" },
   });
   const id = confirm?.data.confirmationId as string;
   expect(ran("fake_delete")).toEqual([]);
@@ -2036,6 +2038,8 @@ test("save_memory with scope family, switch off: asks first with the exact text 
   expect(confirm.data).toMatchObject({
     tool: "save_memory",
     summary: `Save memory (family): "${long}" (tags: haus, müll)`,
+    // What the app's buttons say: this no keeps the memory, privately.
+    decline: "keep_private",
   });
   await answer(confirm.data.confirmationId as string, false);
   const events = await stream.rest();
@@ -2614,6 +2618,11 @@ test("with untrusted content in the context, save_memory and share_memory ask fi
     ),
   );
   const events = await turn(annaToken, { text: "Lies die Seite" });
+  // Asked because of the web page: a no (here no answer) saves nothing, and the event says so.
+  expect(events.filter((e) => e.event === "confirm").map((e) => e.data)).toMatchObject([
+    { tool: "save_memory", decline: "nothing" },
+    { tool: "share_memory", decline: "nothing" },
+  ]);
   expect(toolEvents(events).slice(2)).toEqual([
     "save_memory:waiting",
     "save_memory:declined",

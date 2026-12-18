@@ -98,6 +98,8 @@ type Confirmation = {
   id: string;
   call: ToolCall;
   summary: string;
+  /** What a no does: `keep_private` if the tool's `declined` hook then saves the memory for the user alone. */
+  decline: "keep_private" | "nothing";
   /** The spoken question, in `lang`. */
   question?: (lang: "de" | "en") => string;
   answer: (answer: Answer) => void;
@@ -423,7 +425,8 @@ export function createChat(db: Database, options: ChatOptions) {
         const ask = tool.question;
         const question = ask && ((lang: "de" | "en") => ask(args, ctx, lang));
         // Shown as the user spells it; `summary` itself is compared after the answer.
-        const answer = await confirm(reply, call, spell(ctx.user, summary), question);
+        const decline = instead ? "keep_private" : "nothing";
+        const answer = await confirm(reply, call, spell(ctx.user, summary), decline, question);
         // A cancel may have come right after the answer: the reply writes nothing then.
         if (ctx.signal.aborted) return done({ content: CANCELLED, untrusted: false });
         if (answer === "no" && instead) {
@@ -482,6 +485,7 @@ export function createChat(db: Database, options: ChatOptions) {
     reply: Running,
     call: ToolCall,
     summary: string,
+    decline: Confirmation["decline"],
     question: Confirmation["question"],
   ): Promise<Answer> {
     return new Promise((resolve) => {
@@ -491,7 +495,7 @@ export function createChat(db: Database, options: ChatOptions) {
         resolve(approve);
       };
       const timer = setTimeout(() => settle("none"), options.confirmMs);
-      reply.confirmation = { id: crypto.randomUUID(), call, summary, question, answer: settle };
+      reply.confirmation = { id: crypto.randomUUID(), call, summary, decline, question, answer: settle };
       publish(reply, "confirm", confirmEvent(reply.confirmation));
     });
   }
@@ -500,6 +504,7 @@ export function createChat(db: Database, options: ChatOptions) {
     confirmationId: confirmation.id,
     tool: confirmation.call.function.name,
     summary: confirmation.summary,
+    decline: confirmation.decline,
   });
 
   /** `POST /api/confirmations/:id`, and what voice heard. Returns false if it is not the user's or not pending. */

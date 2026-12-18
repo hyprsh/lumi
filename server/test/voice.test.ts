@@ -708,7 +708,12 @@ async function answer(w: FakeWorkerSession, d: Device, response: number, text: s
 
 test("a confirmation is passed on and asked out loud; a spoken yes runs the tool", async () => {
   const { d, w, confirm, response } = await confirming();
-  expect(confirm).toMatchObject({ type: "confirm", tool: "save_memory", confirmationId: expect.any(String) as string });
+  expect(confirm).toMatchObject({
+    type: "confirm",
+    tool: "save_memory",
+    confirmationId: expect.any(String) as string,
+    decline: "keep_private",
+  });
   expect(sent(w, "speak")[1]).toMatchObject({
     text: "Soll ich für die Familie speichern: Der Schornsteinfeger kommt am Montag?",
     lang: "de",

@@ -287,14 +287,14 @@ function createConfirmations() {
       const outcome = confirmOutcome(status);
       if (outcome) close(id, outcome);
     },
-    /** Shows `{ tool, summary }` with Yes and No; `answer(approve)` sends it. */
-    add({ tool, summary }, answer) {
+    /** Shows `{ tool, summary }` with Yes and No, or what the no does; `answer(approve)` sends it. */
+    add({ tool, summary, decline }, answer) {
       const item = addLine("message confirm", `${tool}: ${summary}`);
       const row = el("div", "row");
       const buttons = [];
       for (const [label, approve] of [
         ["Yes", true],
-        ["No", false],
+        [decline === "keep_private" ? "Keep private" : "No", false],
       ]) {
         const button = el("button", "", label);
         button.type = "button";
