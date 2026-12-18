@@ -646,8 +646,8 @@ test("model down: marker unchanged, no request during the pause, extracted after
   const fact = user(c, "Ich jogge jeden Morgen.");
   clock += MINUTE;
   llm.script(503);
-  const lines: string[] = [];
-  const errors = spyOn(console, "error").mockImplementation((...args: unknown[]) => lines.push(args.join(" ")));
+  const all: string[] = [];
+  const errors = spyOn(console, "error").mockImplementation((...args: unknown[]) => all.push(args.join(" ")));
   const extract = extractor();
   try {
     await extract.sweep();
@@ -658,8 +658,10 @@ test("model down: marker unchanged, no request during the pause, extracted after
   } finally {
     errors.mockRestore();
   }
+  // Background work of an earlier test file can log here too (seen once in CI).
+  const lines = all.filter((line) => line.startsWith("extraction "));
   expect(lines).toHaveLength(1);
-  expect(lines[0]).not.toContain("jogge");
+  expect(all.join("\n")).not.toContain("jogge");
   clock += 1;
   llm.script(
     answer([{ action: "add", message: fact, content: "Anna joggt jeden Morgen.", tags: [], sensitive: false }]),
