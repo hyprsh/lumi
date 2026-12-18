@@ -9,6 +9,7 @@ struct LumiApp: App {
     private static func makeDevice() -> DeviceSession {
         #if DEBUG
             if TalkDemo.current != nil { return TalkDemo.device() }
+            if MemoriesDemo.current != nil { return MemoriesDemo.device() }
         #endif
         return DeviceSession(store: KeychainTokenStore(), deviceName: UIDevice.current.name)
     }

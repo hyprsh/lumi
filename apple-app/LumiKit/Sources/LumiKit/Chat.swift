@@ -177,24 +177,39 @@ public enum ChatEvent: Equatable, Sendable {
     }
 }
 
-/// One change of `PATCH /api/memories/:id`.
-public enum MemoryUpdate: Encodable, Sendable {
-    case content(String)
-    case scope(MemoryScope)
+/// The changes of one `PATCH /api/memories/:id`. Fields left `nil` are not sent.
+public struct MemoryUpdate: Encodable, Equatable, Sendable {
+    public var content: String?
+    public var tags: [String]?
+    public var scope: MemoryScope?
     /// Dismisses the suggestion to share it.
-    case dismissSuggestion
+    public var dismissesSuggestion = false
+
+    public init(
+        content: String? = nil, tags: [String]? = nil, scope: MemoryScope? = nil, dismissesSuggestion: Bool = false
+    ) {
+        self.content = content
+        self.tags = tags
+        self.scope = scope
+        self.dismissesSuggestion = dismissesSuggestion
+    }
+
+    public static func content(_ content: String) -> Self { Self(content: content) }
+    public static func scope(_ scope: MemoryScope) -> Self { Self(scope: scope) }
+    public static let dismissSuggestion = Self(dismissesSuggestion: true)
+
+    public var isEmpty: Bool { self == Self() }
 
     private enum Keys: String, CodingKey {
-        case content, scope, suggestedScope
+        case content, tags, scope, suggestedScope
     }
 
     public func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: Keys.self)
-        switch self {
-        case .content(let content): try container.encode(content, forKey: .content)
-        case .scope(let scope): try container.encode(scope, forKey: .scope)
-        case .dismissSuggestion: try container.encodeNil(forKey: .suggestedScope)
-        }
+        try container.encodeIfPresent(content, forKey: .content)
+        try container.encodeIfPresent(tags, forKey: .tags)
+        try container.encodeIfPresent(scope, forKey: .scope)
+        if dismissesSuggestion { try container.encodeNil(forKey: .suggestedScope) }
     }
 }
 

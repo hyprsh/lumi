@@ -92,34 +92,46 @@ struct MainView: View {
 }
 
 struct HomeView: View {
+    @Environment(DeviceSession.self) private var device
+    @State private var path: [Route] = []
+
+    enum Route: Hashable {
+        case memories
+    }
+
     var body: some View {
-        NavigationStack {
-            Placeholder(text: "Your briefing and what’s next will appear here.")
-                .navigationTitle("Home")
-                .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        NavigationLink {
-                            ProfileView()
-                        } label: {
-                            Label("Profile", systemImage: "person.crop.circle")
-                        }
+        NavigationStack(path: $path) {
+            List {
+                Section {
+                    Text("Your briefing and what’s next will appear here.")
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity)
+                        .listRowBackground(Color.clear)
+                }
+                Section {
+                    NavigationLink(value: Route.memories) {
+                        Label("Memories", systemImage: "bookmark.fill")
                     }
                 }
+            }
+            .navigationTitle("Home")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavigationLink {
+                        ProfileView()
+                    } label: {
+                        Label("Profile", systemImage: "person.crop.circle")
+                    }
+                }
+            }
+            // Built when it is opened, not with every update of Home.
+            .navigationDestination(for: Route.self) { _ in
+                MemoriesView(device: device)
+            }
         }
-    }
-}
-
-/// A screen that later issues fill.
-struct Placeholder: View {
-    let text: LocalizedStringKey
-
-    var body: some View {
-        ScrollView {
-            Text(text)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity)
-                .padding()
-        }
+        #if DEBUG
+            .onAppear { if MemoriesDemo.current.map({ $0 != .home }) == true { path = [.memories] } }
+        #endif
     }
 }
