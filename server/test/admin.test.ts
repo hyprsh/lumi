@@ -116,7 +116,8 @@ describe("admin:pair", () => {
   });
 
   test("missing LUMI_URL is an error", () => {
-    const { ok, err } = run("admin-pair", ["Anna"], { LUMI_URL: undefined });
+    // Empty, not absent: Bun fills an absent variable from a local .env file.
+    const { ok, err } = run("admin-pair", ["Anna"], { LUMI_URL: "" });
     expect(ok).toBe(false);
     expect(err).toContain("LUMI_URL is not set");
   });
