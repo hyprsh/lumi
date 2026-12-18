@@ -23,6 +23,8 @@ extension Error {
             String(localized: "Lumi is still answering in this chat. Send again when the answer is there.")
         case APIError.server(_, "changed"):
             String(localized: "This memory has changed since then, so Lumi left it as it is.")
+        case APIError.server(403, _):
+            String(localized: "You’re not allowed to do this.")
         case APIError.server(_, "too_many_attempts"):
             String(localized: "Too many tries. Wait a minute, then try again.")
         case APIError.server(let status, _):

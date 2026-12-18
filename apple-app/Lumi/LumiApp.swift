@@ -12,6 +12,7 @@ struct LumiApp: App {
             if MemoriesDemo.current != nil { return MemoriesDemo.device() }
             if ChatsDemo.isOn { return ChatsDemo.device() }
             if ChatDemo.current != nil { return ChatDemo.device() }
+            if ProfileDemo.current != nil { return ProfileDemo.device() }
         #endif
         return DeviceSession(store: KeychainTokenStore(), deviceName: UIDevice.current.name)
     }

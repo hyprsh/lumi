@@ -168,11 +168,13 @@ function checkLocale(locale?: string, timeZone?: string): string | undefined {
 }
 
 const iso = (ms: number) => new Date(ms).toISOString();
-const deviceJson = (device: Device) => ({
+/** `current` marks the device whose token made the request, so an app can tell itself from the others. */
+const deviceJson = (device: Device, currentId: number) => ({
   id: device.id,
   name: device.name,
   platform: device.platform,
   lastSeenAt: device.lastSeenAt === null ? null : iso(device.lastSeenAt),
+  current: device.id === currentId,
 });
 
 function idParam(text: string | undefined): number {
@@ -338,7 +340,12 @@ export function createHandler(db: Database, options: Options) {
         return Response.json(updateProfile(db, auth.user.id, { ...body, timeZone }));
       },
     ],
-    ["GET", /^\/api\/devices$/, "user", ({ auth }) => Response.json(listDevices(db, auth.user.id).map(deviceJson))],
+    [
+      "GET",
+      /^\/api\/devices$/,
+      "user",
+      ({ auth }) => Response.json(listDevices(db, auth.user.id).map((d) => deviceJson(d, auth.device.id))),
+    ],
     [
       "DELETE",
       /^\/api\/devices\/([^/]+)$/,
@@ -597,7 +604,7 @@ export function createHandler(db: Database, options: Options) {
       ({ auth, params }) => {
         const userId = idParam(params[0]);
         if (!getUser(db, userId)) throw new NotFoundError();
-        return Response.json(adminListDevices(db, auth.user.id, userId).map(deviceJson));
+        return Response.json(adminListDevices(db, auth.user.id, userId).map((d) => deviceJson(d, auth.device.id)));
       },
     ],
     [
