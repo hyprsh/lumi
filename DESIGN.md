@@ -162,7 +162,7 @@ Check every new screen against these rules from the Human Interface Guidelines, 
 | A [tab bar](https://developer.apple.com/design/human-interface-guidelines/tab-bars) is for navigation, not actions | Talk is a place you go to, not a button that starts something |
 | The tab bar stays visible. Only a modal view covers it | Threads, lists and routines keep the tab bar |
 | Tab icons are filled | SF Symbols in their fill variant. Talk is Lumi's face, the template image `TalkFace`, because a waveform read as a recording app |
-| A [pull-down menu](https://developer.apple.com/design/human-interface-guidelines/pull-down-buttons) holds actions and needs about three of them | Profile and Memories are not behind a `…` button |
+| A [pull-down menu](https://developer.apple.com/design/human-interface-guidelines/pull-down-buttons) holds actions and needs about three of them | Profile and Memories are not behind a `…` button. A chat's More menu starts with Delete alone, because a trash button beside the voice button would be tapped by mistake; further chat actions go there |
 | [Color](https://developer.apple.com/design/human-interface-guidelines/color) fills one control per view | Talk, or the one main button of a modal screen. Everything else is plain |
 | Tab labels and content backgrounds don't share a color | Your own chat bubbles are a soft tint, not the accent |
 | Contrast is at least 4.5:1, or 3:1 from 18 pt or in bold ([accessibility](https://developer.apple.com/design/human-interface-guidelines/accessibility)) | See the accent values in Colors |

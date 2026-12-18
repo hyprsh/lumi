@@ -954,6 +954,32 @@ struct ConversationModelTests {
         #expect(model.reply?.phase == .streaming)
     }
 
+    @Test func deletingAChatCallsTheServerOnceAndDropsItsModel() async throws {
+        let server = server([])
+        let models = ConversationModels(device: device(server))
+        let model = models.chat(7)
+        try await models.delete(7)
+        let deletes = requests(server, "/api/conversations/7").filter { $0.httpMethod == "DELETE" }
+        #expect(deletes.count == 1)
+        #expect(models.chat(7) !== model)
+    }
+
+    @Test func aChatThatIsAlreadyGoneCountsAsDeleted() async throws {
+        let server = server([], other: { _ in .response(status: 404, body: #"{"error":{"code":"not_found"}}"#) })
+        let models = ConversationModels(device: device(server))
+        let model = models.chat(7)
+        try await models.delete(7)
+        #expect(models.chat(7) !== model)
+    }
+
+    @Test func aFailedDeleteKeepsTheModel() async throws {
+        let server = server([], other: { _ in .response(status: 500, body: "") })
+        let models = ConversationModels(device: device(server))
+        let model = models.chat(7)
+        await #expect(throws: APIError.self) { try await models.delete(7) }
+        #expect(models.chat(7) === model)
+    }
+
     // MARK: Memory chips
 
     /// A messages page as docs/api.md describes it: the user's message with the full memory it saved, and Lumi's

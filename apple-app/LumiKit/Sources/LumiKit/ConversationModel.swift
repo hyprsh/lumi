@@ -836,6 +836,17 @@ public final class ConversationModels {
         return model
     }
 
+    /// Deletes the conversation on the server, then drops its model. A chat the server no longer knows (404) counts as
+    /// deleted; any other failure keeps the model.
+    public func delete(_ id: Int) async throws {
+        do {
+            try await device.call { try await $0.deleteConversation(id) }
+        } catch APIError.server(404, _) {
+            // Already gone: a second tap, or an answer that was lost.
+        }
+        remove(id)
+    }
+
     /// The chat was deleted: stop listening to it.
     public func remove(_ id: Int) {
         byId.removeValue(forKey: id)?.close()

@@ -8,18 +8,23 @@ struct ChatView: View {
     let title: String?
     /// The message whose reply ran when the chat list loaded.
     let running: String?
+    /// Called after this chat was deleted from its menu; the chat then closes itself.
+    let onDeleted: (Int) -> Void
     @Environment(AppState.self) private var app
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var position = ScrollPosition()
     /// Whether the list shows its end. Only then does it follow a streaming reply.
     @State private var atBottom = true
     @State private var questionOpen = false
+    @State private var pendingDelete: Int?
 
-    init(model: ConversationModel, title: String?, running: String?) {
+    init(model: ConversationModel, title: String?, running: String?, onDeleted: @escaping (Int) -> Void) {
         _model = State(initialValue: model)
         self.title = title
         self.running = running
+        self.onDeleted = onDeleted
     }
 
     var body: some View {
@@ -106,6 +111,23 @@ struct ChatView: View {
                         .accessibilityAddTraits(.isHeader)
                 }
             }
+            // A chat the server does not know yet has nothing to delete.
+            if let id = model.conversationId {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button("Delete Chat", systemImage: "trash", role: .destructive) { pendingDelete = id }
+                    } label: {
+                        Label("More", systemImage: "ellipsis")
+                    }
+                    // On the button's own view: a question on the Menu itself does not open.
+                    .background {
+                        Color.clear.chatDeletion($pendingDelete) { id in
+                            onDeleted(id)
+                            dismiss()
+                        }
+                    }
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     app.talk(in: model.conversationId)
@@ -118,6 +140,12 @@ struct ChatView: View {
             // A kept model's reply may have lost its connection while the app was in the background.
             model.reattach()
             await model.load(running: running)
+            #if DEBUG
+                if ChatDemo.asksToDelete {
+                    try? await Task.sleep(for: .seconds(2))
+                    pendingDelete = model.conversationId
+                }
+            #endif
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { model.reattach() }
