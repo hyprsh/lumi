@@ -33,6 +33,9 @@ const TITLE_LENGTH = 60;
 const MAX_TOOL_ROUNDS = 5;
 const TOOL_LIMIT = "Tool limit reached. Answer with what you have.";
 const DECLINED = "The user declined.";
+// Measured with the real model: after a no it asked again or claimed it had done it anyway, whatever the tool result
+// said. So after a no the server ends the reply itself with this sentence, in the language of the user's profile.
+const LEFT_AS_IS = { de: "Okay, das lasse ich so.", en: "Okay, I've left that as it is." };
 const CANCELLED = "Cancelled.";
 const CANCELLED_RUNNING = "Cancelled while running. It may have taken effect.";
 const CHANGED = "It changed while waiting. Nothing was done.";
@@ -58,7 +61,7 @@ type Subscriber = { send: (event: string, data: unknown) => void; close: () => v
 type Confirmation = { id: string; call: ToolCall; summary: string; answer: (approve: boolean) => void };
 type ToolResult = { content: string; untrusted: boolean; memoryIds?: number[] };
 /** The tool round in progress: the calls the model asked for, the results so far, and whether the next one runs. */
-type Round = { calls: ToolCall[]; results: ToolResult[]; running: boolean };
+type Round = { calls: ToolCall[]; results: ToolResult[]; running: boolean; declined?: boolean };
 /** A reply being generated. It runs independently of any HTTP request. */
 type Running = {
   id: string;
@@ -194,6 +197,24 @@ export function createChat(db: Database, options: ChatOptions) {
           current.results.push(result);
         }
         storeRound(reply, current);
+        if (current.declined) {
+          const text = LEFT_AS_IS[user.locale.startsWith("de") ? "de" : "en"];
+          const delta = reply.text ? `\n\n${text}` : text;
+          reply.text += delta;
+          publish(reply, "delta", { text: delta });
+          const message = appendMessage(
+            db,
+            user.id,
+            reply.conversationId,
+            // Stored as it was streamed, so a resend shows the same text.
+            { role: "assistant", content: delta, responseId: reply.id, untrusted: contextUntrusted(reply) },
+            options.clock(),
+          );
+          finish(reply, "done", { messageId: message.id, finishReason: "stop" });
+          console.log(`${log} declined`);
+          trim(user, reply.conversationId, done.usage, thinking);
+          return;
+        }
       }
     } catch (error) {
       if (signal.aborted) return;
@@ -307,6 +328,7 @@ export function createChat(db: Database, options: ChatOptions) {
         status("waiting");
         if (!(await confirm(reply, call, summary))) {
           status("declined");
+          round.declined = true;
           return { content: DECLINED, untrusted: false };
         }
         // The yes was for what the user saw. If that changed meanwhile, the call does not run.

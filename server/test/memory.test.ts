@@ -2,7 +2,14 @@ import type { Database } from "bun:sqlite";
 import { afterAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { openDatabase } from "../src/db.ts";
 import { EmbedError, embed } from "../src/embed.ts";
-import { MIN_SIMILARITY, createMemories, memoryLine, normalizeTags, searchMemoriesHybrid } from "../src/memory.ts";
+import {
+  BEST_MARGIN,
+  MIN_SIMILARITY,
+  createMemories,
+  memoryLine,
+  normalizeTags,
+  searchMemoriesHybrid,
+} from "../src/memory.ts";
 import { deleteMemoryTool, shareMemory, updateMemoryTool, type ToolContext } from "../src/tools.ts";
 import {
   appendMessage,
@@ -321,10 +328,21 @@ describe("hybrid search", () => {
     const cos = (target: number) => unit(target, Math.sqrt(1 - target * target), 0);
     const below = withVector(anna, "eins", cos(MIN_SIMILARITY - 0.01));
     const above = withVector(anna, "zwei", cos(MIN_SIMILARITY + 0.01));
-    expect(MIN_SIMILARITY).toBe(0.3);
+    expect(MIN_SIMILARITY).toBe(0.66);
     const result = ids(searchMemoriesHybrid(db, anna, "nichts passt", query(unit(1, 0, 0))));
     expect(result).toEqual([above.id]);
     expect(result).not.toContain(below.id);
+  });
+
+  test("only meaning results close to the best one are kept", () => {
+    const cos = (target: number) => unit(target, Math.sqrt(1 - target * target), 0);
+    const best = withVector(anna, "eins", cos(0.8));
+    const close = withVector(anna, "zwei", cos(0.8 - BEST_MARGIN + 0.01));
+    const far = withVector(anna, "drei", cos(0.8 - BEST_MARGIN - 0.01));
+    expect(BEST_MARGIN).toBe(0.05);
+    expect(ids(searchMemoriesHybrid(db, anna, "nichts passt", query(unit(1, 0, 0))))).toEqual([best.id, close.id]);
+    // Found by keyword, a memory stays, however far its meaning is.
+    expect(ids(searchMemoriesHybrid(db, anna, "drei", query(unit(1, 0, 0))))).toContain(far.id);
   });
 
   test("the limit, and no results", () => {

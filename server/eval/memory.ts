@@ -3,7 +3,7 @@
 // query as its user, and prints hit rate at 1 and 5, false hits of the queries that should find nothing, and failures.
 import { openDatabase } from "../src/db.ts";
 import { embed } from "../src/embed.ts";
-import { MIN_SIMILARITY, searchMemoriesHybrid } from "../src/memory.ts";
+import { BEST_MARGIN, MIN_SIMILARITY, searchMemoriesHybrid } from "../src/memory.ts";
 import { createMemory, createUser, setEmbedding } from "../src/store.ts";
 
 type EvalSet = {
@@ -65,7 +65,7 @@ for (const query of set.queries) {
 }
 
 const percent = (n: number) => `${((100 * n) / expected).toFixed(0)}%`;
-console.log(`model ${model}, minimum similarity ${MIN_SIMILARITY}`);
+console.log(`model ${model}, minimum similarity ${MIN_SIMILARITY}, margin to the best ${BEST_MARGIN}`);
 console.log(`hit@1 ${at1}/${expected} (${percent(at1)}), hit@5 ${at5}/${expected} (${percent(at5)})`);
 console.log(`false hits for queries that should find nothing: ${falseHits.length}/${set.queries.length - expected}`);
 for (const line of falseHits) console.log(`  ${line}`);
