@@ -308,9 +308,10 @@ export function createChat(db: Database, options: ChatOptions) {
     const vector = await options.memories.embedQuery(message.content);
     // From here on one synchronous step, so no memory can change between the search and saving the block.
     const skip = memoriesInContext(db, user.id, reply.conversationId, reply.userMessageId);
-    const found = searchMemoriesHybrid(db, user.id, message.content, vector, CONTEXT_MEMORIES + skip.size)
-      .filter((memory) => !skip.has(memory.id))
-      .slice(0, CONTEXT_MEMORIES);
+    const found = searchMemoriesHybrid(db, user.id, message.content, vector, CONTEXT_MEMORIES, {
+      time: { now: message.createdAt, timeZone: user.timeZone },
+      exclude: skip,
+    });
     // The lines before the memories (time, spoken) stay; earlier memory lines of a failed attempt are replaced.
     const head = message.contextBlock.split("\n").filter((line) => !line.startsWith("- #"));
     // The model reads a relative's memory as the user spells it, and answers in that spelling.

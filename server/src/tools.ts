@@ -171,7 +171,10 @@ export const searchMemory = defineTool({
   parameters: z.object({ query: z.string().min(1).describe("What to look for") }),
   writes: false,
   run: async (ctx, { query }) => {
-    const hits = await ctx.memories.search(ctx.user.id, query, CONTEXT_HITS);
+    // Times in the query count from the user's message, like the dates a memory gets.
+    const now = getUserMessage(ctx.db, ctx.user.id, ctx.userMessageId)?.createdAt;
+    const time = now === undefined ? undefined : { now, timeZone: ctx.user.timeZone };
+    const hits = await ctx.memories.search(ctx.user.id, query, CONTEXT_HITS, time);
     if (hits.length === 0) return "No matching memories.";
     return {
       content: hits.map((memory) => memoryLine(memory, ctx.user.timeZone)).join("\n"),

@@ -2,7 +2,8 @@
 // Loads eval/memories.json into an in-memory database, embeds through LUMI_EMBED_URL and LUMI_EMBED_MODEL, runs every
 // query as its user, and prints hit rate at 1 and 5, false hits of the queries that should find nothing, and failures.
 // Then the `context` questions, asked as a family member would: per kind, how many have every needed memory among the
-// 8 that a chat turn puts into the context block, and none that must be absent. A kind passes at 90%.
+// 8 that a chat turn puts into the context block, and none that must be absent. A kind passes at 90%. Every search
+// gets the time leg, as in a chat turn, asked on the day the set states.
 import { openDatabase } from "../src/db.ts";
 import { embed } from "../src/embed.ts";
 import { BEST_MARGIN, MIN_SIMILARITY, searchMemoriesHybrid } from "../src/memory.ts";
@@ -21,12 +22,12 @@ const config = { url: process.env.LUMI_EMBED_URL ?? "http://127.0.0.1:8082/v1", 
 const set = (await Bun.file(new URL("memories.json", import.meta.url)).json()) as EvalSet;
 
 const db = openDatabase(":memory:");
+const timeZone = "Europe/Berlin";
 const users = new Map(
-  set.users.map((name) => [
-    name,
-    createUser(db, { name, role: "member", locale: "de-DE", timeZone: "Europe/Berlin" }).id,
-  ]),
+  set.users.map((name) => [name, createUser(db, { name, role: "member", locale: "de-DE", timeZone }).id]),
 );
+// Every question is asked at 10:00 on the day the set states, so "next week" has the same meaning in every run.
+const asked = { now: Date.parse("2027-01-08T10:00:00+01:00"), timeZone };
 const userId = (name: string) => {
   const id = users.get(name);
   if (id === undefined) throw new Error(`Unknown user ${name}`);
@@ -43,7 +44,8 @@ for (const [i, memory] of set.memories.entries()) {
     db,
     userId(memory.user),
     { ...memory, createdBy: "user" },
-    memory.saved ? Date.parse(memory.saved) : undefined,
+    // Without a day of its own a memory was saved when the set was written, so a run gives the same result on any day.
+    Date.parse(memory.saved ?? "2026-12-18"),
   );
   setEmbedding(db, saved.id, saved.content, model, vectors[i] as Float32Array);
   names.set(saved.id, memory.id);
@@ -56,9 +58,9 @@ const falseHits: string[] = [];
 const failures: string[] = [];
 for (const query of set.queries) {
   const [vector] = await embed(config, [query.query], "query");
-  const found = searchMemoriesHybrid(db, userId(query.user), query.query, vector && { model, vector }, 5).map(
-    (memory) => names.get(memory.id) ?? "?",
-  );
+  const found = searchMemoriesHybrid(db, userId(query.user), query.query, vector && { model, vector }, 5, {
+    time: asked,
+  }).map((memory) => names.get(memory.id) ?? "?");
   if (query.expected === null) {
     if (found.length > 0) falseHits.push(`${query.user}: "${query.query}" → ${found.join(", ")}`);
     continue;
@@ -86,13 +88,9 @@ const PASS = 0.9;
 const kinds = new Map<string, { asked: number; right: number; needed: number; found: number; lines: string[] }>();
 for (const question of set.context) {
   const [vector] = await embed(config, [question.query], "query");
-  const found = searchMemoriesHybrid(
-    db,
-    userId(question.user),
-    question.query,
-    vector && { model, vector },
-    CONTEXT,
-  ).map((memory) => names.get(memory.id) ?? "?");
+  const found = searchMemoriesHybrid(db, userId(question.user), question.query, vector && { model, vector }, CONTEXT, {
+    time: asked,
+  }).map((memory) => names.get(memory.id) ?? "?");
   const missing = question.needs.filter((id) => !found.includes(id));
   const unwanted = question.needs.length === 0 ? found : (question.absent ?? []).filter((id) => found.includes(id));
   const kind = kinds.get(question.kind) ?? { asked: 0, right: 0, needed: 0, found: 0, lines: [] };

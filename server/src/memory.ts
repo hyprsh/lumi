@@ -1,7 +1,9 @@
-// Memory search by keyword and meaning, and the queue that embeds memories. See docs/memory.md#retrieval.
+// Memory search by keyword, meaning and time, and the queue that embeds memories. See docs/memory.md#retrieval.
 import type { Database } from "bun:sqlite";
+import { DAY, localDay, namedDates, questionRanges, type DayRange } from "./dates.ts";
 import { EmbedError, embed, type EmbedConfig } from "./embed.ts";
 import {
+  datedMemories,
   getMemories,
   getUser,
   nextUnembedded,
@@ -23,6 +25,8 @@ const CANDIDATES = 30;
 const RRF_K = 60;
 
 export type QueryVector = { model: string; vector: Float32Array };
+/** When the question was asked, for a search by the time it names. */
+export type SearchTime = { now: number; timeZone: string };
 
 /** Cosine similarity of two normalized vectors. Its own function: written inline it was ten times slower. */
 export function dot(a: Float32Array, b: Float32Array): number {
@@ -31,9 +35,74 @@ export function dot(a: Float32Array, b: Float32Array): number {
   return sum;
 }
 
+// The dates of a memory's text, kept per database while its text, its day of saving and the time zone stay. Only
+// numbers, no text; bounded, so the entry of a deleted memory leaves with the oldest.
+type Parsed = { key: string; saved: number; dates: DayRange[] };
+const parsed = new WeakMap<Database, Map<number, Parsed>>();
+const PARSED_MAX = 20_000;
+function datesOf(db: Database, memory: Memory, timeZone: string): Parsed {
+  let cache = parsed.get(db);
+  if (!cache) parsed.set(db, (cache = new Map<number, Parsed>()));
+  const key = `${Bun.hash(memory.content)} ${memory.updatedAt} ${timeZone}`;
+  const known = cache.get(memory.id);
+  if (known?.key === key) return known;
+  const saved = localDay(memory.updatedAt, timeZone);
+  const entry = { key, saved, dates: namedDates(memory.content, saved) };
+  cache.delete(memory.id);
+  cache.set(memory.id, entry);
+  if (cache.size > PARSED_MAX) cache.delete(cache.keys().next().value as number);
+  return entry;
+}
+
+/**
+ * Visible memories whose text names a date in a range of the question, or saved in one whose `saved` is set (see
+ * `questionRanges`). By the first range they fall in; a range to come or running lists the earliest day first, one
+ * that has ended the newest first. Empty if the question names no time.
+ */
+function inTime(db: Database, userId: number, query: string, time: SearchTime): Memory[] {
+  const ranges = questionRanges(query, time);
+  if (ranges.length === 0) return [];
+  const today = localDay(time.now, time.timeZone);
+  // A day wider on both sides, for the time zone; the exact day is checked below.
+  let from = Infinity;
+  let to = -Infinity;
+  for (const range of ranges.filter((range) => range.saved)) {
+    from = Math.min(from, (range.from - 1) * DAY);
+    to = Math.max(to, (range.to + 2) * DAY);
+  }
+  const hits: { memory: Memory; range: number; day: number }[] = [];
+  for (const memory of datedMemories(db, userId, from, to)) {
+    const { saved, dates } = datesOf(db, memory, time.timeZone);
+    for (const [index, range] of ranges.entries()) {
+      const past = range.to < today;
+      let day: number | undefined;
+      const take = (at: number) => {
+        if (day === undefined || (past ? at > day : at < day)) day = at;
+      };
+      for (const date of dates)
+        if (date.from <= range.to && date.to >= range.from)
+          take(past ? Math.min(date.to, range.to) : Math.max(date.from, range.from));
+      if (range.saved && saved >= range.from && saved <= range.to) take(saved);
+      if (day !== undefined) {
+        hits.push({ memory, range: index, day: past ? -day : day });
+        break;
+      }
+    }
+  }
+  return hits
+    .sort(
+      (a, b) =>
+        a.range - b.range || a.day - b.day || b.memory.updatedAt - a.memory.updatedAt || b.memory.id - a.memory.id,
+    )
+    .map((hit) => hit.memory);
+}
+
 /**
  * The best visible memories for `query`: keyword hits and meaning hits combined with reciprocal rank fusion, newer
- * first on equal scores. Without a query vector, keyword hits only. May be empty.
+ * first on equal scores. Without a query vector, no meaning hits. With `time`, a third list: the memories of the
+ * time the query names (see `inTime`), those of the other two first; those it alone found fill the places the other two
+ * leave empty and take at most half of the rest.
+ * `exclude` leaves memories out before the list is cut. May be empty.
  */
 export function searchMemoriesHybrid(
   db: Database,
@@ -41,6 +110,7 @@ export function searchMemoriesHybrid(
   query: string,
   queryVector: QueryVector | undefined,
   limit = 10,
+  options: { time?: SearchTime; exclude?: ReadonlySet<number> } = {},
 ): Memory[] {
   const keyword = searchMemories(db, userId, query, CANDIDATES);
   const meaning: { id: number; similarity: number }[] = [];
@@ -62,8 +132,25 @@ export function searchMemoriesHybrid(
   const byId = new Map(keyword.map((memory) => [memory.id, memory]));
   const missing = meaning.map((hit) => hit.id).filter((id) => !byId.has(id));
   for (const memory of getMemories(db, userId, missing)) byId.set(memory.id, memory);
-  return [...byId.values()]
+  const others = new Map(scores);
+  if (options.time) {
+    const hits = inTime(db, userId, query, options.time);
+    const found = hits
+      .filter((memory) => others.has(memory.id))
+      .sort((a, b) => (others.get(b.id) ?? 0) - (others.get(a.id) ?? 0));
+    const alone = hits.filter((memory) => !others.has(memory.id));
+    [...found, ...alone].slice(0, CANDIDATES).forEach((memory, rank) => {
+      add(memory.id, rank);
+      byId.set(memory.id, memory);
+    });
+  }
+  const kept = [...byId.values()].filter((memory) => !options.exclude?.has(memory.id));
+  // A week or a month may hold many memories: those found by time alone fill the places the other legs leave empty,
+  // and take at most half of the rest, so the other legs' best hits stay.
+  let timeOnly = Math.max(Math.ceil(limit / 2), limit - kept.filter((memory) => others.has(memory.id)).length);
+  return kept
     .sort((a, b) => (scores.get(b.id) ?? 0) - (scores.get(a.id) ?? 0) || b.updatedAt - a.updatedAt || b.id - a.id)
+    .filter((memory) => others.has(memory.id) || timeOnly-- > 0)
     .slice(0, limit);
 }
 
@@ -102,7 +189,7 @@ export type MemoryOptions = {
   retryMs?: number;
   /** The query embedding sits in front of every chat turn, so it may take only this long. */
   queryTimeoutMs?: number;
-  /** After the query embedding failed, searches use keywords only for this long. */
+  /** After the query embedding failed, searches use keywords and time only for this long. */
   queryPauseMs?: number;
 };
 
@@ -152,7 +239,7 @@ export function createMemories(db: Database, config: EmbedConfig, options: Memor
     pump().catch((error: unknown) => console.error(error));
   }
 
-  /** The query's vector, or undefined if the embedding server failed lately: the search then uses keywords only. */
+  /** The query's vector, or undefined if the embedding server failed lately: the search then uses keywords and time only. */
   async function embedQuery(query: string): Promise<QueryVector | undefined> {
     if (performance.now() < queryPausedUntil) return undefined;
     try {
@@ -167,8 +254,8 @@ export function createMemories(db: Database, config: EmbedConfig, options: Memor
   }
 
   /** Hybrid search with the query embedded. */
-  async function search(userId: number, query: string, limit: number): Promise<Memory[]> {
-    return searchMemoriesHybrid(db, userId, query, await embedQuery(query), limit);
+  async function search(userId: number, query: string, limit: number, time?: SearchTime): Promise<Memory[]> {
+    return searchMemoriesHybrid(db, userId, query, await embedQuery(query), limit, { time });
   }
 
   return { wake, embedQuery, search, stop: () => clearTimeout(retry) };
