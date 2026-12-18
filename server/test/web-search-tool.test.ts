@@ -5,7 +5,15 @@ import { createPairingCode, pairDevice } from "../src/auth.ts";
 import { openDatabase } from "../src/db.ts";
 import type { Options } from "../src/routes.ts";
 import { startServer } from "../src/server.ts";
-import { createMemory, createUser, deleteMemory, linkMemories, markShown, updateMemory } from "../src/store.ts";
+import {
+  createConversation,
+  createMemory,
+  createUser,
+  deleteMemory,
+  linkMemories,
+  markShown,
+  updateMemory,
+} from "../src/store.ts";
 import { defaultTools, defineTool } from "../src/tools.ts";
 import type { SearchProvider, SearchResult } from "../src/web-search.ts";
 import { startFakeEmbed } from "./fake-embed.ts";
@@ -465,6 +473,26 @@ test("the shown text grows only when a later showing differs", async () => {
   await turn("Wieder der Alltag", undefined, conversationId);
   expect(rows("SELECT count(*) AS n FROM conversation_memories")).toEqual([{ n: 1 }]);
   expect(String(shown()).split("\n")).toHaveLength(2);
+});
+
+test("a memory the user can no longer see is not recorded as shown", async () => {
+  const ben = createUser(db, { name: "Ben", role: "member", locale: "de-DE", timeZone: "Europe/Berlin" }).id;
+  const memory = createMemory(db, ben, {
+    scope: "family",
+    content: "Ben mag Obst.",
+    createdBy: "user",
+    sensitive: true,
+  });
+  llm.script(reply("ok"));
+  const { conversationId } = await turn("Hallo");
+  // Found by a search while it was the family's; private with new words before the round is stored.
+  updateMemory(db, ben, memory.id, { scope: "user", content: "Ben mag heimlich Geheimbirnen." });
+  markShown(db, conversationId, [memory.id]);
+  expect(rows("SELECT shown FROM conversation_memories")).toEqual([]);
+  // The owner's own conversation still records it.
+  const own = createConversation(db, ben, "x", 1).id;
+  markShown(db, own, [memory.id]);
+  expect(rows("SELECT shown FROM conversation_memories")).toEqual([{ shown: "Ben mag heimlich Geheimbirnen." }]);
 });
 
 test("limit: a deleted memory no longer asks", async () => {

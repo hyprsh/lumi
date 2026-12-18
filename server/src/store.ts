@@ -700,16 +700,19 @@ export function linkMemories(db: Database, messageId: number, memoryIds: number[
 
 /**
  * Records that the conversation showed these memories, with their current text and tags as one line, added only if
- * that line is new; skips memories deleted meanwhile. Kept through edits and retags; gone with the memory or the
+ * that line is new; skips memories deleted meanwhile and those its user can no longer see (made private by a relative
+ * since the search found them: their new text was never shown). Kept through edits and retags; gone with the memory or the
  * conversation.
  */
 export function markShown(db: Database, conversationId: number, memoryIds: number[]) {
   for (const memoryId of new Set(memoryIds)) {
     db.query(
       `INSERT INTO conversation_memories (conversation_id, memory_id, shown)
-       SELECT ?, m.id, replace(m.content, char(10), ' ')
+       SELECT ?1, m.id, replace(m.content, char(10), ' ')
          || coalesce(' ' || (SELECT group_concat(tag, ' ') FROM (SELECT tag FROM memory_tags WHERE memory_id = m.id ORDER BY tag)), '')
-       FROM memories m WHERE m.id = ?
+       FROM memories m
+       WHERE m.id = ?2
+         AND (m.scope = 'family' OR m.owner_user_id = (SELECT user_id FROM conversations WHERE id = ?1))
        ON CONFLICT (conversation_id, memory_id) DO UPDATE SET shown = shown || char(10) || excluded.shown
        WHERE instr(char(10) || shown || char(10), char(10) || excluded.shown || char(10)) = 0`,
     ).run(conversationId, memoryId);
