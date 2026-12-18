@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import type { ToolCall } from "./llm.ts";
 import { buildSearchQuery } from "./search.ts";
 
 // Every function below that touches user data takes the authenticated userId and filters on it in SQL.
@@ -39,6 +40,11 @@ export type NewMessage = {
   contextBlock?: string;
   responseId?: string;
   interrupted?: boolean;
+  /** On an assistant message that asked for tools. */
+  toolCalls?: ToolCall[];
+  /** On a tool result. */
+  toolCallId?: string;
+  untrusted?: boolean;
 };
 export type Memory = {
   id: number;
@@ -138,11 +144,25 @@ export function appendMessage(
     const row = db
       .query<
         { id: number },
-        [number, string, string, string, string | null, string | null, string | null, string | null, number, number]
+        [
+          number,
+          string,
+          string,
+          string,
+          string | null,
+          string | null,
+          string | null,
+          string | null,
+          string | null,
+          string | null,
+          number,
+          number,
+          number,
+        ]
       >(
         `INSERT INTO messages (conversation_id, role, modality, content, lang, client_message_id, context_block,
-           response_id, interrupted, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+           response_id, tool_calls, tool_call_id, untrusted, interrupted, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
       )
       .get(
         conversationId,
@@ -153,6 +173,9 @@ export function appendMessage(
         message.clientMessageId ?? null,
         message.contextBlock ?? null,
         message.responseId ?? null,
+        message.toolCalls ? JSON.stringify(message.toolCalls) : null,
+        message.toolCallId ?? null,
+        message.untrusted ? 1 : 0,
         message.interrupted ? 1 : 0,
         now,
       );
@@ -186,7 +209,10 @@ export function deleteConversation(db: Database, userId: number, id: number): bo
 
 export type MessageItem = Pick<Message, "id" | "role" | "modality" | "content" | "createdAt"> & { interrupted: number };
 
-/** User and assistant messages with `id < before`, at most `limit` of the newest, returned oldest first. */
+/**
+ * User and assistant messages with `id < before`, at most `limit` of the newest, returned oldest first.
+ * Assistant messages without text (they only asked for tools, or were cancelled before any) are left out.
+ */
 export function listMessagePage(
   db: Database,
   userId: number,
@@ -199,7 +225,8 @@ export function listMessagePage(
       `SELECT * FROM (
          SELECT m.id, m.role, m.modality, m.content, m.interrupted, m.created_at AS createdAt
          FROM messages m JOIN conversations c ON c.id = m.conversation_id
-         WHERE m.conversation_id = ? AND c.user_id = ? AND m.role IN ('user', 'assistant') AND (? IS NULL OR m.id < ?)
+         WHERE m.conversation_id = ? AND c.user_id = ? AND m.role IN ('user', 'assistant')
+           AND (m.role = 'user' OR m.content != '') AND (? IS NULL OR m.id < ?)
          ORDER BY m.id DESC LIMIT ?
        ) ORDER BY id`,
     )
@@ -222,7 +249,10 @@ export function findMessageByClientId(
   );
 }
 
-/** The stored assistant reply to a user message: the first assistant message after it, before the next user message. */
+/**
+ * The stored reply to a user message: its final assistant message (one without tool calls) after it, before the next
+ * user message. `content` is the text of all the reply's assistant messages, as it was streamed.
+ */
 export function findReply(
   db: Database,
   userId: number,
@@ -231,9 +261,14 @@ export function findReply(
   return (
     db
       .query<{ id: number; content: string; interrupted: number; responseId: string | null }, [number, number]>(
-        `SELECT r.id, r.content, r.interrupted, r.response_id AS responseId FROM messages u
+        `SELECT r.id, r.interrupted, r.response_id AS responseId,
+           (SELECT group_concat(a.content, '' ORDER BY a.id) FROM messages a
+            WHERE a.conversation_id = r.conversation_id AND a.role = 'assistant' AND a.response_id = r.response_id
+           ) AS content
+         FROM messages u
          JOIN conversations c ON c.id = u.conversation_id AND c.user_id = ?
          JOIN messages r ON r.conversation_id = u.conversation_id AND r.id > u.id AND r.role = 'assistant'
+           AND r.tool_calls IS NULL
          WHERE u.id = ? AND NOT EXISTS (
            SELECT 1 FROM messages n WHERE n.conversation_id = u.conversation_id AND n.role = 'user'
              AND n.id > u.id AND n.id < r.id)
@@ -243,14 +278,15 @@ export function findReply(
   );
 }
 
-/** True if the message is the newest of its conversation. False if it is not the user's. */
-export function isNewestMessage(db: Database, userId: number, messageId: number): boolean {
+/** True if no user message came after it in its conversation. False if it is not the user's. */
+export function isNewestUserMessage(db: Database, userId: number, messageId: number): boolean {
   return (
     db
       .query(
         `SELECT 1 FROM messages m JOIN conversations c ON c.id = m.conversation_id
          WHERE m.id = ? AND c.user_id = ?
-           AND NOT EXISTS (SELECT 1 FROM messages n WHERE n.conversation_id = m.conversation_id AND n.id > m.id)`,
+           AND NOT EXISTS (
+             SELECT 1 FROM messages n WHERE n.conversation_id = m.conversation_id AND n.id > m.id AND n.role = 'user')`,
       )
       .get(messageId, userId) !== null
   );
@@ -276,41 +312,93 @@ export function setContextStart(db: Database, userId: number, conversationId: nu
   );
 }
 
-export type ContextMessage = { id: number; role: "user" | "assistant"; content: string; contextBlock: string | null };
+export type ContextMessage = {
+  id: number;
+  role: "user" | "assistant" | "tool";
+  content: string;
+  contextBlock: string | null;
+  toolCalls: ToolCall[] | null;
+  toolCallId: string | null;
+  untrusted: boolean;
+};
 
-/** User and assistant messages from the conversation's context start on (all if none), oldest first. */
+/** All messages from the conversation's context start on (all if none), oldest first. */
 export function activeContext(db: Database, userId: number, conversationId: number): ContextMessage[] {
   return db
-    .query<ContextMessage, [number, number]>(
-      `SELECT m.id, m.role, m.content, m.context_block AS contextBlock
+    .query<
+      Omit<ContextMessage, "toolCalls" | "untrusted"> & { toolCalls: string | null; untrusted: number },
+      [number, number]
+    >(
+      `SELECT m.id, m.role, m.content, m.context_block AS contextBlock, m.tool_calls AS toolCalls,
+         m.tool_call_id AS toolCallId, m.untrusted
        FROM messages m JOIN conversations c ON c.id = m.conversation_id
-       WHERE m.conversation_id = ? AND c.user_id = ? AND m.role IN ('user', 'assistant')
-         AND m.id >= coalesce(c.context_start_message_id, 0)
+       WHERE m.conversation_id = ? AND c.user_id = ? AND m.id >= coalesce(c.context_start_message_id, 0)
        ORDER BY m.id`,
     )
-    .all(conversationId, userId);
+    .all(conversationId, userId)
+    .map((row) => ({
+      ...row,
+      toolCalls: row.toolCalls === null ? null : (JSON.parse(row.toolCalls) as ToolCall[]),
+      untrusted: row.untrusted === 1,
+    }));
 }
 
+/** Tool rounds already stored for a user message, by any attempt to answer it. */
+export function countToolRounds(db: Database, userId: number, userMessageId: number): number {
+  return (
+    db
+      .query<{ n: number }, [number, number]>(
+        `SELECT count(*) AS n FROM messages u
+         JOIN conversations c ON c.id = u.conversation_id AND c.user_id = ?
+         JOIN messages r ON r.conversation_id = u.conversation_id AND r.id > u.id AND r.role = 'assistant'
+           AND r.tool_calls IS NOT NULL
+         WHERE u.id = ? AND NOT EXISTS (
+           SELECT 1 FROM messages n WHERE n.conversation_id = u.conversation_id AND n.role = 'user'
+             AND n.id > u.id AND n.id < r.id)`,
+      )
+      .get(userId, userMessageId)?.n ?? 0
+  );
+}
+
+/** True if the active context holds content from outside the house, or text written while it was there. */
+export function hasUntrustedContext(db: Database, userId: number, conversationId: number): boolean {
+  return (
+    db
+      .query(
+        `SELECT 1 FROM messages m JOIN conversations c ON c.id = m.conversation_id
+         WHERE m.conversation_id = ? AND c.user_id = ? AND m.untrusted = 1
+           AND m.id >= coalesce(c.context_start_message_id, 0)
+         LIMIT 1`,
+      )
+      .get(conversationId, userId) !== null
+  );
+}
+
+/** A search hit. `untrusted` marks an answer written while content from outside was in its context. */
+export type MessageHit = Message & { untrusted: boolean };
+
 /** Keyword search over the user's own user and assistant messages. */
-export function searchMessages(db: Database, userId: number, input: string, limit = 10): Message[] {
+export function searchMessages(db: Database, userId: number, input: string, limit = 10): MessageHit[] {
   const query = buildSearchQuery(input);
   if (query.kind === "none") return [];
-  if (query.kind === "like") {
-    return db
-      .query<Message, [number, string, number]>(
-        `SELECT ${MESSAGE_COLUMNS} FROM messages m JOIN conversations c ON c.id = m.conversation_id
-         WHERE c.user_id = ? AND m.role IN ('user', 'assistant') AND m.content LIKE ? ESCAPE '\\'
-         ORDER BY m.id DESC LIMIT ?`,
-      )
-      .all(userId, query.pattern, limit);
-  }
-  return db
-    .query<Message, [string, number, number]>(
-      `SELECT ${MESSAGE_COLUMNS} FROM messages_fts JOIN messages m ON m.id = messages_fts.rowid
-       JOIN conversations c ON c.id = m.conversation_id
-       WHERE messages_fts MATCH ? AND c.user_id = ? ORDER BY messages_fts.rank, m.id DESC LIMIT ?`,
-    )
-    .all(query.match, userId, limit);
+  type Row = Message & { untrusted: number };
+  const rows =
+    query.kind === "like"
+      ? db
+          .query<Row, [number, string, number]>(
+            `SELECT ${MESSAGE_COLUMNS}, m.untrusted FROM messages m JOIN conversations c ON c.id = m.conversation_id
+             WHERE c.user_id = ? AND m.role IN ('user', 'assistant') AND m.content LIKE ? ESCAPE '\\'
+             ORDER BY m.id DESC LIMIT ?`,
+          )
+          .all(userId, query.pattern, limit)
+      : db
+          .query<Row, [string, number, number]>(
+            `SELECT ${MESSAGE_COLUMNS}, m.untrusted FROM messages_fts JOIN messages m ON m.id = messages_fts.rowid
+             JOIN conversations c ON c.id = m.conversation_id
+             WHERE messages_fts MATCH ? AND c.user_id = ? ORDER BY messages_fts.rank, m.id DESC LIMIT ?`,
+          )
+          .all(query.match, userId, limit);
+  return rows.map((row) => ({ ...row, untrusted: row.untrusted === 1 }));
 }
 
 function setTags(db: Database, memoryId: number, tags: string[]) {

@@ -1,37 +1,63 @@
 import type { Database } from "bun:sqlite";
+import { z } from "zod";
 import { RuleError, onRevoke } from "./auth.ts";
-import { LlmError, streamChat, type LlmConfig, type LlmEvent, type Usage } from "./llm.ts";
-import { buildPrompt, contextBlock, renderMessage } from "./prompt.ts";
+import { LlmError, streamChat, type LlmConfig, type LlmEvent, type ToolCall, type Usage } from "./llm.ts";
+import { buildPrompt, contextBlock, renderMessages } from "./prompt.ts";
 import {
   NotFoundError,
   activeContext,
   appendMessage,
+  countToolRounds,
   createConversation,
   deleteConversation,
   findMessageByClientId,
   findReply,
   getConversation,
-  isNewestMessage,
+  hasUntrustedContext,
+  isNewestUserMessage,
   lastMessageAt,
   setContextStart,
   type User,
 } from "./store.ts";
+import { toolSpec, type Tool, type ToolContext, type ToolOutput } from "./tools.ts";
 
 const IDLE_MS = 30 * 60_000;
 const MAX_TOKENS = 8192;
 const TITLE_LENGTH = 60;
+const MAX_TOOL_ROUNDS = 5;
+const TOOL_LIMIT = "Tool limit reached. Answer with what you have.";
+const DECLINED = "The user declined.";
+const CANCELLED = "Cancelled.";
+const CANCELLED_RUNNING = "Cancelled while running. It may have taken effect.";
 
-export type ChatOptions = { clock: () => number; llm: LlmConfig; keepaliveMs: number; contextLimit: number };
+export type ChatOptions = {
+  clock: () => number;
+  llm: LlmConfig;
+  keepaliveMs: number;
+  contextLimit: number;
+  tools: Tool[];
+  /** How long a confirmation waits for an answer before it counts as declined. */
+  confirmMs: number;
+};
 export type ChatRequest = { conversationId?: number; clientMessageId: string; text: string; thinking?: boolean };
 
 type Subscriber = { send: (event: string, data: unknown) => void; close: () => void };
+type Confirmation = { id: string; call: ToolCall; summary: string; answer: (approve: boolean) => void };
+type ToolResult = { content: string; untrusted: boolean };
+/** The tool round in progress: the calls the model asked for, the results so far, and whether the next one runs. */
+type Round = { calls: ToolCall[]; results: ToolResult[]; running: boolean };
 /** A reply being generated. It runs independently of any HTTP request. */
 type Running = {
   id: string;
   userId: number;
   conversationId: number;
   userMessageId: number;
+  /** All text streamed so far, for clients that attach late. */
   text: string;
+  /** Text of the current model call, not stored yet. */
+  pending: string;
+  confirmation?: Confirmation;
+  round?: Round;
   controller: AbortController;
   subscribers: Set<Subscriber>;
 };
@@ -40,6 +66,11 @@ const encoder = new TextEncoder();
 
 export function createChat(db: Database, options: ChatOptions) {
   const running = new Map<string, Running>();
+  for (const tool of options.tools) {
+    if ((tool.writes || tool.deletes) && !tool.summary) throw new Error(`Tool ${tool.name} writes but has no summary`);
+  }
+  const tools = new Map(options.tools.map((tool) => [tool.name, tool]));
+  const toolSpecs = options.tools.map(toolSpec);
 
   const publish = (reply: Running, event: string, data: unknown) => {
     for (const subscriber of reply.subscribers) subscriber.send(event, data);
@@ -59,6 +90,7 @@ export function createChat(db: Database, options: ChatOptions) {
       conversationId,
       userMessageId,
       text: "",
+      pending: "",
       controller: new AbortController(),
       subscribers: new Set(),
     };
@@ -67,39 +99,76 @@ export function createChat(db: Database, options: ChatOptions) {
     return reply;
   }
 
+  /**
+   * One turn: call the model; while it asks for tools, run them, store the round and call it again. Each round's rows
+   * are stored in one transaction once it is complete (or on cancel, see storeRound), so tool calls are never stored
+   * without their results. The round limit counts per user message, across attempts.
+   */
   async function generate(reply: Running, user: User, thinking: boolean) {
     const { signal } = reply.controller;
+    const ctx: ToolContext = { db, user, conversationId: reply.conversationId, signal };
     const started = performance.now();
     let firstTokenMs: number | undefined;
     try {
-      const messages = buildPrompt(user, activeContext(db, user.id, reply.conversationId));
-      let done: Extract<LlmEvent, { type: "done" }> | undefined;
-      for await (const event of streamChat(options.llm, { messages, maxTokens: MAX_TOKENS, thinking, signal })) {
-        if (signal.aborted) return;
-        if (event.type === "done") {
-          done = event;
-          continue;
+      for (let round = countToolRounds(db, user.id, reply.userMessageId); ; round++) {
+        const messages = buildPrompt(user, activeContext(db, user.id, reply.conversationId));
+        let done: Extract<LlmEvent, { type: "done" }> | undefined;
+        const request = { messages, tools: toolSpecs, maxTokens: MAX_TOKENS, thinking, signal };
+        for await (const event of streamChat(options.llm, request)) {
+          if (signal.aborted) return;
+          if (event.type === "done") {
+            done = event;
+            continue;
+          }
+          firstTokenMs ??= Math.round(performance.now() - started);
+          reply.text += event.text;
+          reply.pending += event.text;
+          publish(reply, "delta", { text: event.text });
         }
-        firstTokenMs ??= Math.round(performance.now() - started);
-        reply.text += event.text;
-        publish(reply, "delta", { text: event.text });
+        // A cancel has already stored and announced what there was.
+        if (signal.aborted) return;
+        if (!done) throw new Error("The model stream ended without done");
+        const { promptTokens, cachedTokens, completionTokens } = done.usage;
+        const log = `reply ${reply.id} firstTokenMs=${firstTokenMs ?? "none"} promptTokens=${promptTokens} cachedTokens=${cachedTokens} completionTokens=${completionTokens} finishReason=${done.finishReason}`;
+
+        if (done.toolCalls.length === 0) {
+          const message = appendMessage(
+            db,
+            user.id,
+            reply.conversationId,
+            { role: "assistant", content: reply.pending, responseId: reply.id, untrusted: contextUntrusted(reply) },
+            options.clock(),
+          );
+          finish(reply, "done", { messageId: message.id, finishReason: done.finishReason });
+          console.log(log);
+          trim(user, reply.conversationId, done.usage, thinking);
+          return;
+        }
+        if (round > MAX_TOOL_ROUNDS) {
+          finish(reply, "error", { code: "tool_limit", message: "The model kept calling tools" });
+          console.error(`${log} failed: tool_limit`);
+          return;
+        }
+        // The server names every call, so two calls in a conversation never share an id.
+        const calls = done.toolCalls.map((call, i): ToolCall => ({
+          id: `call_${reply.id}_${round}_${i}`,
+          type: "function",
+          function: call,
+        }));
+        const current: Round = { calls, results: [], running: false };
+        reply.round = current;
+        for (const call of calls) {
+          if (round === MAX_TOOL_ROUNDS) {
+            publish(reply, "tool", { id: call.id, name: call.function.name, status: "error" });
+            current.results.push({ content: TOOL_LIMIT, untrusted: false });
+            continue;
+          }
+          const result = await runTool(reply, ctx, call, current);
+          if (signal.aborted) return;
+          current.results.push(result);
+        }
+        storeRound(reply, current);
       }
-      // A cancel has already stored and announced what there was.
-      if (signal.aborted) return;
-      if (!done) throw new Error("The model stream ended without done");
-      const message = appendMessage(
-        db,
-        user.id,
-        reply.conversationId,
-        { role: "assistant", content: reply.text, responseId: reply.id },
-        options.clock(),
-      );
-      finish(reply, "done", { messageId: message.id, finishReason: done.finishReason });
-      const { promptTokens, cachedTokens, completionTokens } = done.usage;
-      console.log(
-        `reply ${reply.id} firstTokenMs=${firstTokenMs ?? "none"} promptTokens=${promptTokens} cachedTokens=${cachedTokens} completionTokens=${completionTokens} finishReason=${done.finishReason}`,
-      );
-      trim(user, reply.conversationId, done.usage, thinking);
     } catch (error) {
       if (signal.aborted) return;
       const code = error instanceof LlmError ? error.code : "internal";
@@ -109,6 +178,125 @@ export function createChat(db: Database, options: ChatOptions) {
     }
   }
 
+  /** True if the active context holds untrusted content: an answer written now inherits the flag. */
+  const contextUntrusted = (reply: Running) => hasUntrustedContext(db, reply.userId, reply.conversationId);
+
+  /**
+   * Stores a tool round in one transaction: the assistant message with the round's text and calls, then one result per
+   * call. After a cancel, the call that was running may have taken effect, and calls that never started get `Cancelled.`.
+   */
+  function storeRound(reply: Running, round: Round) {
+    db.transaction(() => {
+      const now = options.clock();
+      const assistant = {
+        role: "assistant",
+        content: reply.pending,
+        responseId: reply.id,
+        toolCalls: round.calls,
+        untrusted: contextUntrusted(reply),
+      } as const;
+      appendMessage(db, reply.userId, reply.conversationId, assistant, now);
+      for (const [i, call] of round.calls.entries()) {
+        const running = i === round.results.length && round.running;
+        const result = round.results[i] ?? { content: running ? CANCELLED_RUNNING : CANCELLED, untrusted: false };
+        const message = { role: "tool", toolCallId: call.id, responseId: reply.id, ...result } as const;
+        appendMessage(db, reply.userId, reply.conversationId, message, now);
+      }
+    })();
+    reply.pending = "";
+    reply.round = undefined;
+  }
+
+  /**
+   * Runs one tool call and returns its result for the model. Unknown tools and invalid arguments run nothing. A delete,
+   * or a write while untrusted content is in the active context or in earlier results of this round, runs only after
+   * the user confirms.
+   */
+  async function runTool(reply: Running, ctx: ToolContext, call: ToolCall, round: Round): Promise<ToolResult> {
+    const { name } = call.function;
+    const status = (value: string) => publish(reply, "tool", { id: call.id, name, status: value });
+    const fail = (content: string): ToolResult => {
+      status("error");
+      return { content, untrusted: false };
+    };
+    const tool = tools.get(name);
+    if (!tool) return fail(`Unknown tool: ${name}`);
+    let input: unknown;
+    try {
+      input = JSON.parse(call.function.arguments || "{}");
+    } catch {
+      input = undefined;
+    }
+    if (typeof input !== "object" || input === null || Array.isArray(input)) {
+      return fail(`Invalid arguments for ${name}: not a JSON object`);
+    }
+    const parsed = tool.parameters.strict().safeParse(input);
+    if (!parsed.success) return fail(`Invalid arguments for ${name}: ${z.prettifyError(parsed.error)}`);
+    const args = parsed.data;
+    try {
+      const untrusted = () =>
+        round.results.some((result) => result.untrusted) || hasUntrustedContext(db, ctx.user.id, ctx.conversationId);
+      if (tool.deletes || (tool.writes && untrusted())) {
+        if (!tool.summary) throw new Error(`Tool ${name} has no summary`);
+        const summary = tool.summary(args, ctx);
+        status("waiting");
+        if (!(await confirm(reply, call, summary))) {
+          status("declined");
+          return { content: DECLINED, untrusted: false };
+        }
+      }
+      status("running");
+      round.running = true;
+      let output: ToolOutput;
+      try {
+        output = await tool.run(ctx, args);
+      } finally {
+        round.running = false;
+      }
+      status("done");
+      const result = typeof output === "string" ? { content: output, untrusted: false } : output;
+      return { content: result.content, untrusted: (tool.external ?? false) || result.untrusted };
+    } catch (error) {
+      // The arguments may hold private text, so they are never logged.
+      console.error(`reply ${reply.id} tool ${name} failed: ${error instanceof Error ? error.message : "unknown"}`);
+      status("error");
+      return {
+        content: `Tool failed. ${error instanceof Error ? error.message : ""}`.trim(),
+        untrusted: tool.external ?? false,
+      };
+    }
+  }
+
+  /** Publishes a confirmation and waits for the user's answer. Unanswered within `confirmMs` it is declined. */
+  function confirm(reply: Running, call: ToolCall, summary: string): Promise<boolean> {
+    return new Promise((resolve) => {
+      const settle = (approve: boolean) => {
+        clearTimeout(timer);
+        reply.confirmation = undefined;
+        resolve(approve);
+      };
+      const timer = setTimeout(() => settle(false), options.confirmMs);
+      reply.confirmation = { id: crypto.randomUUID(), call, summary, answer: settle };
+      publish(reply, "confirm", confirmEvent(reply.confirmation));
+    });
+  }
+
+  const confirmEvent = (confirmation: Confirmation) => ({
+    confirmationId: confirmation.id,
+    tool: confirmation.call.function.name,
+    summary: confirmation.summary,
+  });
+
+  /** `POST /api/confirmations/:id`. Returns false if it is not the user's or not pending. */
+  function answer(userId: number, confirmationId: string, approve: boolean): boolean {
+    for (const reply of running.values()) {
+      if (reply.userId !== userId || reply.confirmation?.id !== confirmationId) continue;
+      reply.confirmation.answer(approve);
+      return true;
+    }
+    return false;
+  }
+
   /**
    * Over the limit, move the context start forward to a user message so that about half of the active context's
    * characters remain. One batch, so the cache breaks once and not every turn. Then warm the cache with the new prefix.
@@ -116,7 +304,9 @@ export function createChat(db: Database, options: ChatOptions) {
   function trim(user: User, conversationId: number, usage: Usage, thinking: boolean) {
     if (usage.promptTokens + usage.completionTokens <= options.contextLimit) return;
     const context = activeContext(db, user.id, conversationId);
-    const sizes = context.map((message) => renderMessage(message).content.length);
+    const sizes = renderMessages(context).map(
+      (message) => message.content.length + ("tool_calls" in message ? JSON.stringify(message.tool_calls).length : 0),
+    );
     const total = sizes.reduce((sum, size) => sum + size, 0);
     let remaining = total;
     let start: number | undefined;
@@ -130,8 +320,8 @@ export function createChat(db: Database, options: ChatOptions) {
     if (start === undefined) return;
     setContextStart(db, user.id, conversationId, start);
     const messages = buildPrompt(user, activeContext(db, user.id, conversationId));
-    Array.fromAsync(streamChat(options.llm, { messages, maxTokens: 1, thinking })).catch((error: unknown) =>
-      console.error(`cache warm-up failed: ${error instanceof LlmError ? error.code : "internal"}`),
+    Array.fromAsync(streamChat(options.llm, { messages, tools: toolSpecs, maxTokens: 1, thinking })).catch(
+      (error: unknown) => console.error(`cache warm-up failed: ${error instanceof LlmError ? error.code : "internal"}`),
     );
   }
 
@@ -202,18 +392,26 @@ export function createChat(db: Database, options: ChatOptions) {
       if (attached) {
         const initial: [string, unknown][] = [["start", { ...start, responseId: attached.id }]];
         if (attached.text) initial.push(["delta", { text: attached.text }]);
+        const { confirmation } = attached;
+        if (confirmation) {
+          initial.push([
+            "tool",
+            { id: confirmation.call.id, name: confirmation.call.function.name, status: "waiting" },
+          ]);
+          initial.push(["confirm", confirmEvent(confirmation)]);
+        }
         return stream(req, server, deviceId, initial, attached);
       }
       const stored = findReply(db, user.id, existing.id);
       if (stored) {
         return stream(req, server, deviceId, [
           ["start", { ...start, responseId: stored.responseId }],
-          ["delta", { text: stored.content }],
+          ...(stored.content ? [["delta", { text: stored.content }] as [string, unknown]] : []),
           ["done", { messageId: stored.id, finishReason: stored.interrupted ? "cancelled" : "stop" }],
         ]);
       }
       // Answering an older message now would put its reply after later turns.
-      if (!isNewestMessage(db, user.id, existing.id)) {
+      if (!isNewestUserMessage(db, user.id, existing.id)) {
         return stream(req, server, deviceId, [
           ["start", { ...start, responseId: null }],
           ["done", { messageId: null, finishReason: "none" }],
@@ -257,20 +455,24 @@ export function createChat(db: Database, options: ChatOptions) {
     return stream(req, server, deviceId, [["start", start]], reply);
   }
 
-  /** Stops a reply and stores the text so far as interrupted. Returns false if it is not the user's or not running. */
+  /**
+   * Stops a reply and stores the text so far as interrupted, also when there is none: a resend then replays the cancel
+   * instead of generating the reply again. Returns false if it is not the user's or not running.
+   */
   function cancel(userId: number, responseId: string): boolean {
     const reply = running.get(responseId);
     if (!reply || reply.userId !== userId) return false;
     reply.controller.abort();
-    const messageId = reply.text
-      ? appendMessage(
-          db,
-          userId,
-          reply.conversationId,
-          { role: "assistant", content: reply.text, responseId, interrupted: true },
-          options.clock(),
-        ).id
-      : null;
+    reply.confirmation?.answer(false);
+    // A round in which a tool finished or started is kept, so a write that may have happened leaves its trace.
+    if (reply.round && (reply.round.results.length > 0 || reply.round.running)) storeRound(reply, reply.round);
+    const messageId = appendMessage(
+      db,
+      userId,
+      reply.conversationId,
+      { role: "assistant", content: reply.pending, responseId, interrupted: true, untrusted: contextUntrusted(reply) },
+      options.clock(),
+    ).id;
     finish(reply, "done", { messageId, finishReason: "cancelled" });
     console.log(`reply ${responseId} finishReason=cancelled`);
     return true;
@@ -281,10 +483,11 @@ export function createChat(db: Database, options: ChatOptions) {
     for (const reply of running.values()) {
       if (reply.userId !== userId || reply.conversationId !== conversationId) continue;
       reply.controller.abort();
+      reply.confirmation?.answer(false);
       finish(reply, "done", { messageId: null, finishReason: "cancelled" });
     }
     return deleteConversation(db, userId, conversationId);
   }
 
-  return { send, cancel, remove };
+  return { send, cancel, remove, answer };
 }

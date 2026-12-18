@@ -6,7 +6,7 @@ Contract between the app and the server. Draft until M1 is finished. Change this
 - `Authorization: Bearer <device token>` on everything except `POST /api/pair` and `GET /api/health`. The browser test page gets an `HttpOnly`, `SameSite=Strict` cookie instead, because browsers cannot set WebSocket headers. For cookie requests the server wants proof that they come from its own page: `Origin` must match `Host`, or without `Origin` (same-origin GET) `Sec-Fetch-Site: same-origin`. WebSocket upgrades always need a matching `Origin`. Bearer requests are not checked.
 - Request bodies must be `Content-Type: application/json`, else `400`. That forces a CORS preflight for web pages.
 - Bun closes connections after 10 quiet seconds by default. Turn that off for streams with `server.timeout(req, 0)`, and send an SSE comment every 5 seconds.
-- Errors: `{ "error": { "code": "not_found", "message": "…" } }`. The app translates by `code`: `bad_request` 400, `unauthorized` 401, `forbidden` 403 (admin routes, and cookie requests that don't prove the same origin), `not_found` 404, `user_has_memories` 409, `reply_running` 409, `too_many_attempts` 429. In the chat stream: `llm_unavailable` (model server down or failing) and `llm_timeout` (no first chunk within 120 s, or 30 s between chunks). Other people's data returns `404`, not `403`.
+- Errors: `{ "error": { "code": "not_found", "message": "…" } }`. The app translates by `code`: `bad_request` 400, `unauthorized` 401, `forbidden` 403 (admin routes, and cookie requests that don't prove the same origin), `not_found` 404, `user_has_memories` 409, `reply_running` 409, `too_many_attempts` 429. In the chat stream: `llm_unavailable` (model server down or failing), `llm_timeout` (no first chunk within 120 s, or 30 s between chunks) and `tool_limit` (the model still asked for tools after the limit, see [tools.md](tools.md)). Other people's data returns `404`, not `403`.
 
 ## HTTP
 
@@ -19,11 +19,11 @@ Contract between the app and the server. Draft until M1 is finished. Change this
 | `GET, POST /api/users`, `DELETE /api/users/:id`, `POST /api/users/:id/pairing-codes` | Admin only. Pairing codes give `{ code, expiresAt, url }` with `url` = `lumi://pair?server=…&code=…`. Deleting yourself is `400`, a user who still has memories `409 user_has_memories` |
 | `GET /api/users/:id/devices`, `DELETE /api/users/:id/devices/:deviceId` | Admin only, such as for a lost phone |
 | `GET, POST /api/conversations`, `DELETE /api/conversations/:id` | Own conversations, newest first: `{ id, title, updatedAt }`. `POST` takes `{ title? }` and returns `201`. Deleting cancels the conversation's running replies without storing them |
-| `GET /api/conversations/:id/messages?before=&limit=` | User and assistant messages with `id < before`, the newest `limit` (default 50, at most 200), oldest first: `{ id, role, modality, content, interrupted, createdAt }`. Later each message also lists the memories saved from it, including by the extractor |
-| `GET /api/search?q=` | Search own conversations and visible memories |
+| `GET /api/conversations/:id/messages?before=&limit=` | User and assistant messages with `id < before`, the newest `limit` (default 50, at most 200), oldest first: `{ id, role, modality, content, interrupted, createdAt }`. Tool results and assistant messages without text (they only asked for tools, or were cancelled before any text) are left out. Later each message also lists the memories saved from it, including by the extractor |
+| `GET /api/search?q=` | `{ messages, memories }`: up to 10 of the user's own messages `{ id, conversationId, role, modality, content, lang, createdAt }` and up to 10 memories visible to them. Empty or missing `q` is `400` |
 | `POST /api/chat` | Send a message, get an SSE stream |
 | `POST /api/responses/:id/cancel` | Stop a reply, `204`. Only its owner, else `404` |
-| `POST /api/confirmations/:id` | `{ approve: boolean }` for a pending tool call |
+| `POST /api/confirmations/:id` | `{ approve: boolean }` for a pending tool call, `204`. Only the owner of the reply, and only once: someone else's, an unknown or an answered id is `404` |
 | `GET /api/memories?scope=&tag=&q=` | `tag` can be repeated |
 | `POST /api/memories`, `PATCH, DELETE /api/memories/:id` | Edit memories |
 | `GET /api/memories/tags?scope=` | Tags with counts |
@@ -42,7 +42,7 @@ Contract between the app and the server. Draft until M1 is finished. Change this
 |---|---|
 | `start` | `{ conversationId, userMessageId, responseId }` |
 | `delta` | `{ text }` |
-| `tool` | `{ id, name, status, summary? }` |
+| `tool` | `{ id, name, status }`. Each call ends with `done`, `error` (unknown tool, invalid arguments, failed, or over the limit) or `declined`. Before that comes `running` if it runs, and `waiting` if it needs a confirmation |
 | `confirm` | `{ confirmationId, tool, summary }`. The stream stays open until the user answers or it times out |
 | `memory` | `{ memory, action, suggestFamily }`. With `suggestFamily`, the app offers to share it |
 | `sources` | `{ items: [{ title, url }] }` |
@@ -51,11 +51,11 @@ Contract between the app and the server. Draft until M1 is finished. Change this
 
 - A new conversation is created without `conversationId`, titled with the first 60 characters of the text. `text` has at most 100,000 characters. Someone else's `conversationId` is `404`. `thinking` defaults to `false`.
 - Closing the connection does **not** cancel: the server finishes and saves the reply, so locking the phone doesn't lose it. A revoked device's stream closes at once; the reply is still saved.
-- Repeating a request with the same `clientMessageId` never stores the message twice. While its reply runs, the stream attaches: `start`, one `delta` with the text so far, then live events. A saved reply is replayed as `start`, one `delta` with the whole text, `done`; the replay's `finishReason` only tells `cancelled` and `stop` apart. After a failed attempt the reply is generated again if the message is still the newest in its conversation. Otherwise the answer is `start` with `responseId: null`, then `done` `{ messageId: null, finishReason: "none" }`, and no reply is generated.
+- Repeating a request with the same `clientMessageId` never stores the message twice. While its reply runs, the stream attaches: `start`, one `delta` with the text so far, then live events. A saved reply, also a cancelled one, is replayed as `start`, one `delta` with the whole text of all its model calls (none if there is no text), `done`; a cancelled reply is never generated again. the replay's `finishReason` only tells `cancelled` and `stop` apart. After a failed attempt the reply is generated again if no later user message exists; it continues after any tool rounds that were stored. Otherwise the answer is `start` with `responseId: null`, then `done` `{ messageId: null, finishReason: "none" }`, and no reply is generated.
 - One reply per conversation at a time: a new message while a reply runs in that conversation is `409 reply_running`, and nothing is stored.
-- Cancel stores the text so far with `interrupted: true` (nothing if there is none yet) and ends the stream with `done` `{ messageId, finishReason: "cancelled" }`; `messageId` is `null` when nothing was stored.
-- On `error` the user message stays and no reply is stored. Retry with the same `clientMessageId`.
-- A pending confirmation is declined after 2 minutes.
+- Cancel always stores an answer with `interrupted: true`, holding the text so far (possibly empty), and ends the stream with `done` `{ messageId, finishReason: "cancelled" }` naming it. A tool round in which a tool finished or started is stored first; see [tools.md](tools.md).
+- On `error` the user message stays and no final answer is stored; completed tool rounds stay. Retry with the same `clientMessageId`.
+- A pending confirmation is declined after 2 minutes, when the reply is cancelled and when the conversation is deleted. Closing the connection keeps it pending: a client that attaches again gets `tool` `waiting` and the `confirm` again.
 
 ## Voice socket
 

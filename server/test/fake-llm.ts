@@ -6,12 +6,17 @@ export type Step =
   | { reasoning: string; field?: "reasoning_content" | "reasoning" }
   | { wait: Promise<unknown> }
   | { delay: number }
+  /** One `delta.tool_calls` chunk. Fields left out are not sent, so a call can be split over several chunks. */
+  | { toolCall: { index: number; id?: string; name?: string; arguments?: string } }
   | { finish: string; usage: Usage };
 /** Steps to stream, or a status code to fail with. */
 export type Script = Step[] | number;
+export type ToolCall = { id: string; type: "function"; function: { name: string; arguments: string } };
+export type LlmMessage = { role: string; content: string; tool_calls?: ToolCall[]; tool_call_id?: string };
 export type LlmRequest = {
   model: string;
-  messages: { role: string; content: string }[];
+  messages: LlmMessage[];
+  tools?: { type: "function"; function: { name: string; description: string; parameters: object } }[];
   stream: boolean;
   stream_options: { include_usage: boolean };
   max_tokens: number;
@@ -24,6 +29,14 @@ export type LlmRequest = {
 export const reply = (text: string, usage: Usage = { prompt: 10, completion: 5 }): Step[] => [
   { text },
   { finish: "stop", usage },
+];
+
+/** A model turn that asks for these tools, each in one chunk, and ends with `tool_calls`. */
+export const callTools = (...calls: { id?: string; name: string; args: object | string }[]): Step[] => [
+  ...calls.map(({ id, name, args }, index) => ({
+    toolCall: { index, id, name, arguments: typeof args === "string" ? args : JSON.stringify(args) },
+  })),
+  { finish: "tool_calls", usage: { prompt: 10, completion: 5 } },
 ];
 
 export function gate() {
@@ -55,7 +68,16 @@ export function startFakeLlm() {
               if ("wait" in step) await step.wait;
               else if ("delay" in step) await Bun.sleep(step.delay);
               else if ("text" in step) send({ choices: [{ index: 0, delta: { content: step.text } }] });
-              else if ("reasoning" in step) {
+              else if ("toolCall" in step) {
+                const { index, id, name, arguments: args } = step.toolCall;
+                const call = {
+                  index,
+                  id,
+                  type: id === undefined ? undefined : "function",
+                  function: { name, arguments: args },
+                };
+                send({ choices: [{ index: 0, delta: { tool_calls: [call] } }] });
+              } else if ("reasoning" in step) {
                 send({ choices: [{ index: 0, delta: { [step.field ?? "reasoning_content"]: step.reasoning } }] });
               } else {
                 send({ choices: [{ index: 0, delta: {}, finish_reason: step.finish }] });
