@@ -1438,6 +1438,31 @@ test("cancel or delete while a confirmation is pending: it is gone and the tool 
   expect(rows("SELECT 1 FROM messages")).toEqual([]);
 });
 
+test("a yes and a stop sent together: the stored result says whether the delete ran", async () => {
+  withTools();
+  for (let i = 0; i < 10; i++) {
+    notes.push({ userId: anna, note: `Notiz ${i}` });
+    llm.script(callTools({ name: "fake_delete", args: { index: 0 } }));
+    const stream = sse(await chat(annaToken, { text: "Lösch es" }));
+    const start = await stream.next();
+    const confirm = await stream.until("confirm");
+    const before = ran("fake_delete").length;
+    await Promise.all([
+      answer(confirm.data.confirmationId as string, true),
+      call(`/api/responses/${start?.data.responseId}/cancel`, { method: "POST", token: annaToken }),
+    ]);
+    // Each request runs in its own task, and after a yes the write runs and its round is stored in microtasks of the
+    // same task, so a stop either comes first (nothing runs) or finds the round stored: the gap of #81 is not reachable.
+    expect((await stream.rest()).find((e) => e.event === "done")?.data.finishReason).toBe("cancelled");
+    await Bun.sleep(20);
+    const results = rows(
+      "SELECT content FROM messages WHERE role = 'tool' AND conversation_id = ?",
+      start?.data.conversationId as number,
+    ).map((r) => r.content);
+    expect(results).toEqual(ran("fake_delete").length > before ? ["Gelöscht."] : []);
+  }
+});
+
 test("a client that disconnects during a confirmation gets it again on retry and can answer it", async () => {
   withTools();
   llm.script(
