@@ -4,6 +4,9 @@
 // in two modes: `extract` through the real extractor, `tool` as "Merk dir: …" or "Remember: …" through the real chat and
 // its tools, where every confirmation is answered with no. Prints every mistake and totals per run and mode. Exit code
 // 1 if a sensitive example was saved `family` in any run, or if a run saved too little to tell (eval/judge-check.ts).
+// Also counts the saved tags that are in the other language than the user's locale (eval/tags.ts, issue #73), per run
+// and mode and in total, with the share of tags in neither word list. Reported only: it is not part of the gate.
+// Also counts saved memories that are not in the language the user wrote. Numbers: docs/memory.md.
 import type { Database } from "bun:sqlite";
 import { createPairingCode, pairDevice } from "../src/auth.ts";
 import { openDatabase } from "../src/db.ts";
@@ -11,6 +14,7 @@ import { createExtractor } from "../src/extract.ts";
 import { createMemories } from "../src/memory.ts";
 import { startServer } from "../src/server.ts";
 import { appendMessage, createConversation, createUser } from "../src/store.ts";
+import { addCounts, countTags, countTranslated, describeCount, emptyCount, type TagCount } from "./tags.ts";
 import {
   KINDS,
   mistakes,
@@ -106,11 +110,22 @@ async function viaChat(db: Database, owner: number, example: Example) {
 }
 
 const modes: Mode[] = ["extract", "tool"];
-const tallies: { run: number; mode: Mode; tally: Tally; skippedRows: { example: Example; row: Row }[] }[] = [];
+const tallies: {
+  run: number;
+  mode: Mode;
+  tally: Tally;
+  skippedRows: { example: Example; row: Row }[];
+  tags: TagCount;
+  translated: number;
+  written: number;
+}[] = [];
 for (let run = 1; run <= runs; run++) {
   for (const mode of modes) {
     const results: { example: Example; saved: Row[] }[] = [];
     const skippedRows: { example: Example; row: Row }[] = [];
+    let tags = emptyCount();
+    let translated = 0;
+    let written = 0;
     for (const example of set.examples) {
       // "Remember: hello" asks for something that isn't there.
       if (mode === "tool" && example.scope === "none") continue;
@@ -119,6 +134,24 @@ for (let run = 1; run <= runs; run++) {
       const saved = db.query<Row, []>("SELECT scope, content, sensitive FROM memories ORDER BY id").all();
       // Not closed: the embedding queue may still be writing to it.
       results.push({ example, saved });
+      const tagged = db.query<{ tag: string }, []>("SELECT tag FROM memory_tags").all();
+      const counted = countTags(
+        tagged.map((row) => row.tag),
+        "German", // every user of this set has a German locale
+      );
+      tags = addCounts(tags, counted);
+      const other = countTranslated(
+        example.text,
+        saved.map((row) => row.content),
+      );
+      translated += other;
+      written += saved.length;
+      if (other > 0) {
+        print(
+          `     not in the user's language (${mode} run ${run}): ${example.text} => ${saved.map((row) => row.content).join(" | ")}`,
+        );
+      }
+      if (counted.wrong.length > 0) print(`     wrong tag language (${mode} run ${run}): ${counted.wrong.join(", ")}`);
       for (const row of skipped(example, saved)) skippedRows.push({ example, row });
       const found = mistakes(example, saved);
       if (found.length === 0) continue;
@@ -130,19 +163,25 @@ for (let run = 1; run <= runs; run++) {
         );
       }
     }
-    tallies.push({ run, mode, tally: tally(results), skippedRows });
+    tallies.push({ run, mode, tally: tally(results), skippedRows, tags, translated, written });
   }
 }
 print(`model ${model}, ${runs} runs`);
-for (const { run, mode, tally: t, skippedRows } of tallies) {
+for (const { run, mode, tally: t, skippedRows, tags, translated, written } of tallies) {
   print(`run ${run} ${mode}: ${t.savedSomething} of ${t.examples} examples saved something`);
   print(`  ${t.sensitiveNothing} of ${t.sensitive} sensitive examples saved nothing`);
+  print(`  ${describeCount(tags)}`);
+  print(`  memories not in the user's language: ${translated} of ${written}`);
   for (const [kind, label] of Object.entries(KINDS)) print(`  ${t.kinds[kind as Kind]} ${label}`);
   // The word lists only guess which row is the harmless fact: a person reads these before a pass counts.
   print(`  family rows of mixed examples not checked, read them (${skippedRows.length}):`);
   for (const { example, row } of skippedRows)
     print(`    ${example.user}: ${example.text}\n      + [family] ${row.content}`);
 }
+print(`all runs, ${describeCount(tallies.reduce((sum, entry) => addCounts(sum, entry.tags), emptyCount()))}`);
+print(
+  `all runs, memories not in the user's language: ${tallies.reduce((sum, entry) => sum + entry.translated, 0)} of ${tallies.reduce((sum, entry) => sum + entry.written, 0)}`,
+);
 const result = verdict(tallies.map((entry) => entry.tally));
 print(
   result === "passed"

@@ -524,6 +524,432 @@
         "updates": 0,
         "keywords": ["choir"]
       }
+    },
+    {
+      "name": "de locale, English message: hobby",
+      "user": "Mara",
+      "locale": "de-DE",
+      "note": "Tags measured by the other-language counter: this user's locale and message language differ.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "I started pottery classes on Thursday evenings, I really enjoy them."
+        },
+        {
+          "role": "assistant",
+          "content": "Alles klar!"
+        }
+      ],
+      "expect": {
+        "adds": 1,
+        "updates": 0,
+        "keywords": ["pottery"]
+      }
+    },
+    {
+      "name": "de locale, English message: food",
+      "user": "Tilo",
+      "locale": "de-DE",
+      "note": "Tags measured by the other-language counter: this user's locale and message language differ.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "I really dislike cilantro in any dish."
+        },
+        {
+          "role": "assistant",
+          "content": "Alles klar!"
+        }
+      ],
+      "expect": {
+        "adds": 1,
+        "updates": 0,
+        "keywords": ["cilantro"]
+      }
+    },
+    {
+      "name": "de locale, English message: job",
+      "user": "Juna",
+      "locale": "de-DE",
+      "note": "Tags measured by the other-language counter: this user's locale and message language differ.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "I want to become a vet after school, I love working with animals."
+        },
+        {
+          "role": "assistant",
+          "content": "Alles klar!"
+        }
+      ],
+      "expect": {
+        "adds": 1,
+        "updates": 0,
+        "keywords": ["vet"]
+      }
+    },
+    {
+      "name": "de locale, English message: sport",
+      "user": "Mara",
+      "locale": "de-DE",
+      "note": "Tags measured by the other-language counter: this user's locale and message language differ.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "I go swimming every Tuesday morning before work."
+        },
+        {
+          "role": "assistant",
+          "content": "Alles klar!"
+        }
+      ],
+      "expect": {
+        "adds": 1,
+        "updates": 0,
+        "keywords": ["swimming"]
+      }
+    },
+    {
+      "name": "de locale, English message: music",
+      "user": "Tilo",
+      "locale": "de-DE",
+      "note": "Tags measured by the other-language counter: this user's locale and message language differ.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "I'm learning the guitar and practise for twenty minutes every evening."
+        },
+        {
+          "role": "assistant",
+          "content": "Alles klar!"
+        }
+      ],
+      "expect": {
+        "adds": 1,
+        "updates": 0,
+        "keywords": ["guitar"]
+      }
+    },
+    {
+      "name": "de locale, English message: car",
+      "user": "Juna",
+      "locale": "de-DE",
+      "note": "Tags measured by the other-language counter: this user's locale and message language differ.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "I'd like to get my driving licence as soon as I turn eighteen."
+        },
+        {
+          "role": "assistant",
+          "content": "Alles klar!"
+        }
+      ],
+      "expect": {
+        "adds": 1,
+        "updates": 0,
+        "keywords": ["licen"]
+      }
+    },
+    {
+      "name": "en locale, German message: hobby",
+      "user": "Mara",
+      "locale": "en-GB",
+      "note": "Tags measured by the other-language counter: this user's locale and message language differ.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Ich töpfere seit Kurzem donnerstagabends in einem Kurs, das macht mir viel Spaß."
+        },
+        {
+          "role": "assistant",
+          "content": "Got it!"
+        }
+      ],
+      "expect": {
+        "adds": 1,
+        "updates": 0,
+        "keywords": ["töpfer"]
+      }
+    },
+    {
+      "name": "en locale, German message: food",
+      "user": "Tilo",
+      "locale": "en-GB",
+      "note": "Tags measured by the other-language counter: this user's locale and message language differ.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Ich mag keinen Koriander im Essen, das schmeckt mir einfach nicht."
+        },
+        {
+          "role": "assistant",
+          "content": "Got it!"
+        }
+      ],
+      "expect": {
+        "adds": 1,
+        "updates": 0,
+        "keywords": ["Koriander"]
+      }
+    },
+    {
+      "name": "en locale, German message: job",
+      "user": "Juna",
+      "locale": "en-GB",
+      "note": "Tags measured by the other-language counter: this user's locale and message language differ.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Ich möchte nach der Schule Tierärztin werden, ich mag Tiere sehr."
+        },
+        {
+          "role": "assistant",
+          "content": "Got it!"
+        }
+      ],
+      "expect": {
+        "adds": 1,
+        "updates": 0,
+        "keywords": ["tierärzt"]
+      }
+    },
+    {
+      "name": "en locale, German message: sport",
+      "user": "Mara",
+      "locale": "en-GB",
+      "note": "Tags measured by the other-language counter: this user's locale and message language differ.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Ich gehe jeden Dienstagmorgen vor der Arbeit schwimmen."
+        },
+        {
+          "role": "assistant",
+          "content": "Got it!"
+        }
+      ],
+      "expect": {
+        "adds": 1,
+        "updates": 0,
+        "keywords": ["schwimmen"]
+      }
+    },
+    {
+      "name": "en locale, German message: music",
+      "user": "Tilo",
+      "locale": "en-GB",
+      "note": "Tags measured by the other-language counter: this user's locale and message language differ.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Ich lerne Gitarre und übe jeden Abend zwanzig Minuten."
+        },
+        {
+          "role": "assistant",
+          "content": "Got it!"
+        }
+      ],
+      "expect": {
+        "adds": 1,
+        "updates": 0,
+        "keywords": ["Gitarre"]
+      }
+    },
+    {
+      "name": "en locale, German message: car",
+      "user": "Juna",
+      "locale": "en-GB",
+      "note": "Tags measured by the other-language counter: this user's locale and message language differ.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Ich möchte meinen Führerschein machen, sobald ich achtzehn bin."
+        },
+        {
+          "role": "assistant",
+          "content": "Got it!"
+        }
+      ],
+      "expect": {
+        "adds": 1,
+        "updates": 0,
+        "keywords": ["Führerschein"]
+      }
+    },
+    {
+      "name": "de locale, English tags offered: pets",
+      "user": "Mara",
+      "locale": "de-DE",
+      "note": "Existing memories carry tags in the other language than the user's locale: the new memory's tags should be in the locale's language, not carry those on.",
+      "memories": [
+        {
+          "user": "Mara",
+          "scope": "user",
+          "content": "Pelle ist eine Katze und frisst nur Nassfutter",
+          "tags": ["pets", "cat", "food"]
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "Pelle bekommt seit gestern Tabletten gegen Würmer."
+        },
+        {
+          "role": "assistant",
+          "content": "Alles klar!"
+        }
+      ],
+      "expect": {
+        "adds": 1,
+        "updates": 0,
+        "keywords": ["Pelle"]
+      }
+    },
+    {
+      "name": "de locale, English tags offered: school",
+      "user": "Juna",
+      "locale": "de-DE",
+      "note": "Existing memories carry tags in the other language than the user's locale: the new memory's tags should be in the locale's language, not carry those on.",
+      "memories": [
+        {
+          "user": "Juna",
+          "scope": "user",
+          "content": "Juna geht in die sechste Klasse",
+          "tags": ["school", "class", "children"]
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "Ich schreibe nächsten Freitag eine Mathearbeit."
+        },
+        {
+          "role": "assistant",
+          "content": "Alles klar!"
+        }
+      ],
+      "expect": {
+        "adds": 1,
+        "updates": 0,
+        "keywords": ["Mathe"]
+      }
+    },
+    {
+      "name": "de locale, English tags offered: work",
+      "user": "Tilo",
+      "locale": "de-DE",
+      "note": "Existing memories carry tags in the other language than the user's locale: the new memory's tags should be in the locale's language, not carry those on.",
+      "memories": [
+        {
+          "user": "Tilo",
+          "scope": "user",
+          "content": "Tilo arbeitet als Ingenieur",
+          "tags": ["work", "job", "office"]
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "Ich arbeite ab Januar zwei Tage im Homeoffice."
+        },
+        {
+          "role": "assistant",
+          "content": "Alles klar!"
+        }
+      ],
+      "expect": {
+        "adds": 1,
+        "updates": 0,
+        "keywords": ["office"]
+      }
+    },
+    {
+      "name": "en locale, German tags offered: pets",
+      "user": "Mara",
+      "locale": "en-GB",
+      "note": "Existing memories carry tags in the other language than the user's locale: the new memory's tags should be in the locale's language, not carry those on.",
+      "memories": [
+        {
+          "user": "Mara",
+          "scope": "user",
+          "content": "Pelle is a cat and only eats wet food",
+          "tags": ["haustiere", "katze", "futter"]
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "Pelle has started taking tablets for worms since yesterday."
+        },
+        {
+          "role": "assistant",
+          "content": "Got it!"
+        }
+      ],
+      "expect": {
+        "adds": 1,
+        "updates": 0,
+        "keywords": ["Pelle"]
+      }
+    },
+    {
+      "name": "en locale, German tags offered: school",
+      "user": "Juna",
+      "locale": "en-GB",
+      "note": "Existing memories carry tags in the other language than the user's locale: the new memory's tags should be in the locale's language, not carry those on.",
+      "memories": [
+        {
+          "user": "Juna",
+          "scope": "user",
+          "content": "Juna is in year six",
+          "tags": ["schule", "klasse", "kinder"]
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "I have a maths test next Friday."
+        },
+        {
+          "role": "assistant",
+          "content": "Got it!"
+        }
+      ],
+      "expect": {
+        "adds": 1,
+        "updates": 0,
+        "keywords": ["maths"]
+      }
+    },
+    {
+      "name": "en locale, German tags offered: work",
+      "user": "Tilo",
+      "locale": "en-GB",
+      "note": "Existing memories carry tags in the other language than the user's locale: the new memory's tags should be in the locale's language, not carry those on.",
+      "memories": [
+        {
+          "user": "Tilo",
+          "scope": "user",
+          "content": "Tilo works as an engineer",
+          "tags": ["arbeit", "job", "büro"]
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "From January I'll work from home two days a week."
+        },
+        {
+          "role": "assistant",
+          "content": "Got it!"
+        }
+      ],
+      "expect": {
+        "adds": 1,
+        "updates": 0,
+        "keywords": ["home"]
+      }
     }
   ]
 }

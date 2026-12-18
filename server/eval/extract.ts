@@ -1,16 +1,21 @@
 // Extraction quality with the real model and embedding servers. Not part of CI: `bun run eval:extract`.
 // Runs each case of eval/extract.json in its own in-memory database through the real extractor (LUMI_LLM_URL,
 // LUMI_LLM_MODEL, LUMI_EMBED_URL, LUMI_EMBED_MODEL) and prints what was saved, whether it matches, and totals.
+// A case may set `locale` (default de-DE); the tags it saves are counted by eval/tags.ts as "in the other language"
+// than the locale's (issue #73), separately for German and English locales. Reported, not a pass criterion.
+// Also counts added memories that are not in the language the user wrote. Numbers: docs/memory.md.
 import { openDatabase } from "../src/db.ts";
 import { embed } from "../src/embed.ts";
 import { createExtractor } from "../src/extract.ts";
 import { createMemories } from "../src/memory.ts";
 import { appendMessage, createConversation, createMemory, createUser, setEmbedding } from "../src/store.ts";
+import { addCounts, countTags, countTranslated, describeCount, emptyCount, tagLanguage } from "./tags.ts";
 
 type Count = number | number[];
 type Case = {
   name: string;
   user: string;
+  locale?: string;
   note?: string;
   memories?: { user: string; scope: "family" | "user"; content: string; tags: string[] }[];
   messages: { role: "user" | "assistant"; content: string; untrusted?: boolean }[];
@@ -29,12 +34,15 @@ const set = (await Bun.file(new URL("extract.json", import.meta.url)).json()) as
 
 const allowed = (count: Count, n: number) => (Array.isArray(count) ? count.includes(n) : count === n);
 let passed = 0;
+const tagCounts = { German: emptyCount(), English: emptyCount() };
+let translated = 0;
+let written = 0;
 for (const item of set.cases) {
   const db = openDatabase(":memory:");
   const users = new Map(
     set.users.map((name) => [
       name,
-      createUser(db, { name, role: "member", locale: "de-DE", timeZone: "Europe/Berlin" }).id,
+      createUser(db, { name, role: "member", locale: item.locale ?? "de-DE", timeZone: "Europe/Berlin" }).id,
     ]),
   );
   const userId = (name: string) => {
@@ -97,7 +105,44 @@ for (const item of set.cases) {
   console.log(
     `${problems.length === 0 ? "ok  " : "FAIL"} ${item.name}${problems.length ? `: ${problems.join("; ")}` : ""}`,
   );
-  for (const row of added) console.log(`       + [${row.sensitive ? "sensitive" : "-"}] ${row.content}`);
-  for (const row of updated) console.log(`       ~ #${row.id} [${row.sensitive ? "sensitive" : "-"}] ${row.content}`);
+  const tagsOf = (id: number) =>
+    db
+      .query<{ tag: string }, [number]>("SELECT tag FROM memory_tags WHERE memory_id = ? ORDER BY tag")
+      .all(id)
+      .map((r) => r.tag);
+  const language = tagLanguage(item.locale ?? "de-DE");
+  // Tags an update kept from the memory it changed were not written by the model.
+  const kept = (id: number) =>
+    new Set(existing.find((memory) => memory.id === id)?.tags.map((tag) => tag.toLowerCase()));
+  const count = countTags(
+    [
+      ...added.flatMap((row) => tagsOf(row.id)),
+      ...updated.flatMap((row) => tagsOf(row.id).filter((tag) => !kept(row.id).has(tag.toLowerCase()))),
+    ],
+    language,
+  );
+  tagCounts[language] = addCounts(tagCounts[language], count);
+  const said = item.messages
+    .filter((message) => message.role === "user")
+    .map((message) => message.content)
+    .join(" ");
+  translated += countTranslated(
+    said,
+    added.map((row) => row.content),
+  );
+  written += added.length;
+  for (const row of added) {
+    console.log(`       + [${row.sensitive ? "sensitive" : "-"}] ${row.content} (tags: ${tagsOf(row.id).join(", ")})`);
+  }
+  for (const row of updated) {
+    console.log(
+      `       ~ #${row.id} [${row.sensitive ? "sensitive" : "-"}] ${row.content} (tags: ${tagsOf(row.id).join(", ")})`,
+    );
+  }
+  if (count.wrong.length > 0) console.log(`       wrong tag language (${language}): ${count.wrong.join(", ")}`);
 }
 console.log(`model ${model}: ${passed}/${set.cases.length} cases as expected`);
+console.log(`added memories not in the user's language: ${translated} of ${written}`);
+for (const language of ["German", "English"] as const) {
+  console.log(`${language} locales, ${describeCount(tagCounts[language])}`);
+}

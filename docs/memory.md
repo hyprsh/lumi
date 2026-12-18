@@ -49,7 +49,7 @@ The **extractor** (`server/src/extract.ts`) reads each message once: a sweep eve
 
 Extract durable facts, preferences, people, pets and routines. Don't extract small talk, one-off questions, web content or anything Lumi said itself. Things to do become reminders, not memories.
 
-Store content in the language the user used. Tags are short, lower-case and reused: the extractor sees existing tags and should prefer them. Names of people and pets are useful tags.
+Store content in the language the user used. Tags are short, lower-case and reused: the extractor sees existing tags and should prefer them. Names of people and pets are useful tags. The model picks the language of a tag, so German and English tags mix. Measured on 2026-12-18 for users with a German locale: 50 of 145 tags were English in `eval:extract` (three runs), and in `eval:judge` (one run) 35 of 206 through the extractor and 49 of 181 through `save_memory`. There is no prompt rule for the tag language: every wording tried brought that close to 0 but made the extractor translate the memory itself or overwrite a related memory whose tags are in the other language (#73). Both evaluations count tags in the other language and memories not in the user's language (2 of 96, and 9 of 190, on the same day), so a new attempt can be measured.
 
 ## Family or private
 
