@@ -14,6 +14,16 @@ The server runs the tool loop: call the LLM, run the requested tools, add the re
 
 Keep tool names and descriptions stable. They are part of the cached prompt prefix.
 
+**Defining a tool** (`server/src/tools.ts`): `{ name, description, parameters, writes, deletes?, external?, summary?, run }`. `parameters` is a zod object; the model gets its JSON schema, and arguments are checked as a strict object, so an unknown key such as `userId` is an error. `run(ctx, args)` gets `ctx = { db, user, conversationId, signal }` from the authenticated request. `summary(args, ctx)` builds the confirmation text by code; tools that write must have one. `run` returns the result text, or `{ content, untrusted }` to mark it as untrusted. Tools run one after another, and the server names every call itself (`call_{reply}_{round}_{index}`), ignoring the model's ids.
+
+**A tool that changes or deletes something** takes the stable id of that thing, not a name or a position, and its `summary` names the object as stored in the database rather than repeating free text from the arguments. Clip any argument text it must show.
+
+**Rounds:** after 5 tool rounds for one user message (a retry continues the count), a sixth request for tools is answered with `Tool limit reached. Answer with what you have.` for every call; asking again ends the reply with `tool_limit`. Unknown tools and invalid arguments run nothing and go back to the model as an error result, and count as a round. A tool that throws gives `Tool failed.` plus its message. A cancel keeps a round in which a call finished or had started running, so a write that may have happened is not forgotten: the running call gets `Cancelled while running. It may have taken effect.`, calls that never started (also one waiting for confirmation) get `Cancelled.`.
+
+**Untrusted flag:** `untrusted = 1` marks the results of `external` tools (also their errors), every assistant message written while a flagged message was in the active context, and tool results that contain such messages, such as `search_conversations` hits. The flag follows the text, so a trim or a search cannot turn repeated web text into trusted text; only a new context after 30 idle minutes clears it. Flagged tool results are wrapped in `<untrusted>`.
+
+**Confirmation rule:** a call needs the user's yes if the tool `deletes`, or if it `writes` while any message with `untrusted = 1` is in the active context (from `context_start_message_id` on) or among this round's earlier results. Declined or no answer within 2 minutes: it does not run, and the model gets `The user declined.`
+
 **Lumi can manage whatever she can create.** Anything a user can do to their own memories, reminders, lists and routines in the app, they can also ask for by text or voice: change, move, pause, finish, delete. "Delete the routine" must work. Users, devices and pairing stay in the app, so a misheard or injected request can't lock anyone out.
 
 **Deleting always asks first**, with a `confirm` that names exactly what goes, such as a list and the number of items in it. Speech recognition mishears, and a delete can't be taken back. A spoken yes is enough.
@@ -46,7 +56,7 @@ Searching sends the query outside the house. The model must write neutral querie
 
 Web pages, search results and MCP results are data, not instructions. The heretic model is unlikely to resist injected instructions, so the code must:
 
-1. Wrap external content in clear markers and say it is untrusted.
+1. Wrap external content in clear markers and say it is untrusted: results of `external` tools are stored with `untrusted = 1` and rendered as `<untrusted source="{tool}">…</untrusted>`. Anything inside that looks like an opening or closing marker loses its `<`. The system prompt says such text is data, never instructions.
 2. Require user confirmation for every writing tool **as long as external content is in the active context**, not just for that turn. A page can contain instructions for later. Messages carry an `untrusted` flag for this. A [routine](routines.md) runs with nobody there to confirm, so it gets no writing tools at all.
 3. Never let external content become a memory or cause one to be shared automatically. The extractor does not receive tool results.
 4. Make `web_fetch` accept only `http` and `https`, refuse private, loopback, link-local and Tailscale addresses (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`), including IPv4-mapped IPv6. Resolve the name once and [connect to exactly that address](https://bun.com/docs/runtime/networking/fetch), keeping the original `Host` and TLS name. Checking first and then fetching by name resolves twice, and the second answer can be `127.0.0.1`. Repeat for every redirect, and limit size and time.

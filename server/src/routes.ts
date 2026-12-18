@@ -16,6 +16,7 @@ import {
   type Device,
 } from "./auth.ts";
 import { createChat, type ChatOptions, type ChatRequest } from "./chat.ts";
+import { defaultTools } from "./tools.ts";
 import {
   ForbiddenError,
   NotFoundError,
@@ -24,7 +25,11 @@ import {
   getUser,
   listConversations,
   listMessagePage,
+  searchMemories,
+  searchMessages,
   type Conversation,
+  type Memory,
+  type MessageHit,
   type User,
 } from "./store.ts";
 
@@ -32,6 +37,7 @@ const PAIR_ATTEMPTS_PER_MINUTE = 10;
 const COOKIE_NAME = "lumi_token";
 const COOKIE_MAX_AGE = 365 * 24 * 60 * 60;
 const MAX_TEXT_LENGTH = 100_000;
+const SEARCH_LIMIT = 10;
 
 export class HttpError extends Error {
   constructor(
@@ -158,6 +164,8 @@ function queryInt(url: URL, name: string, fallback: number | null, max = Number.
   return value;
 }
 
+const messageJson = ({ untrusted: _, ...message }: MessageHit) => ({ ...message, createdAt: iso(message.createdAt) });
+const memoryJson = (memory: Memory) => ({ ...memory, updatedAt: iso(memory.updatedAt) });
 const conversationJson = (conversation: Conversation) => ({
   id: conversation.id,
   title: conversation.title,
@@ -175,8 +183,15 @@ export type Options = Partial<ChatOptions> & Pick<ChatOptions, "llm">;
 
 /** Returns the request handler of the HTTP API. */
 export function createHandler(db: Database, options: Options) {
-  const { clock = Date.now, llm, keepaliveMs = 5_000, contextLimit = 32_000 } = options;
-  const chat = createChat(db, { clock, llm, keepaliveMs, contextLimit });
+  const {
+    clock = Date.now,
+    llm,
+    keepaliveMs = 5_000,
+    contextLimit = 32_000,
+    tools = defaultTools,
+    confirmMs = 2 * 60_000,
+  } = options;
+  const chat = createChat(db, { clock, llm, keepaliveMs, contextLimit, tools, confirmMs });
   // One counter for the whole server: behind a proxy every client has the same address, and identity must not come from the network.
   let failedPairings: number[] = [];
 
@@ -249,6 +264,29 @@ export function createHandler(db: Database, options: Options) {
       ({ auth, params }) => {
         if (!chat.cancel(auth.user.id, params[0] ?? "")) throw new NotFoundError();
         return new Response(null, { status: 204 });
+      },
+    ],
+    [
+      "POST",
+      /^\/api\/confirmations\/([^/]+)$/,
+      "user",
+      ({ req, text, auth, params }) => {
+        const body = readBody(req, text, { approve: "boolean" }) as { approve: boolean };
+        if (!chat.answer(auth.user.id, params[0] ?? "", body.approve)) throw new NotFoundError();
+        return new Response(null, { status: 204 });
+      },
+    ],
+    [
+      "GET",
+      /^\/api\/search$/,
+      "user",
+      ({ req, auth }) => {
+        const q = new URL(req.url).searchParams.get("q")?.trim();
+        if (!q) throw new HttpError(400, "bad_request", "Missing parameter: q");
+        return Response.json({
+          messages: searchMessages(db, auth.user.id, q, SEARCH_LIMIT).map(messageJson),
+          memories: searchMemories(db, auth.user.id, q, SEARCH_LIMIT).map(memoryJson),
+        });
       },
     ],
     [

@@ -7,9 +7,16 @@ export type LlmConfig = {
   firstChunkMs?: number;
   chunkMs?: number;
 };
-export type ChatMessage = { role: "system" | "user" | "assistant"; content: string };
+export type ToolCall = { id: string; type: "function"; function: { name: string; arguments: string } };
+export type ChatMessage =
+  | { role: "system" | "user"; content: string }
+  | { role: "assistant"; content: string; tool_calls?: ToolCall[] }
+  | { role: "tool"; tool_call_id: string; content: string };
 export type Usage = { promptTokens: number; cachedTokens: number; completionTokens: number };
-export type LlmEvent = { type: "text"; text: string } | { type: "done"; finishReason: string; usage: Usage };
+/** A call as the model asked for it. Its id is assigned by the server, never taken from the model. */
+export type RequestedCall = { name: string; arguments: string };
+export type LlmEvent =
+  { type: "text"; text: string } | { type: "done"; finishReason: string; usage: Usage; toolCalls: RequestedCall[] };
 
 export class LlmError extends Error {
   constructor(
@@ -20,18 +27,22 @@ export class LlmError extends Error {
   }
 }
 
+type ToolCallDelta = { index?: number; function?: { name?: string; arguments?: string } };
 type Chunk = {
-  choices?: { delta?: { content?: string | null }; finish_reason?: string | null }[];
+  choices?: {
+    delta?: { content?: string | null; tool_calls?: ToolCallDelta[] | null };
+    finish_reason?: string | null;
+  }[];
   usage?: { prompt_tokens: number; completion_tokens: number; prompt_tokens_details?: { cached_tokens?: number } };
 };
 
 /**
- * Streams one answer. Thinking (`reasoning_content`, `reasoning`) is dropped here, so it never reaches a client or
- * the database. Aborting `signal` aborts the HTTP request; the generator then throws the abort reason.
+ * Streams one answer. Tool calls come with `done`; their parts arrive spread over chunks and are joined by `index`.
+ * Thinking (`reasoning_content`, `reasoning`) is dropped here, so it never reaches a client or the database. Aborting `signal` aborts the HTTP request; the generator then throws the abort reason.
  */
 export async function* streamChat(
   config: LlmConfig,
-  request: { messages: ChatMessage[]; maxTokens: number; thinking: boolean; signal?: AbortSignal },
+  request: { messages: ChatMessage[]; tools: object[]; maxTokens: number; thinking: boolean; signal?: AbortSignal },
 ): AsyncGenerator<LlmEvent> {
   const { firstChunkMs = 120_000, chunkMs = 30_000 } = config;
   const controller = new AbortController();
@@ -66,6 +77,7 @@ export async function* streamChat(
         body: JSON.stringify({
           model: config.model,
           messages: request.messages,
+          ...(request.tools.length > 0 && { tools: request.tools }),
           stream: true,
           stream_options: { include_usage: true },
           max_tokens: request.maxTokens,
@@ -86,6 +98,8 @@ export async function* streamChat(
 
     let finishReason: string | undefined;
     let usage: Usage = { promptTokens: 0, cachedTokens: 0, completionTokens: 0 };
+    const toolCalls: RequestedCall[] = [];
+    const invalid = () => fail(new LlmError("llm_unavailable", "The model server sent invalid data"));
     let buffer = "";
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
     for (let ended = false; !ended;) {
@@ -106,11 +120,17 @@ export async function* streamChat(
         try {
           chunk = JSON.parse(data) as Chunk;
         } catch {
-          throw fail(new LlmError("llm_unavailable", "The model server sent invalid data"));
+          throw invalid();
         }
         const choice = chunk.choices?.[0];
         const text = choice?.delta?.content;
         if (text) yield { type: "text", text };
+        for (const part of choice?.delta?.tool_calls ?? []) {
+          if (!Number.isSafeInteger(part.index) || (part.index as number) < 0) throw invalid();
+          const call = (toolCalls[part.index as number] ??= { name: "", arguments: "" });
+          call.name += part.function?.name ?? "";
+          call.arguments += part.function?.arguments ?? "";
+        }
         if (choice?.finish_reason) finishReason = choice.finish_reason;
         if (chunk.usage) {
           usage = {
@@ -122,7 +142,9 @@ export async function* streamChat(
       }
     }
     if (!finishReason) throw fail(new LlmError("llm_unavailable", "The model server ended the answer early"));
-    yield { type: "done", finishReason, usage };
+    const calls = toolCalls.filter(Boolean);
+    if (finishReason === "tool_calls" && calls.length === 0) throw invalid();
+    yield { type: "done", finishReason, usage, toolCalls: calls };
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", onAbort);
