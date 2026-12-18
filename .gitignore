@@ -4,3 +4,4 @@ __pycache__/
 .env
 *.sqlite*
 .DS_Store
+deploy/searxng/.env
