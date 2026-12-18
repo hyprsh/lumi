@@ -286,10 +286,59 @@ test("a spoken turn: transcript, voice message, sentences to the worker, audio t
 
 test("each sentence is spoken in its own language, the profile language when unclear", async () => {
   const { w } = await open(benToken);
-  llm.script(reply("Das ist ein schöner Tag für uns. Okay. It is a lovely day for a walk."));
+  llm.script(
+    reply("Das ist ein schöner Tag für uns. Okay then, lovely Tuesday morning. It is a lovely day for a walk."),
+  );
   transcript(w, "Say something", "en");
   await until(() => sent(w, "speak.end").length === 1);
   expect(sent(w, "speak").map((m) => m.lang)).toEqual(["de", "en", "en"]);
+});
+
+test("a short sentence is sent to the worker together with the next one, and stored whole (#74)", async () => {
+  const { d, w } = await open();
+  llm.script(reply("Hallo! Wie kann ich dir helfen?"));
+  transcript(w, "Hallo Lumi");
+  const response = (await d.next("response.start")).response as number;
+  await until(() => sent(w, "speak.end").length === 1);
+  expect(sent(w, "speak")).toEqual([
+    { type: "speak", response, segment: 0, text: "Hallo! Wie kann ich dir helfen?", lang: "de" },
+  ]);
+  w.frame(response);
+  w.send({ type: "segment.done", response, segment: 0, durationMs: 1500 });
+  w.send({ type: "speak.done", response });
+  await d.next("response.end");
+  d.send({ type: "playback", response, playedMs: 1500, finished: true });
+  await until(() => rows("SELECT 1 FROM messages WHERE role = 'assistant'").length === 1);
+  expect(rows("SELECT content, interrupted FROM messages WHERE role = 'assistant'")).toEqual([
+    { content: "Hallo! Wie kann ich dir helfen?", interrupted: 0 },
+  ]);
+});
+
+test("a reply of one short sentence is still spoken", async () => {
+  const { w } = await open();
+  llm.script(reply("Klar."));
+  transcript(w, "Kannst du das");
+  await until(() => sent(w, "speak.end").length === 1);
+  expect(sent(w, "speak").map((m) => m.text)).toEqual(["Klar."]);
+});
+
+test("an interruption inside a joined piece keeps the whole piece or nothing", async () => {
+  const text = "Hallo! Das ist der erste Satz. Das ist der zweite Satz.";
+  const heardPiece = await speaking(text);
+  heardPiece.w.send({ type: "speech.sustained" });
+  await heardPiece.d.next("speech.cancel");
+  heardPiece.d.send({ type: "playback", response: heardPiece.response, playedMs: 1, finished: false });
+  await until(() => answers()[0]?.interrupted === 1);
+  expect(answers()).toEqual([{ content: "Hallo! Das ist der erste Satz.", interrupted: 1 }]);
+});
+
+test("an interruption before any audio of a joined piece was played stores nothing of it", async () => {
+  const { d, w, response } = await speaking("Hallo! Das ist der erste Satz. Das ist der zweite Satz.");
+  w.send({ type: "speech.sustained" });
+  await d.next("speech.cancel");
+  d.send({ type: "playback", response, playedMs: 0, finished: false });
+  await until(() => answers()[0]?.interrupted === 1);
+  expect(answers()).toEqual([{ content: "", interrupted: 1 }]);
 });
 
 test("a reply with nothing to speak ends at once and goes back to listening", async () => {
@@ -397,7 +446,7 @@ test("a text reply running in the same conversation makes the spoken turn a repl
 test("the device closing mid-reply stores the reply as cancelled and closes the worker socket", async () => {
   const { d, w } = await open();
   const wait = gate();
-  llm.script([{ text: "Erster Satz. Zwei" }, { wait: wait.promise }, { text: "ter." }]);
+  llm.script([{ text: "Das ist der erste Satz. Zwei" }, { wait: wait.promise }, { text: "ter." }]);
   transcript(w, "Erzähl was");
   await until(() => sent(w, "speak").length === 1);
   d.ws.close();
@@ -412,7 +461,7 @@ test("the device closing mid-reply stores the reply as cancelled and closes the 
 test("the worker closing mid-reply is fatal; the reply is stored as cancelled", async () => {
   const { d, w } = await open();
   const wait = gate();
-  llm.script([{ text: "Erster Satz. Zwei" }, { wait: wait.promise }, { text: "ter." }]);
+  llm.script([{ text: "Das ist der erste Satz. Zwei" }, { wait: wait.promise }, { text: "ter." }]);
   transcript(w, "Erzähl was");
   await until(() => sent(w, "speak").length === 1);
   w.close(1011);
@@ -426,7 +475,7 @@ test("the worker closing mid-reply is fatal; the reply is stored as cancelled", 
 // --- Barge-in and what is stored ---
 
 /** A turn whose three sentences went to the worker; the first one's audio reached the device. */
-async function speaking(sentences = "Erster Satz. Zweiter Satz. Dritter Satz.") {
+async function speaking(sentences = "Das ist der erste Satz. Das ist der zweite Satz. Das ist der dritte Satz.") {
   const opened = await open();
   const { d, w } = opened;
   llm.script(reply(sentences));
@@ -457,13 +506,15 @@ test("speech while speaking cancels at once; late audio is dropped; the sentence
   w.send({ type: "speak.done", response });
   d.send({ type: "playback", response, playedMs: 1200, finished: false });
   await until(
-    () => answers()[0]?.interrupted === 1 && answers()[0]?.content !== "Erster Satz. Zweiter Satz. Dritter Satz.",
+    () =>
+      answers()[0]?.interrupted === 1 &&
+      answers()[0]?.content !== "Das ist der erste Satz. Das ist der zweite Satz. Das ist der dritte Satz.",
   );
-  expect(answers()).toEqual([{ content: "Erster Satz. Zweiter Satz.", interrupted: 1 }]);
+  expect(answers()).toEqual([{ content: "Das ist der erste Satz. Das ist der zweite Satz.", interrupted: 1 }]);
   await Bun.sleep(150);
   expect(afterCancel(d)).toEqual(["state"]);
   expect(states(d)).toEqual(["listening", "thinking", "speaking", "listening"]);
-  expect(answers()).toEqual([{ content: "Erster Satz. Zweiter Satz.", interrupted: 1 }]);
+  expect(answers()).toEqual([{ content: "Das ist der erste Satz. Das ist der zweite Satz.", interrupted: 1 }]);
 });
 
 test("without a playback report the sentences whose audio was sent completely are stored", async () => {
@@ -474,12 +525,12 @@ test("without a playback report the sentences whose audio was sent completely ar
   w.send({ type: "speech.sustained" });
   await d.next("speech.cancel");
   await until(() => answers()[0]?.interrupted === 1);
-  expect(answers()).toEqual([{ content: "Erster Satz.", interrupted: 1 }]);
+  expect(answers()).toEqual([{ content: "Das ist der erste Satz.", interrupted: 1 }]);
   // A report after the wait, and one for an unknown reply, change nothing.
   d.send({ type: "playback", response, playedMs: 5000, finished: false });
   d.send({ type: "playback", response: response + 7, playedMs: 5000, finished: true });
   await Bun.sleep(30);
-  expect(answers()).toEqual([{ content: "Erster Satz.", interrupted: 1 }]);
+  expect(answers()).toEqual([{ content: "Das ist der erste Satz.", interrupted: 1 }]);
 });
 
 test("nothing played stores an empty interrupted answer", async () => {
@@ -494,7 +545,11 @@ test("nothing played stores an empty interrupted answer", async () => {
 test("speech while the reply still streams aborts the model request; the next turn sees what was heard", async () => {
   const { d, w } = await open();
   const wait = gate();
-  llm.script([{ text: "Erster Satz. Zweiter Satz. Drit" }, { wait: wait.promise }, { text: "ter Satz." }]);
+  llm.script([
+    { text: "Das ist der erste Satz. Das ist der zweite Satz. Das ist der drit" },
+    { wait: wait.promise },
+    { text: "te Satz." },
+  ]);
   transcript(w, "Erzähl was");
   const response = (await d.next("response.start")).response as number;
   await until(() => sent(w, "speak").length === 2);
@@ -505,27 +560,29 @@ test("speech while the reply still streams aborts the model request; the next tu
   await d.next("speech.cancel");
   await until(() => llm.aborted.has(requests - 1));
   d.send({ type: "playback", response, playedMs: 300, finished: false });
-  await until(() => answers()[0]?.interrupted === 1 && answers()[0]?.content === "Erster Satz.");
+  await until(() => answers()[0]?.interrupted === 1 && answers()[0]?.content === "Das ist der erste Satz.");
   wait.open();
   llm.script(reply("Gut."));
   transcript(w, "Halt, etwas anderes");
   await until(() => llm.requests.length === requests + 1);
   const messages = llm.requests.at(-1)?.messages ?? [];
-  expect(messages.at(-2)).toEqual({ role: "assistant", content: "Erster Satz." });
+  expect(messages.at(-2)).toEqual({ role: "assistant", content: "Das ist der erste Satz." });
   expect(afterCancel(d).filter((type) => type.startsWith("response.") || type === "audio")[0]).toBe("response.start");
 });
 
 test("a reply that finished in the model but is still playing is cut to what was heard", async () => {
   const { d, w, response } = await speaking();
   await until(() => answers().length === 1);
-  expect(answers()).toEqual([{ content: "Erster Satz. Zweiter Satz. Dritter Satz.", interrupted: 0 }]);
+  expect(answers()).toEqual([
+    { content: "Das ist der erste Satz. Das ist der zweite Satz. Das ist der dritte Satz.", interrupted: 0 },
+  ]);
   w.send({ type: "segment.done", response, segment: 0, durationMs: 1000 });
   w.send({ type: "speech.sustained" });
   await d.next("speech.cancel");
   d.send({ type: "playback", response: response - 1, playedMs: 3000, finished: false }); // an old reply
   d.send({ type: "playback", response, playedMs: 999, finished: false });
   await until(() => answers()[0]?.interrupted === 1);
-  expect(answers()).toEqual([{ content: "Erster Satz.", interrupted: 1 }]);
+  expect(answers()).toEqual([{ content: "Das ist der erste Satz.", interrupted: 1 }]);
 });
 
 test("speech while listening, and short speech without speech.sustained, cancel nothing", async () => {
@@ -547,7 +604,9 @@ test("speech while listening, and short speech without speech.sustained, cancel 
   w.send({ type: "speech.sustained" });
   await Bun.sleep(30);
   expect(d.types()).not.toContain("speech.cancel");
-  expect(answers()).toEqual([{ content: "Erster Satz. Zweiter Satz. Dritter Satz.", interrupted: 0 }]);
+  expect(answers()).toEqual([
+    { content: "Das ist der erste Satz. Das ist der zweite Satz. Das ist der dritte Satz.", interrupted: 0 },
+  ]);
   expect(rows("SELECT content FROM messages WHERE role = 'user'")).toEqual([{ content: "Erzähl was" }]);
 });
 
@@ -1058,7 +1117,7 @@ test("the next transcript waits for the playback report inside the window; the s
   d.send({ type: "playback", response, playedMs: 1200, finished: false });
   await until(() => answers().length === 2);
   expect(answers()).toEqual([
-    { content: "Erster Satz. Zweiter Satz.", interrupted: 1 },
+    { content: "Das ist der erste Satz. Das ist der zweite Satz.", interrupted: 1 },
     { content: "Gut.", interrupted: 0 },
   ]);
 });
@@ -1183,20 +1242,22 @@ test("playedMs must be a finite number of at least 0; a sentence without audio s
   }
   d.send({ type: "playback", response, playedMs: 1e200, finished: false });
   await until(() => answers()[0]?.interrupted === 1);
-  expect(answers()).toEqual([{ content: "Erster Satz.", interrupted: 1 }]);
+  expect(answers()).toEqual([{ content: "Das ist der erste Satz.", interrupted: 1 }]);
 });
 
 test("the cut is counted on the stored, normalised text", async () => {
-  const { d, w, response } = await speaking("First. A\u0308A\u0308A\u0308.");
+  const { d, w, response } = await speaking("This is the first. A\u0308A\u0308A\u0308 are the second.");
   w.send({ type: "speech.sustained" });
   await d.next("speech.cancel");
   d.send({ type: "playback", response, playedMs: 1, finished: false });
   await until(() => answers()[0]?.interrupted === 1);
-  expect(answers()).toEqual([{ content: "First.", interrupted: 1 }]);
+  expect(answers()).toEqual([{ content: "This is the first.", interrupted: 1 }]);
 });
 
 test("a repeated sentence is cut at the right one", async () => {
-  const { d, w, response } = await speaking("**Ja.** Ja. Ja. 😀 Gut.");
+  const { d, w, response } = await speaking(
+    "**Das stimmt ganz sicher.** Das stimmt ganz sicher. Das stimmt ganz sicher. 😀 Gut so, danke dir.",
+  );
   w.send({ type: "segment.done", response, segment: 0, durationMs: 500 });
   w.frame(response);
   w.send({ type: "segment.done", response, segment: 1, durationMs: 500 });
@@ -1204,8 +1265,10 @@ test("a repeated sentence is cut at the right one", async () => {
   await d.next("speech.cancel");
   d.send({ type: "playback", response, playedMs: 900, finished: false });
   await until(() => answers()[0]?.interrupted === 1);
-  // The splitter keeps "**Ja.** Ja." together; the second sentence is the next "Ja.", not the one inside the first.
-  expect(answers()).toEqual([{ content: "**Ja.** Ja. Ja.", interrupted: 1 }]);
+  // The splitter keeps "**Das stimmt ganz sicher.** Das stimmt ganz sicher." together; the second piece is the next "Das stimmt ganz sicher.", not the one inside the first.
+  expect(answers()).toEqual([
+    { content: "**Das stimmt ganz sicher.** Das stimmt ganz sicher. Das stimmt ganz sicher.", interrupted: 1 },
+  ]);
 });
 
 test("worker errors are logged without their text", async () => {
@@ -1330,7 +1393,7 @@ test("an earlier playback timer does not store a later interruption early", asyn
   const t0 = performance.now();
   first.d.send({ type: "playback", response: first.response, playedMs: 0, finished: false });
   await Bun.sleep(150);
-  llm.script(reply("Eins. Zwei. Drei."));
+  llm.script(reply("Das ist Satz eins. Das ist Satz zwei. Das ist Satz drei."));
   transcript(first.w, "Noch mal");
   const response = (await first.d.next("response.start")).response as number;
   await until(() => sent(first.w, "speak.end").length === 2);
@@ -1342,7 +1405,7 @@ test("an earlier playback timer does not store a later interruption early", asyn
   await Bun.sleep(t0 + 680 - performance.now()); // past the first timer, inside the second window
   first.d.send({ type: "playback", response, playedMs: 1500, finished: false });
   await until(() => answers().at(-1)?.interrupted === 1);
-  expect(answers().at(-1)).toEqual({ content: "Eins. Zwei.", interrupted: 1 });
+  expect(answers().at(-1)).toEqual({ content: "Das ist Satz eins. Das ist Satz zwei.", interrupted: 1 });
 });
 
 test("closing the device stores a waiting interruption at once", async () => {
@@ -1353,7 +1416,7 @@ test("closing the device stores a waiting interruption at once", async () => {
   await d.next("speech.cancel");
   d.ws.close();
   await until(() => answers()[0]?.interrupted === 1);
-  expect(answers()).toEqual([{ content: "Erster Satz.", interrupted: 1 }]);
+  expect(answers()).toEqual([{ content: "Das ist der erste Satz.", interrupted: 1 }]);
 });
 
 // --- Review round 2 ---
@@ -1468,7 +1531,7 @@ test("the end-of-turn fallback follows the estimated end of playback, also after
 
 test("a sentence counts as started only if a frame of it was sent", async () => {
   const { d, w } = await open();
-  llm.script(reply("Erster Satz. Zweiter Satz. Dritter Satz."));
+  llm.script(reply("Das ist der erste Satz. Das ist der zweite Satz. Das ist der dritte Satz."));
   transcript(w, "Erzähl was");
   const response = (await d.next("response.start")).response as number;
   await until(() => sent(w, "speak.end").length === 1);
@@ -1479,5 +1542,5 @@ test("a sentence counts as started only if a frame of it was sent", async () => 
   await d.next("speech.cancel");
   d.send({ type: "playback", response, playedMs: 1e200, finished: false });
   await until(() => answers()[0]?.interrupted === 1);
-  expect(answers()).toEqual([{ content: "Erster Satz.", interrupted: 1 }]);
+  expect(answers()).toEqual([{ content: "Das ist der erste Satz.", interrupted: 1 }]);
 });
