@@ -11,7 +11,7 @@ cd server && ./node_modules/.bin/bun fmt          # format
 cd voice-worker && uv run ruff format             # format
 ```
 
-`LUMI_URL` is the address the apps use to reach the server (needed for pairing links). `LUMI_DB` is the SQLite file, default `server/lumi.sqlite`.
+`LUMI_URL` is the address the apps use to reach the server (needed for pairing links). `LUMI_DB` is the SQLite file, default `server/lumi.sqlite`. `LUMI_LLM_URL` is the OpenAI-compatible model server, default `http://127.0.0.1:8081/v1`. `LUMI_LLM_MODEL` is the model name it serves; the server refuses to start without it.
 
 CI runs on Linux, so nothing in `./verify` may need MLX or a model.
 

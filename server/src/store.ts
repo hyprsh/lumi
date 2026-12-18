@@ -36,6 +36,9 @@ export type NewMessage = {
   modality?: Message["modality"];
   lang?: string;
   clientMessageId?: string;
+  contextBlock?: string;
+  responseId?: string;
+  interrupted?: boolean;
 };
 export type Memory = {
   id: number;
@@ -133,11 +136,26 @@ export function appendMessage(
     const modality = message.modality ?? "text";
     const content = message.content.normalize("NFC");
     const row = db
-      .query<{ id: number }, [number, string, string, string, string | null, string | null, number]>(
-        `INSERT INTO messages (conversation_id, role, modality, content, lang, client_message_id, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+      .query<
+        { id: number },
+        [number, string, string, string, string | null, string | null, string | null, string | null, number, number]
+      >(
+        `INSERT INTO messages (conversation_id, role, modality, content, lang, client_message_id, context_block,
+           response_id, interrupted, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
       )
-      .get(conversationId, message.role, modality, content, message.lang ?? null, message.clientMessageId ?? null, now);
+      .get(
+        conversationId,
+        message.role,
+        modality,
+        content,
+        message.lang ?? null,
+        message.clientMessageId ?? null,
+        message.contextBlock ?? null,
+        message.responseId ?? null,
+        message.interrupted ? 1 : 0,
+        now,
+      );
     if (!row) throw new Error("Insert returned no row");
     return {
       id: row.id,
@@ -157,6 +175,118 @@ export function listMessages(db: Database, userId: number, conversationId: numbe
     .query<Message, [number, number]>(
       `SELECT ${MESSAGE_COLUMNS} FROM messages m JOIN conversations c ON c.id = m.conversation_id
        WHERE m.conversation_id = ? AND c.user_id = ? ORDER BY m.id`,
+    )
+    .all(conversationId, userId);
+}
+
+/** Returns false if the conversation is not the user's. Its messages go with it. */
+export function deleteConversation(db: Database, userId: number, id: number): boolean {
+  return db.query("DELETE FROM conversations WHERE id = ? AND user_id = ?").run(id, userId).changes > 0;
+}
+
+export type MessageItem = Pick<Message, "id" | "role" | "modality" | "content" | "createdAt"> & { interrupted: number };
+
+/** User and assistant messages with `id < before`, at most `limit` of the newest, returned oldest first. */
+export function listMessagePage(
+  db: Database,
+  userId: number,
+  conversationId: number,
+  before: number | null,
+  limit: number,
+): MessageItem[] {
+  return db
+    .query<MessageItem, [number, number, number | null, number | null, number]>(
+      `SELECT * FROM (
+         SELECT m.id, m.role, m.modality, m.content, m.interrupted, m.created_at AS createdAt
+         FROM messages m JOIN conversations c ON c.id = m.conversation_id
+         WHERE m.conversation_id = ? AND c.user_id = ? AND m.role IN ('user', 'assistant') AND (? IS NULL OR m.id < ?)
+         ORDER BY m.id DESC LIMIT ?
+       ) ORDER BY id`,
+    )
+    .all(conversationId, userId, before, before, limit);
+}
+
+/** The user's message with this client id, in any of their conversations. */
+export function findMessageByClientId(
+  db: Database,
+  userId: number,
+  clientMessageId: string,
+): { id: number; conversationId: number } | undefined {
+  return (
+    db
+      .query<{ id: number; conversationId: number }, [number, string]>(
+        `SELECT m.id, m.conversation_id AS conversationId FROM messages m JOIN conversations c ON c.id = m.conversation_id
+         WHERE c.user_id = ? AND m.client_message_id = ? ORDER BY m.id LIMIT 1`,
+      )
+      .get(userId, clientMessageId) ?? undefined
+  );
+}
+
+/** The stored assistant reply to a user message: the first assistant message after it, before the next user message. */
+export function findReply(
+  db: Database,
+  userId: number,
+  userMessageId: number,
+): { id: number; content: string; interrupted: number; responseId: string | null } | undefined {
+  return (
+    db
+      .query<{ id: number; content: string; interrupted: number; responseId: string | null }, [number, number]>(
+        `SELECT r.id, r.content, r.interrupted, r.response_id AS responseId FROM messages u
+         JOIN conversations c ON c.id = u.conversation_id AND c.user_id = ?
+         JOIN messages r ON r.conversation_id = u.conversation_id AND r.id > u.id AND r.role = 'assistant'
+         WHERE u.id = ? AND NOT EXISTS (
+           SELECT 1 FROM messages n WHERE n.conversation_id = u.conversation_id AND n.role = 'user'
+             AND n.id > u.id AND n.id < r.id)
+         ORDER BY r.id LIMIT 1`,
+      )
+      .get(userId, userMessageId) ?? undefined
+  );
+}
+
+/** True if the message is the newest of its conversation. False if it is not the user's. */
+export function isNewestMessage(db: Database, userId: number, messageId: number): boolean {
+  return (
+    db
+      .query(
+        `SELECT 1 FROM messages m JOIN conversations c ON c.id = m.conversation_id
+         WHERE m.id = ? AND c.user_id = ?
+           AND NOT EXISTS (SELECT 1 FROM messages n WHERE n.conversation_id = m.conversation_id AND n.id > m.id)`,
+      )
+      .get(messageId, userId) !== null
+  );
+}
+
+/** Time of the conversation's newest message, or undefined if it has none. */
+export function lastMessageAt(db: Database, userId: number, conversationId: number): number | undefined {
+  return (
+    db
+      .query<{ at: number | null }, [number, number]>(
+        `SELECT max(m.created_at) AS at FROM messages m JOIN conversations c ON c.id = m.conversation_id
+         WHERE m.conversation_id = ? AND c.user_id = ?`,
+      )
+      .get(conversationId, userId)?.at ?? undefined
+  );
+}
+
+export function setContextStart(db: Database, userId: number, conversationId: number, messageId: number) {
+  db.query("UPDATE conversations SET context_start_message_id = ? WHERE id = ? AND user_id = ?").run(
+    messageId,
+    conversationId,
+    userId,
+  );
+}
+
+export type ContextMessage = { id: number; role: "user" | "assistant"; content: string; contextBlock: string | null };
+
+/** User and assistant messages from the conversation's context start on (all if none), oldest first. */
+export function activeContext(db: Database, userId: number, conversationId: number): ContextMessage[] {
+  return db
+    .query<ContextMessage, [number, number]>(
+      `SELECT m.id, m.role, m.content, m.context_block AS contextBlock
+       FROM messages m JOIN conversations c ON c.id = m.conversation_id
+       WHERE m.conversation_id = ? AND c.user_id = ? AND m.role IN ('user', 'assistant')
+         AND m.id >= coalesce(c.context_start_message_id, 0)
+       ORDER BY m.id`,
     )
     .all(conversationId, userId);
 }
