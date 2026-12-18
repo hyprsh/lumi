@@ -1,0 +1,76 @@
+# The iOS app (docs/app.md#project). `xcodegen generate` makes Lumi.xcodeproj from this file; the project is not kept in
+# git. No team ID here: for a phone, run `APPLE_TEAM_ID=<team> xcodegen generate`; simulator builds need no team.
+name: Lumi
+options:
+  bundleIdPrefix: sh.hypr
+  deploymentTarget:
+    iOS: "27.0"
+packages:
+  LumiKit:
+    path: LumiKit
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1"
+    CODE_SIGN_STYLE: Automatic
+    DEVELOPMENT_TEAM: ${APPLE_TEAM_ID}
+targets:
+  Lumi:
+    type: application
+    platform: iOS
+    sources: [Lumi]
+    dependencies:
+      - package: LumiKit
+    scheme:
+      testTargets: [LumiTests]
+    entitlements:
+      path: Lumi/Lumi.entitlements
+      properties:
+        # The first group is where new Keychain items go; the notification extension gets the same one.
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)sh.hypr.lumi.shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: sh.hypr.lumi.ios
+        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        # No app icon yet.
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+        LOCALIZATION_PREFERS_STRING_CATALOGS: YES
+        SWIFT_EMIT_LOC_STRINGS: YES
+    info:
+      path: Lumi/Info.plist
+      properties:
+        CFBundleDisplayName: Lumi
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleDevelopmentRegion: en
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        CFBundleURLTypes:
+          - CFBundleURLName: sh.hypr.lumi.pair
+            CFBundleURLSchemes: [lumi]
+        NSCameraUsageDescription: Lumi uses the camera only to scan the pairing QR code.
+        NSLocalNetworkUsageDescription: Lumi connects to your family’s Lumi server on your home network.
+        ITSAppUsesNonExemptEncryption: false
+        # Plain HTTP only to addresses on the local network, such as a test server on the Mac.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+  # What needs the app's entitlements, such as the Keychain. Runs in the simulator.
+  LumiTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [LumiTests]
+    dependencies:
+      - target: Lumi
+      - package: LumiKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: sh.hypr.lumi.ios.tests
+        GENERATE_INFOPLIST_FILE: YES

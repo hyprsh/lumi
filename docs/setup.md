@@ -5,6 +5,7 @@
 ```sh
 ./verify                 # all checks, also what CI runs
 ./verify server          # or voice-worker
+./verify apple-app       # the iOS app, macOS with Xcode only; not part of ./verify (docs/app.md#project)
 cd server && ./node_modules/.bin/bun start        # http://127.0.0.1:3000
 cd server && LUMI_URL=https://lumi.example.ts.net ./node_modules/.bin/bun run admin:create Anna   # first admin: prints pairing code and QR (`admin:create Anna de-CH` for another locale)
 cd server && LUMI_URL=https://lumi.example.ts.net ./node_modules/.bin/bun run admin:pair Anna   # new code for an existing user (replaces its unused code; `admin:pair Anna <id>` if two share a name)

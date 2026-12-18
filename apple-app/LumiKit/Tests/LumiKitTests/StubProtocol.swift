@@ -1,0 +1,93 @@
+import Foundation
+import Synchronization
+
+/// Answers requests of a `URLSession` made with `StubProtocol.session(_:)`. Each session gets its own host, so tests
+/// can run in parallel.
+final class StubProtocol: URLProtocol {
+    enum Reply: Sendable {
+        case response(status: Int, body: String, contentType: String = "application/json", delay: Double = 0)
+        case failure(URLError.Code)
+        /// A 307 to `location`.
+        case redirect(to: URL)
+    }
+
+    struct Stub: Sendable {
+        let reply: @Sendable (URLRequest) -> Reply
+    }
+
+    private static let stubs = Mutex<[String: Stub]>([:])
+    private static let requests = Mutex<[String: [URLRequest]]>([:])
+
+    /// A base URL whose requests `reply` answers.
+    static func baseURL(_ reply: @escaping @Sendable (URLRequest) -> Reply) -> URL {
+        let host = "stub-\(UUID().uuidString.lowercased()).example"
+        stubs.withLock { $0[host] = Stub(reply: reply) }
+        return URL(string: "https://\(host)")!
+    }
+
+    static func requests(to url: URL) -> [URLRequest] {
+        requests.withLock { $0[url.host() ?? ""] ?? [] }
+    }
+
+    static let session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StubProtocol.self]
+        return URLSession(configuration: configuration)
+    }()
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let host = request.url?.host() ?? ""
+        var recorded = request
+        // URLSession moves the body into a stream before a protocol sees it.
+        if recorded.httpBody == nil, let stream = request.httpBodyStream {
+            stream.open()
+            var body = Data()
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            while stream.hasBytesAvailable {
+                let count = stream.read(&buffer, maxLength: buffer.count)
+                if count <= 0 { break }
+                body.append(buffer, count: count)
+            }
+            stream.close()
+            recorded.httpBody = body
+        }
+        Self.requests.withLock { $0[host, default: []].append(recorded) }
+        guard let stub = Self.stubs.withLock({ $0[host] }) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.cannotFindHost))
+            return
+        }
+        switch stub.reply(recorded) {
+        case .failure(let code):
+            client?.urlProtocol(self, didFailWithError: URLError(code))
+        case .redirect(let location):
+            let response = HTTPURLResponse(
+                url: request.url!, statusCode: 307, httpVersion: "HTTP/1.1",
+                headerFields: ["Location": location.absoluteString, "Content-Length": "0"])!
+            var next = request
+            next.url = location
+            client?.urlProtocol(self, wasRedirectedTo: next, redirectResponse: response)
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocolDidFinishLoading(self)
+        case .response(let status, let body, let contentType, let delay):
+            let response = HTTPURLResponse(
+                url: request.url!, statusCode: status, httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": contentType])!
+            nonisolated(unsafe) let loader = self
+            let answer = {
+                loader.client?.urlProtocol(loader, didReceive: response, cacheStoragePolicy: .notAllowed)
+                loader.client?.urlProtocol(loader, didLoad: Data(body.utf8))
+                loader.client?.urlProtocolDidFinishLoading(loader)
+            }
+            if delay > 0 {
+                DispatchQueue.global().asyncAfter(deadline: .now() + delay, execute: answer)
+            } else {
+                answer()
+            }
+        }
+    }
+
+    override func stopLoading() {}
+}

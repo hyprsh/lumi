@@ -43,9 +43,9 @@ Targets on the Mac mini until M0 confirms or corrects them. After that, missing 
 ```
 server/         src/, test/, migrations/, public/ (browser test page)
 voice-worker/   src/, tests/, pyproject.toml
-apple-app/      project.yml (XcodeGen), Lumi/, LumiWidgets/, LumiNotificationService/
+apple-app/      project.yml (XcodeGen), Lumi/, LumiKit/ (package), LumiTests/; later LumiWidgets/, LumiNotificationService/
 docs/
-verify         all checks
+verify         all checks; `./verify apple-app` for the app, on macOS only
 ```
 
 No shared-types package: [api.md](api.md) is the contract, and each side defines its own types.
