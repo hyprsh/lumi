@@ -151,7 +151,7 @@ The mark is the orb with a face: a lit ball in dawn colours with two dark eyes t
 - **Check a change** without a device, in `apple-app/`: `"/Applications/Xcode.app/Contents/Applications/Icon Composer.app/Contents/Executables/ictool" Lumi/AppIcon.icon --export-image --output-file out.png --platform iOS --rendition Default --width 1024 --height 1024 --scale 1`, also with `Dark`, `ClearLight`, `ClearDark`, `TintedLight` and `TintedDark`.
 - **In the app:** the image `LumiFace` on the welcome screen: the two icon layers without the background, cropped to the orb (the square from 182 to 842 of the 1024 canvas). Make it again when the icon changes. Planned for Talk: the eyes become shapes on the orb so they can move (see Motion).
 - **Wordmark:** "Lumi" in Manrope Bold.
-- The face stands for Lumi wherever Lumi is shown as a party: the welcome screen, the Talk symbol, Talk, a chat's title and the Home briefing. Talk, the title and the briefing are not built yet (issues 22 and 113). How the chat list shows it is open. It is not decoration and not on the launch screen ([branding](https://developer.apple.com/design/human-interface-guidelines/branding)).
+- The face stands for Lumi wherever Lumi is shown as a party: the welcome screen, the Talk symbol, Talk, a chat's title and the Home briefing. Talk, the title and the briefing are not built yet (issues 22 and 113). In the chat list only the family thread shows it, beside the members: on every chat with Lumi it would be the same picture and tell nothing. It is not decoration and not on the launch screen ([branding](https://developer.apple.com/design/human-interface-guidelines/branding)).
 
 ## Do's and Don'ts
 
