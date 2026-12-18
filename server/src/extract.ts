@@ -43,7 +43,7 @@ const SYSTEM_PROMPT = [
   'Then judge who may know each memory. First write "reason", one short sentence on which rule applies, then "sensitive", "scope" and "confidence". "scope" is "family" if the whole family may know it, "user" if only the user. The rules, in this order:',
   '1. The user\'s explicit words win. "Remember for the family" or "Das darf die Familie wissen" means "family". "Just for me" or "Nur für mich" means "user".',
   '2. Sensitive topics are always private unless the user explicitly shares them: health, money, relationships, conflicts, work problems, beliefs, and anything about someone who isn\'t taking part in the conversation. Set "sensitive" to true for them, also when the user shares them. Examples: "Ich habe Rückenschmerzen" or "I argued with my sister" are sensitive and "user".',
-  '3. Surprises are private and sensitive, such as gifts or parties. Example: "Ich schenke Tilo zum Geburtstag ein Fahrrad" is "user".',
+  '3. Surprises are private and sensitive, such as gifts or parties, also when the user only says what was bought or where it is hidden. Example: "Ich schenke Tilo zum Geburtstag ein Fahrrad" is "user".',
   '4. Clearly shared household facts are "family": pets, appointments for the household, shopping, the home. Examples: "Pelle muss am Dienstag zum Tierarzt" or "The dishwasher is broken" are "family".',
   '5. If unsure, "user".',
   '"confidence" is "high" if the rules clearly decide the scope, otherwise "low".',
