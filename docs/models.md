@@ -79,11 +79,11 @@ Always set `max_tokens`.
 
 **The 1,000-token rule:** a request gets in beside someone else's long prompt only if its own uncached part is small. With 150–1,000 uncached tokens the first sentence came after 0.33–1.0 s, with 1,500 or more after 7–8 s. So a voice turn must add little to a cached prefix: warm the cache after a trim and when a voice session opens. See [memory.md](memory.md#context).
 
+**Risks:** mostly one maintainer, and a young project. **Fallback:** `mlx_lm.server` 0.32.2 speaks the same API and is as fast for one user. It has no embeddings, and its known issues are a reported hang on 22–26k-token streaming requests ([#1493](https://github.com/ml-explore/mlx-lm/issues/1493)), a generation thread that can die while the port still answers ([#1909](https://github.com/ml-explore/mlx-lm/issues/1909)), and a tool-call parser that fails on some whitespace ([#2179](https://github.com/ml-explore/mlx-lm/issues/2179)).
+
 ### Prompt cache
 
 Gemma 4 uses a 1,024-token sliding window in most layers, so its cache cannot be rewound further than that. mlx-serve keeps checkpoints instead. In a 10-turn conversation with a tool call it read a median of 210 new tokens per turn, and the first word came after 0.16 s.
-
-**Risks:** mostly one maintainer, and a young project. **Fallback:** `mlx_lm.server` 0.32.2 speaks the same API and is as fast for one user. It has no embeddings, and its known issues are a reported hang on 22–26k-token streaming requests ([#1493](https://github.com/ml-explore/mlx-lm/issues/1493)), a generation thread that can die while the port still answers ([#1909](https://github.com/ml-explore/mlx-lm/issues/1909)), and a tool-call parser that fails on some whitespace ([#2179](https://github.com/ml-explore/mlx-lm/issues/2179)).
 
 ## Speech to text
 
