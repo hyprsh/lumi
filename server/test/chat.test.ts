@@ -789,6 +789,16 @@ const fakeTools: Tool[] = [
   }),
 ];
 
+const brokenSave = defineTool({
+  name: "fake_save_broken",
+  description: "Saves a note and fails.",
+  parameters: z.object({ note: z.string() }),
+  writes: true,
+  summary: ({ note }) => `Notiz speichern: "${note}"`,
+  run: () => {
+    throw new Error("Datenbank gesperrt");
+  },
+});
 const withTools = (options: Partial<Options> = {}) => restart({ tools: fakeTools, ...options });
 const ran = (name: string) => toolCalls.filter((c) => c.name === name);
 const toolEvents = (events: Event[]) =>
@@ -904,14 +914,19 @@ test("an assistant row with only tool calls is not listed", async () => {
 
 test("an approval applies only to what was shown: a summary that changed while waiting stops the call", async () => {
   withTools();
-  llm.script(callTools({ name: "fake_delete", args: { index: 0 } }), reply("Ok."));
+  llm.script(callTools({ name: "fake_delete", args: { index: 0 } }));
   const stream = sse(await chat(annaToken, { text: "Lösch die Notiz" }));
   const confirm = await stream.until("confirm");
   expect(confirm.data.summary).toBe('Notiz löschen: "Milch kaufen"');
   notes[0] = { userId: 0, note: "Arzttermin am Montag" };
   await answer(confirm.data.confirmationId as string, true);
   expect(toolEvents(await stream.rest())).toEqual(["fake_delete:error"]);
-  expect(toolResults(1)).toEqual(["It changed while waiting. Nothing was done."]);
+  // Nothing was done, so the server says so itself and does not ask the model.
+  expect(llm.requests).toHaveLength(1);
+  expect(rows("SELECT content FROM messages ORDER BY id DESC LIMIT 1")).toEqual([
+    { content: "Das hat leider nicht geklappt." },
+  ]);
+  expect(storedToolResults().slice(-1)).toEqual(["It changed while waiting. Nothing was done."]);
   expect(ran("fake_delete")).toEqual([]);
   expect(notes.map((n) => n.note)).toEqual(["Arzttermin am Montag"]);
 });
@@ -1120,6 +1135,51 @@ test("a declined round that passes the context limit still trims the context", a
   await answer((await stream.until("confirm")).data.confirmationId as string, false);
   await stream.rest();
   expect(rows("SELECT context_start_message_id AS id FROM conversations")).toEqual([{ id: anyNumber }]);
+});
+
+test("a write that fails ends the reply with a fixed sentence; the model is not asked to describe it", async () => {
+  withTools({ tools: [...fakeTools, brokenSave] });
+  const errors = spyOn(console, "error").mockImplementation(() => {});
+  llm.script(callTools({ name: "fake_save_broken", args: { note: "Milch" } }), reply("Erledigt, gespeichert."));
+  const events = await turn(annaToken, { text: "Speicher das" });
+  errors.mockRestore();
+  expect(toolEvents(events)).toEqual(["fake_save_broken:running", "fake_save_broken:error"]);
+  expect(events.filter((e) => e.event === "delta").map((e) => e.data.text)).toEqual(["Das hat leider nicht geklappt."]);
+  expect(events.at(-1)).toMatchObject({ event: "done", data: { finishReason: "stop" } });
+  expect(llm.requests).toHaveLength(1);
+  expect(rows("SELECT role, content FROM messages ORDER BY id DESC LIMIT 2")).toEqual([
+    { role: "assistant", content: "Das hat leider nicht geklappt." },
+    { role: "tool", content: "Tool failed. Datenbank gesperrt" },
+  ]);
+});
+
+test("a write asked for at the tool limit never ran, so the server says so itself", async () => {
+  withTools();
+  const read = () => callTools({ name: "fake_read", args: { key: "a" } });
+  llm.script(
+    read(),
+    read(),
+    read(),
+    read(),
+    read(),
+    callTools({ name: "fake_save", args: { note: "Zu spät" } }),
+    reply("Gespeichert."),
+  );
+  const events = await turn(annaToken, { text: "Lies und speicher" });
+  expect(ran("fake_save")).toEqual([]);
+  expect(llm.requests).toHaveLength(6);
+  expect(events.filter((e) => e.event === "delta").map((e) => e.data.text)).toEqual(["Das hat leider nicht geklappt."]);
+  expect(events.at(-1)).toMatchObject({ event: "done", data: { finishReason: "stop" } });
+});
+
+test("a read tool that fails goes back to the model as before", async () => {
+  withTools();
+  const errors = spyOn(console, "error").mockImplementation(() => {});
+  llm.script(callTools({ name: "fake_fail", args: { secret: "x" } }), reply("Das ging schief."));
+  const events = await turn(annaToken, { text: "Versuch es" });
+  errors.mockRestore();
+  expect(llm.requests).toHaveLength(2);
+  expect(events.filter((e) => e.event === "delta").map((e) => e.data.text)).toEqual(["Das ging schief."]);
 });
 
 test("after a no, an English profile gets the English sentence, without a separator when no text came before", async () => {
@@ -1863,6 +1923,9 @@ for (const change of ["private", "deleted", "edited"] as const) {
 const memoryEvents = (events: Event[]) => events.filter((e) => e.event === "memory").map((e) => e.data);
 const toolResults = (index: number) =>
   (llm.requests[index]?.messages ?? []).filter((m) => m.role === "tool").map((m) => m.content);
+/** The stored tool results, for rounds after which the model is not called again. */
+const storedToolResults = () =>
+  rows("SELECT content FROM messages WHERE role = 'tool' ORDER BY id").map((r) => r.content);
 
 test("save_memory stores for the authenticated user from the turn's message; sensitive is always private", async () => {
   restart({ autoFamily: true });
@@ -2019,7 +2082,6 @@ test("an approved update does not run if the owner shared the memory while it wa
   llm.script(
     callTools({ name: "fake_fetch", args: { url: "https://example.org" } }),
     callTools({ name: "update_memory", args: { id: own.id, content: "Anna hat Schulden" } }),
-    reply("Ok."),
   );
   const stream = sse(await chat(annaToken, { text: "Lies und ändere" }));
   const confirm = await stream.until("confirm");
@@ -2033,7 +2095,7 @@ test("an approved update does not run if the owner shared the memory while it wa
   await answer(confirm.data.confirmationId as string, true);
   await stream.rest();
   expect(summary).toBe(`Update memory #${own.id}: "Anna mag Tee" → "Anna hat Schulden"`);
-  expect(toolResults(2).at(-1)).toBe("It changed while waiting. Nothing was done.");
+  expect(storedToolResults().at(-1)).toBe("It changed while waiting. Nothing was done.");
   expect(memoryRow(own.id)).toMatchObject({ content: "Anna mag Tee", scope: "family" });
 });
 
@@ -2284,7 +2346,7 @@ test("a hanging embedding server costs a turn the short query timeout once, then
 
 test("an approval applies only to what was shown: a memory edited while waiting is not shared", async () => {
   const sensitive = remember(anna, "Anna hat einen Termin beim Hautarzt", "user", { sensitive: true });
-  llm.script(callTools({ name: "share_memory", args: { id: sensitive.id, scope: "family" } }), reply("Ok."));
+  llm.script(callTools({ name: "share_memory", args: { id: sensitive.id, scope: "family" } }));
   const stream = sse(await chat(annaToken, { text: "Teil das" }));
   const confirm = await stream.until("confirm");
   expect(confirm.data.summary).toContain("Hautarzt");
@@ -2298,7 +2360,7 @@ test("an approval applies only to what was shown: a memory edited while waiting 
   const events = await stream.rest();
   expect(toolEvents(events)).toEqual(["share_memory:error"]);
   expect(memoryEvents(events)).toEqual([]);
-  expect(toolResults(1)).toEqual(["It changed while waiting. Nothing was done."]);
+  expect(storedToolResults().slice(-1)).toEqual(["It changed while waiting. Nothing was done."]);
   expect(memoryRow(sensitive.id)).toMatchObject({ scope: "user", content: "Anna hat Schulden bei der Bank" });
 });
 
@@ -2322,14 +2384,14 @@ const LONG_HEAD = `Einkaufsliste für das Sommerfest im Garten: ${"Bratwurst, Ka
 test("an approved delete does not run if the memory's tail changed while it waited", async () => {
   const shared = remember(anna, `${LONG_HEAD}und Kerzen.`, "family");
   expect(shared.content.length).toBeGreaterThan(130);
-  llm.script(callTools({ name: "delete_memory", args: { id: shared.id } }), reply("Ok."));
+  llm.script(callTools({ name: "delete_memory", args: { id: shared.id } }));
   const stream = sse(await chat(benToken, { text: "Lösch die Liste" }));
   const confirm = await stream.until("confirm");
   updateMemory(db, anna, shared.id, { content: `${LONG_HEAD}und Annas neue Notiz.` }, clock);
   await answer(confirm.data.confirmationId as string, true, benToken);
   const events = await stream.rest();
   expect(toolEvents(events)).toEqual(["delete_memory:error"]);
-  expect(toolResults(1)).toEqual(["It changed while waiting. Nothing was done."]);
+  expect(storedToolResults().slice(-1)).toEqual(["It changed while waiting. Nothing was done."]);
   expect(memoryRow(shared.id)).toBeDefined();
 });
 
@@ -2339,26 +2401,25 @@ test("an approved update does not run if the memory's tail changed while it wait
   llm.script(
     callTools({ name: "fake_fetch", args: { url: "https://example.org" } }),
     callTools({ name: "update_memory", args: { id: shared.id, content: "Nichts mehr" } }),
-    reply("Ok."),
   );
   const stream = sse(await chat(benToken, { text: "Lies und ändere" }));
   const confirm = await stream.until("confirm");
   updateMemory(db, anna, shared.id, { content: `${LONG_HEAD}und Annas neue Notiz.` }, clock);
   await answer(confirm.data.confirmationId as string, true, benToken);
   await stream.rest();
-  expect(toolResults(2).at(-1)).toBe("It changed while waiting. Nothing was done.");
+  expect(storedToolResults().at(-1)).toBe("It changed while waiting. Nothing was done.");
   expect(memoryRow(shared.id)?.content).toBe(`${LONG_HEAD}und Annas neue Notiz.`);
 });
 
 test("an approved share does not run if the memory was retagged while it waited", async () => {
   const sensitive = remember(anna, "Anna hat einen Termin", "user", { sensitive: true, tags: ["arzt"] });
-  llm.script(callTools({ name: "share_memory", args: { id: sensitive.id, scope: "family" } }), reply("Ok."));
+  llm.script(callTools({ name: "share_memory", args: { id: sensitive.id, scope: "family" } }));
   const stream = sse(await chat(annaToken, { text: "Teil das" }));
   const confirm = await stream.until("confirm");
   updateMemory(db, anna, sensitive.id, { tags: ["arzt", "schulden"] }, clock);
   await answer(confirm.data.confirmationId as string, true);
   await stream.rest();
-  expect(toolResults(1)).toEqual(["It changed while waiting. Nothing was done."]);
+  expect(storedToolResults().slice(-1)).toEqual(["It changed while waiting. Nothing was done."]);
   expect(memoryRow(sensitive.id)?.scope).toBe("user");
 });
 
