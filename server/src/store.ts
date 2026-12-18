@@ -448,13 +448,73 @@ export function getMemory(db: Database, userId: number, id: number): Memory | un
   return row ? toMemory(row) : undefined;
 }
 
-export function listMemories(db: Database, userId: number): Memory[] {
+export type MemoryFilter = { scope?: Memory["scope"]; tags?: string[]; q?: string; limit?: number };
+
+/**
+ * Family memories and the user's own, newest first. `scope: "user"` means the user's own private ones; every tag must
+ * match; `q` is a keyword search, best first.
+ */
+export function listMemories(db: Database, userId: number, filter: MemoryFilter = {}): Memory[] {
+  const where = [MEMORY_VISIBLE];
+  const params: (string | number)[] = [userId];
+  if (filter.scope) {
+    where.push("m.scope = ?");
+    params.push(filter.scope);
+  }
+  for (const tag of filter.tags ?? []) {
+    where.push("EXISTS (SELECT 1 FROM memory_tags t WHERE t.memory_id = m.id AND t.tag = ?)");
+    params.push(tag);
+  }
+  let from = "memories m";
+  let order = "m.updated_at DESC, m.id DESC";
+  if (filter.q !== undefined) {
+    const query = buildSearchQuery(filter.q);
+    if (query.kind === "none") return [];
+    if (query.kind === "like") {
+      where.push("m.content LIKE ? ESCAPE '\\'");
+      params.push(query.pattern);
+    } else {
+      from = "memories_fts JOIN memories m ON m.id = memories_fts.rowid";
+      where.push("memories_fts MATCH ?");
+      params.push(query.match);
+      order = "memories_fts.rank, m.updated_at DESC";
+    }
+  }
+  params.push(filter.limit ?? -1);
   return db
-    .query<MemoryRow, [number]>(
-      `SELECT ${MEMORY_COLUMNS} FROM memories m WHERE ${MEMORY_VISIBLE} ORDER BY m.updated_at DESC, m.id DESC`,
+    .query<MemoryRow, (string | number)[]>(
+      `SELECT ${MEMORY_COLUMNS} FROM ${from} WHERE ${where.join(" AND ")} ORDER BY ${order} LIMIT ?`,
     )
-    .all(userId)
+    .all(...params)
     .map(toMemory);
+}
+
+/** Tags of the visible memories (or of one scope) with their counts, most used first. */
+export function memoryTags(db: Database, userId: number, scope?: Memory["scope"]): { tag: string; count: number }[] {
+  return db
+    .query<{ tag: string; count: number }, [number, string | null, string | null]>(
+      `SELECT t.tag, count(*) AS count FROM memory_tags t JOIN memories m ON m.id = t.memory_id
+       WHERE ${MEMORY_VISIBLE} AND (? IS NULL OR m.scope = ?) GROUP BY t.tag ORDER BY count DESC, t.tag`,
+    )
+    .all(userId, scope ?? null, scope ?? null);
+}
+
+/** Visible memories saved from these messages, by message id. */
+export function memoriesFromMessages(
+  db: Database,
+  userId: number,
+  messageIds: number[],
+): Map<number, Pick<Memory, "id" | "scope" | "content">[]> {
+  const byMessage = new Map<number, Pick<Memory, "id" | "scope" | "content">[]>();
+  if (messageIds.length === 0) return byMessage;
+  const rows = db
+    .query<{ id: number; scope: Memory["scope"]; content: string; messageId: number }, number[]>(
+      `SELECT m.id, m.scope, m.content, m.source_message_id AS messageId FROM memories m
+       WHERE m.source_message_id IN (${messageIds.map(() => "?").join(", ")}) AND ${MEMORY_VISIBLE} ORDER BY m.id`,
+    )
+    .all(...messageIds, userId);
+  for (const { messageId, ...memory } of rows) byMessage.set(messageId, [...(byMessage.get(messageId) ?? []), memory]);
+  return byMessage;
 }
 
 /**
@@ -476,18 +536,21 @@ export function updateMemory(
       throw new ForbiddenError("Only the author can make a family memory private");
     }
     const content = changes.content?.normalize("NFC") ?? current.content;
+    const edited = content !== current.content;
+    const retagged =
+      changes.tags !== undefined && [...new Set(changes.tags)].sort().join("\n") !== current.tags.join("\n");
+    // Other members' saved prompts must not keep a line that changed or became private.
+    if (edited || retagged || (current.scope === "family" && scope === "user")) scrubMemoryLines(db, id);
     // Sharing a private memory must not expose its earlier wording.
     const previous =
-      current.scope === "user" && scope === "family"
-        ? null
-        : content === current.content
-          ? current.previousContent
-          : current.content;
-    // The WHERE repeats the access rule, so the write itself is scoped too.
+      current.scope === "user" && scope === "family" ? null : edited ? current.content : current.previousContent;
+    // The WHERE repeats the access rule, so the write itself is scoped too. New text needs a new embedding.
     db.query(
-      `UPDATE memories SET content = ?, scope = ?, previous_content = ?, updated_at = ?
+      `UPDATE memories SET content = ?, scope = ?, previous_content = ?, updated_at = ?,
+         embedding = CASE WHEN ? THEN NULL ELSE embedding END,
+         embedding_model = CASE WHEN ? THEN NULL ELSE embedding_model END
        WHERE id = ? AND (scope = 'family' OR owner_user_id = ?)`,
-    ).run(content, scope, previous, now, id, userId);
+    ).run(content, scope, previous, now, edited, edited, id, userId);
     if (changes.tags) setTags(db, id, changes.tags);
     const updated = getMemory(db, userId, id);
     if (!updated) throw new Error("Updated memory is not readable");
@@ -495,32 +558,171 @@ export function updateMemory(
   })();
 }
 
-/** Returns false if the memory is not visible to the user. Tags, index entry and context links go with it. */
+/**
+ * Returns false if the memory is not visible to the user. Its line leaves every saved context block first; tags, index
+ * entry, embedding and context links go with the row.
+ */
 export function deleteMemory(db: Database, userId: number, id: number): boolean {
-  const result = db
-    .query("DELETE FROM memories WHERE id = ? AND (scope = 'family' OR owner_user_id = ?)")
-    .run(id, userId);
-  return result.changes > 0;
+  return db.transaction(() => {
+    if (!getMemory(db, userId, id)) return false;
+    scrubMemoryLines(db, id);
+    db.query("DELETE FROM memories WHERE id = ? AND (scope = 'family' OR owner_user_id = ?)").run(id, userId);
+    return true;
+  })();
+}
+
+/** `text` without the lines of these memories (lines starting with `- #<id> `). */
+export function withoutMemoryLines(text: string, memoryIds: number[]): string {
+  const prefixes = memoryIds.map((id) => `- #${id} `);
+  return text
+    .split("\n")
+    .filter((line) => !prefixes.some((prefix) => line.startsWith(prefix)))
+    .join("\n");
+}
+
+/**
+ * Removes the memory's line from all users' saved context blocks and stored tool results (`search_memory`), then their
+ * links to it. The links are the only way to find those rows, so this runs before the memory is deleted, edited,
+ * retagged or made private.
+ */
+function scrubMemoryLines(db: Database, memoryId: number) {
+  const linked = db
+    .query<{ id: number; role: Message["role"]; content: string; block: string | null }, [number]>(
+      `SELECT m.id, m.role, m.content, m.context_block AS block FROM message_memories l
+       JOIN messages m ON m.id = l.message_id WHERE l.memory_id = ?`,
+    )
+    .all(memoryId);
+  for (const { id, role, content, block } of linked) {
+    if (role === "tool") {
+      db.query("UPDATE messages SET content = ? WHERE id = ?").run(withoutMemoryLines(content, [memoryId]), id);
+    } else if (block !== null) {
+      db.query("UPDATE messages SET context_block = ? WHERE id = ?").run(withoutMemoryLines(block, [memoryId]), id);
+    }
+  }
+  db.query("DELETE FROM message_memories WHERE memory_id = ?").run(memoryId);
+}
+
+/** Records which memories a stored message shows, so a later change can scrub them. */
+export function linkMemories(db: Database, messageId: number, memoryIds: number[]) {
+  for (const memoryId of new Set(memoryIds)) {
+    db.query("INSERT INTO message_memories (message_id, memory_id) VALUES (?, ?)").run(messageId, memoryId);
+  }
+}
+
+/** Stores a memory's vector, unless its content changed since `content` was read. */
+export function setEmbedding(db: Database, id: number, content: string, model: string, vector: Float32Array) {
+  db.query("UPDATE memories SET embedding = ?, embedding_model = ? WHERE id = ? AND content = ?").run(
+    new Uint8Array(vector.buffer, vector.byteOffset, vector.byteLength),
+    model,
+    id,
+    content,
+  );
+}
+
+/** The next memory that has no embedding of this model, except those in `skip`, or none. */
+export function nextUnembedded(
+  db: Database,
+  model: string,
+  skip: Set<number>,
+): { id: number; content: string } | undefined {
+  return (
+    db
+      .query<{ id: number; content: string }, [string, string]>(
+        `SELECT id, content FROM memories WHERE (embedding IS NULL OR embedding_model IS NOT ?)
+           AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY id LIMIT 1`,
+      )
+      .get(model, JSON.stringify([...skip])) ?? undefined
+  );
+}
+
+/** Vectors of this model of the memories the user can see, loaded with the access filter in SQL. */
+export function visibleEmbeddings(
+  db: Database,
+  userId: number,
+  model: string,
+): { id: number; embedding: Uint8Array }[] {
+  return db
+    .query<{ id: number; embedding: Uint8Array }, [string, number]>(
+      `SELECT m.id, m.embedding FROM memories m WHERE m.embedding_model = ? AND m.embedding IS NOT NULL AND ${MEMORY_VISIBLE}`,
+    )
+    .all(model, userId);
+}
+
+/** Visible memories by id, in no particular order. */
+export function getMemories(db: Database, userId: number, ids: number[]): Memory[] {
+  if (ids.length === 0) return [];
+  return db
+    .query<MemoryRow, number[]>(
+      `SELECT ${MEMORY_COLUMNS} FROM memories m WHERE m.id IN (${ids.map(() => "?").join(", ")}) AND ${MEMORY_VISIBLE}`,
+    )
+    .all(...ids, userId)
+    .map(toMemory);
+}
+
+/** The text and saved context block of the user's own message. */
+export function getUserMessage(
+  db: Database,
+  userId: number,
+  id: number,
+): { content: string; contextBlock: string | null } | undefined {
+  return (
+    db
+      .query<{ content: string; contextBlock: string | null }, [number, number]>(
+        `SELECT m.content, m.context_block AS contextBlock FROM messages m JOIN conversations c ON c.id = m.conversation_id
+         WHERE m.id = ? AND c.user_id = ? AND m.role = 'user'`,
+      )
+      .get(id, userId) ?? undefined
+  );
+}
+
+/** Memories in the saved context blocks of the conversation's active context, except the one of `exceptMessageId`. */
+export function memoriesInContext(db: Database, userId: number, conversationId: number, exceptMessageId: number) {
+  return new Set(
+    db
+      .query<{ id: number }, [number, number, number]>(
+        `SELECT DISTINCT l.memory_id AS id FROM message_memories l JOIN messages m ON m.id = l.message_id
+         JOIN conversations c ON c.id = m.conversation_id
+         WHERE m.conversation_id = ? AND c.user_id = ? AND m.id >= coalesce(c.context_start_message_id, 0) AND m.id != ?`,
+      )
+      .all(conversationId, userId, exceptMessageId)
+      .map((row) => row.id),
+  );
+}
+
+/** True if it is the user's own user message and no row follows it in its conversation. */
+export function isLastMessage(db: Database, userId: number, messageId: number): boolean {
+  return (
+    db
+      .query(
+        `SELECT 1 FROM messages m JOIN conversations c ON c.id = m.conversation_id
+         WHERE m.id = ? AND c.user_id = ? AND m.role = 'user'
+           AND NOT EXISTS (SELECT 1 FROM messages n WHERE n.conversation_id = m.conversation_id AND n.id > m.id)`,
+      )
+      .get(messageId, userId) !== null
+  );
+}
+
+/**
+ * Saves the context block of the user's message with the memories in it, replacing earlier ones. Only while no other
+ * row follows the message, so a prompt the model has seen never changes. Returns false if nothing was written.
+ */
+export function setContextMemories(
+  db: Database,
+  userId: number,
+  messageId: number,
+  block: string,
+  memoryIds: number[],
+): boolean {
+  return db.transaction(() => {
+    if (!isLastMessage(db, userId, messageId)) return false;
+    db.query("UPDATE messages SET context_block = ? WHERE id = ?").run(block, messageId);
+    db.query("DELETE FROM message_memories WHERE message_id = ?").run(messageId);
+    linkMemories(db, messageId, memoryIds);
+    return true;
+  })();
 }
 
 /** Keyword search over family memories and the user's own. */
 export function searchMemories(db: Database, userId: number, input: string, limit = 10): Memory[] {
-  const query = buildSearchQuery(input);
-  if (query.kind === "none") return [];
-  if (query.kind === "like") {
-    return db
-      .query<MemoryRow, [number, string, number]>(
-        `SELECT ${MEMORY_COLUMNS} FROM memories m WHERE ${MEMORY_VISIBLE} AND m.content LIKE ? ESCAPE '\\'
-         ORDER BY m.updated_at DESC LIMIT ?`,
-      )
-      .all(userId, query.pattern, limit)
-      .map(toMemory);
-  }
-  return db
-    .query<MemoryRow, [string, number, number]>(
-      `SELECT ${MEMORY_COLUMNS} FROM memories_fts JOIN memories m ON m.id = memories_fts.rowid
-       WHERE memories_fts MATCH ? AND ${MEMORY_VISIBLE} ORDER BY memories_fts.rank, m.updated_at DESC LIMIT ?`,
-    )
-    .all(query.match, userId, limit)
-    .map(toMemory);
+  return listMemories(db, userId, { q: input, limit });
 }

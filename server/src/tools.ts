@@ -1,12 +1,35 @@
 // Tools the model can call. The server runs them; see docs/tools.md for the confirmation rule.
 import type { Database } from "bun:sqlite";
 import { z } from "zod";
-import { searchMessages, type User } from "./store.ts";
+import { memoryJson, memoryLine, normalizeTags, type Memories } from "./memory.ts";
+import {
+  ForbiddenError,
+  NotFoundError,
+  createMemory,
+  deleteMemory,
+  getMemory,
+  searchMessages,
+  updateMemory,
+  type Memory,
+  type User,
+} from "./store.ts";
 
 /** Built by the server from the authenticated user. The model never supplies a user. */
-export type ToolContext = { db: Database; user: User; conversationId: number; signal: AbortSignal };
+export type ToolContext = {
+  db: Database;
+  user: User;
+  conversationId: number;
+  /** The user message this turn answers. */
+  userMessageId: number;
+  signal: AbortSignal;
+  clock: () => number;
+  memories: Memories;
+  /** Sends an event to the reply's stream. */
+  publish: (event: string, data: unknown) => void;
+};
 
-export type ToolOutput = string | { content: string; untrusted: boolean };
+/** `memoryIds` names the memories whose lines the result shows, so a later change to one can scrub it. */
+export type ToolOutput = string | { content: string; untrusted?: boolean; memoryIds?: number[] };
 
 export type Tool<S extends z.ZodObject = z.ZodObject> = {
   name: string;
@@ -19,6 +42,13 @@ export type Tool<S extends z.ZodObject = z.ZodObject> = {
   deletes?: boolean;
   /** Its result is content from outside the house and untrusted. */
   external?: boolean;
+  /** True if this call needs the user's confirmation anyway, such as sharing a sensitive memory. */
+  confirm?: (args: z.infer<S>, ctx: ToolContext) => boolean;
+  /**
+   * The full state of what the call acts on. Read when a confirmation is shown and again after the yes: if it changed,
+   * the call does not run. For changes the clipped summary can't show.
+   */
+  state?: (args: z.infer<S>, ctx: ToolContext) => string;
   /** What the confirmation shows, built by code from the arguments. Required for tools that write. */
   summary?: (args: z.infer<S>, ctx: ToolContext) => string;
   /** The result for the model. `untrusted: true` marks it as content from outside, like an `external` tool's. */
@@ -69,4 +99,158 @@ export const searchConversations = defineTool({
   },
 });
 
-export const defaultTools: Tool[] = [searchConversations];
+// Memory tools. Someone else's private memory answers exactly like a missing one, in results and in summaries.
+
+const NOT_FOUND = "Memory not found.";
+const CLIP = 120;
+const CONTEXT_HITS = 8;
+
+const clip = (text: string) => ([...text].length > CLIP ? `${[...text].slice(0, CLIP - 1).join("")}…` : text);
+const memoryId = z.number().int().positive().describe("The memory's id");
+const memoryEvent = (ctx: ToolContext, memory: Memory | { id: number }, action: string) =>
+  ctx.publish("memory", {
+    memory: "content" in memory ? memoryJson(memory, ctx.user.id) : memory,
+    action,
+    suggestFamily: false,
+  });
+/** Content, tags and scope of the visible memory, for the `state` hook. */
+const memoryState = ({ id }: { id: number }, ctx: ToolContext) => {
+  const memory = getMemory(ctx.db, ctx.user.id, id);
+  return memory ? JSON.stringify([memory.content, memory.tags, memory.scope]) : NOT_FOUND;
+};
+/** The memory if the user owns it: only the owner may share it or make it private. */
+const owned = (ctx: ToolContext, id: number) => {
+  const memory = getMemory(ctx.db, ctx.user.id, id);
+  return memory?.ownerUserId === ctx.user.id ? memory : undefined;
+};
+
+export const searchMemory = defineTool({
+  name: "search_memory",
+  description: "Search saved memories by meaning and keywords. Returns one line per memory with its id.",
+  parameters: z.object({ query: z.string().min(1).describe("What to look for") }),
+  writes: false,
+  run: async (ctx, { query }) => {
+    const hits = await ctx.memories.search(ctx.user.id, query, CONTEXT_HITS);
+    if (hits.length === 0) return "No matching memories.";
+    return {
+      content: hits.map((memory) => memoryLine(memory, ctx.user.timeZone)).join("\n"),
+      memoryIds: hits.map((memory) => memory.id),
+    };
+  },
+});
+
+export const saveMemory = defineTool({
+  name: "save_memory",
+  description: "Save a new memory. Use scope family only if the user said in words that the family may know it.",
+  parameters: z.object({
+    content: z.string().trim().min(1).describe("The fact, in the user's language"),
+    scope: z.enum(["family", "user"]).describe("family only if the user said so, otherwise user"),
+    tags: z.array(z.string()).max(5).optional().describe("Short lower-case tags, such as names"),
+    sensitive: z.boolean().optional().describe("Health, money, relationships, conflicts, work, beliefs, surprises"),
+  }),
+  writes: true,
+  summary: ({ content, scope, sensitive }) => `Save memory (${sensitive ? "user" : scope}): "${clip(content)}"`,
+  run: (ctx, { content, scope, tags, sensitive }) => {
+    const memory = createMemory(
+      ctx.db,
+      ctx.user.id,
+      {
+        content,
+        // Sensitive memories are always private; only the owner can share them later.
+        scope: sensitive ? "user" : scope,
+        tags: normalizeTags(tags ?? []),
+        sensitive,
+        createdBy: "tool",
+        sourceMessageId: ctx.userMessageId,
+      },
+      ctx.clock(),
+    );
+    ctx.memories.wake();
+    memoryEvent(ctx, memory, "saved");
+    return `Saved memory #${memory.id} with scope ${memory.scope}.`;
+  },
+});
+
+export const updateMemoryTool = defineTool({
+  name: "update_memory",
+  description: "Correct the text of a saved memory, by its id.",
+  parameters: z.object({ id: memoryId, content: z.string().trim().min(1).describe("The new text") }),
+  writes: true,
+  state: memoryState,
+  summary: ({ id, content }, ctx) => {
+    const memory = getMemory(ctx.db, ctx.user.id, id);
+    return memory ? `Update memory #${id}: "${clip(memory.content)}" → "${clip(content)}"` : NOT_FOUND;
+  },
+  run: (ctx, { id, content }) => {
+    let memory: Memory;
+    try {
+      memory = updateMemory(ctx.db, ctx.user.id, id, { content }, ctx.clock());
+    } catch (error) {
+      if (error instanceof NotFoundError) return NOT_FOUND;
+      throw error;
+    }
+    ctx.memories.wake();
+    memoryEvent(ctx, memory, "updated");
+    return `Updated memory #${id}.`;
+  },
+});
+
+export const deleteMemoryTool = defineTool({
+  name: "delete_memory",
+  description: "Delete a saved memory, by its id. The user confirms first.",
+  parameters: z.object({ id: memoryId }),
+  writes: true,
+  deletes: true,
+  state: memoryState,
+  summary: ({ id }, ctx) => {
+    const memory = getMemory(ctx.db, ctx.user.id, id);
+    return memory ? `Delete memory #${id}: "${clip(memory.content)}"` : NOT_FOUND;
+  },
+  run: (ctx, { id }) => {
+    if (!deleteMemory(ctx.db, ctx.user.id, id)) return NOT_FOUND;
+    memoryEvent(ctx, { id }, "deleted");
+    return `Deleted memory #${id}.`;
+  },
+});
+
+export const shareMemory = defineTool({
+  name: "share_memory",
+  description: "Share one of the user's private memories with the family (family), or make it private again (user).",
+  parameters: z.object({
+    id: memoryId,
+    scope: z.enum(["family", "user"]).describe("family to share, user to make private"),
+  }),
+  writes: true,
+  // A sensitive memory is shared only after the user heard its exact text and said yes.
+  confirm: ({ id, scope }, ctx) => scope === "family" && (owned(ctx, id)?.sensitive ?? false),
+  state: memoryState,
+  summary: ({ id, scope }, ctx) => {
+    const memory = owned(ctx, id);
+    const what = scope === "family" ? "with the family" : "private";
+    if (!memory) return NOT_FOUND;
+    // Sharing shows the tags to the family too.
+    const tags = memory.tags.length > 0 ? ` (tags: ${memory.tags.join(", ")})` : "";
+    return `Share memory #${id} ${what}: "${memory.content}"${tags}`;
+  },
+  run: (ctx, { id, scope }) => {
+    if (!owned(ctx, id)) return NOT_FOUND;
+    let memory: Memory;
+    try {
+      memory = updateMemory(ctx.db, ctx.user.id, id, { scope }, ctx.clock());
+    } catch (error) {
+      if (error instanceof NotFoundError || error instanceof ForbiddenError) return NOT_FOUND;
+      throw error;
+    }
+    memoryEvent(ctx, memory, "shared");
+    return scope === "family" ? `Shared memory #${id} with the family.` : `Made memory #${id} private.`;
+  },
+});
+
+export const defaultTools: Tool[] = [
+  searchConversations,
+  searchMemory,
+  saveMemory,
+  updateMemoryTool,
+  deleteMemoryTool,
+  shareMemory,
+];

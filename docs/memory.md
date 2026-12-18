@@ -9,7 +9,8 @@ The prompt is **append-only**, so the model server can reuse its cache:
 ```
 
 - The **system prompt** holds only stable things: persona, rules, user name, tools. No time, no memories.
-- The **context block** goes with the newest user message, rendered as `<context>\n{block}\n</context>\n\n{text}`. It holds the current local time and 5–10 relevant memories with scope, tags and date. Save it with the message so later turns produce an identical prefix, and record its memory IDs in `message_memories`.
+- The **context block** goes with the newest user message, rendered as `<context>\n{block}\n</context>\n\n{text}`. It holds the current local time and up to 8 memories found for the message text, one line each: `- #<id> [family|private] <content on one line> (tags: a, b; <YYYY-MM-DD of the last change>)`, without `tags: …; ` if there are none. Save it with the message so later turns produce an identical prefix, and record its memory IDs in `message_memories`.
+- The message is stored with the time line only; the reply task adds the memories before its first model call, and only while nothing follows the message, so a resumed turn keeps its prompt.
 - Skip memories that are already in the active context.
 - **Trim in batches, by tokens:** let the active context grow to its limit, then cut back to about half. Cutting one message per turn would break the cache every time.
 - **Warm the cache while idle:** after a trim, and when a voice session opens, send the new prefix with a one-token request. Otherwise the user waits for it.
@@ -27,6 +28,8 @@ The model supports 256K, but reading that much takes minutes on this host. How G
 Memories are rows in SQLite, not Markdown files: access rules belong in the query, and one misplaced line in a file would leak. `bun run memories:export` writes a read-only Markdown copy, with each user's private memories in a separate file.
 
 ## Writing
+
+Every write stores the memory at once without an embedding. An in-process queue then embeds one memory at a time and stores the vector with the model name. A failure is logged without the text. A 4xx rejects only that text: the sweep skips the memory and goes on, so one text the model rejects blocks nothing. Any other failure (unreachable, timeout, 5xx, malformed answer) ends the sweep. Either way the failed memories are tried again a minute after that sweep. The sweep also runs at start and re-embeds vectors of another model. Editing the content clears the embedding. Until it has one, a memory is found by keyword only.
 
 | Path | When |
 |---|---|
@@ -69,7 +72,9 @@ Every automatic save shows a chip in the chat, `Family` or `Private`, with one-t
 
 1. **Keyword:** FTS5 with the trigram tokenizer.
 2. **Meaning:** cosine similarity over embeddings, computed in TypeScript. No vector extension: 10,000 vectors took 3 ms here. Keep the dot product in its own small function, because written inline it took 36 ms. Drop results below a minimum similarity **here**: the combined score in step 3 only reflects rank, so it cannot tell if anything is relevant.
-3. Combine both with reciprocal rank fusion, prefer recent on ties, and return up to 10. Returning none is fine.
+3. Combine both with reciprocal rank fusion (k = 60, the best 30 of each), prefer recent on ties, and return up to 10. Returning none is fine.
+
+The minimum similarity is `MIN_SIMILARITY` in `server/src/memory.ts`, 0.3 until `bun run eval:memory` with the real model says otherwise. The query embedding sits in front of every chat turn, so it gets 1 s. If it fails, searches use keywords only for the next 60 s and log that once; chat keeps working. The memory routes and `GET /api/search` use keywords only. 10,000 visible memories with 768 dimensions take about 15 ms per search on the host, without the embedding call.
 
 Both steps filter by access in SQL first: `scope = 'family' OR owner_user_id = ?`.
 
@@ -93,6 +98,6 @@ Embeddings cover what keywords cannot: searching "cat food" should find "Katzenf
 
 Deleting a memory removes the row, its tags, its index entry and its embedding. The extractor does not recreate it, because it reads each message only once.
 
-Saved context blocks must be scrubbed too, found through `message_memories`. Do this when a memory is **deleted, edited, or moved from family to private**. Otherwise other members' conversations keep showing the old text to the model.
+Saved context blocks must be scrubbed too, found through `message_memories`. Do this when a memory is **deleted, edited, or moved from family to private**. Otherwise other members' conversations keep showing the old text to the model. Stored `search_memory` results are linked the same way and scrubbed too, and so is a change of tags, because the line shows them. The store functions that change memories remove the line starting with `- #<id> ` from every linked block and tool result and then the links, in the same transaction and before the change. A `search_memory` result is stored only with lines that are still current when its round is saved. Known limit: Lumi's own earlier answers that quoted a memory are not changed.
 
 Sharing a private memory clears `previous_content`, so its earlier wording stays private.
