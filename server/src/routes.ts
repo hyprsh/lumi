@@ -34,6 +34,7 @@ import {
   createMemory,
   deleteMemory,
   getConversation,
+  getMemory,
   getUser,
   listConversations,
   listMemories,
@@ -294,6 +295,18 @@ export function createHandler(db: Database, options: Options) {
     return Response.json({ user: paired.user }, { headers: { "Set-Cookie": cookie } });
   };
 
+  /**
+   * Undo sends the `updatedAt` of the event it undoes. A memory that was changed or shared since then is left alone:
+   * its earlier private wording must not be written into what is now a family memory.
+   */
+  const unchangedSince = (userId: number, id: number, updatedAt: string | null | undefined) => {
+    if (updatedAt == null) return;
+    const memory = getMemory(db, userId, id);
+    if (memory && new Date(memory.updatedAt).toISOString() !== updatedAt) {
+      throw new HttpError(409, "changed", "The memory changed in the meantime");
+    }
+  };
+
   const routes: Route[] = [
     [
       "GET",
@@ -477,10 +490,18 @@ export function createHandler(db: Database, options: Options) {
           req,
           text,
           {},
-          { content: "string", scope: ["family", "user"], tags: "tags", suggestedScope: "null" },
-        ) as { content?: string; scope?: Memory["scope"]; tags?: string[]; suggestedScope?: null };
-        const tags = body.tags && normalizeTags(body.tags);
-        const memory = updateMemory(db, auth.user.id, id, { ...body, tags }, now);
+          { content: "string", scope: ["family", "user"], tags: "tags", suggestedScope: "null", ifUpdatedAt: "string" },
+        ) as {
+          content?: string;
+          scope?: Memory["scope"];
+          tags?: string[];
+          suggestedScope?: null;
+          ifUpdatedAt?: string;
+        };
+        const { ifUpdatedAt, ...changes } = body;
+        unchangedSince(auth.user.id, id, ifUpdatedAt);
+        const tags = changes.tags && normalizeTags(changes.tags);
+        const memory = updateMemory(db, auth.user.id, id, { ...changes, tags }, now);
         memories.wake();
         return Response.json(memoryJson(memory, auth.user));
       },
@@ -489,8 +510,10 @@ export function createHandler(db: Database, options: Options) {
       "DELETE",
       /^\/api\/memories\/([^/]+)$/,
       "user",
-      ({ auth, params }) => {
-        if (!deleteMemory(db, auth.user.id, idParam(params[0]))) throw new NotFoundError();
+      ({ req, auth, params }) => {
+        const id = idParam(params[0]);
+        unchangedSince(auth.user.id, id, new URL(req.url).searchParams.get("ifUpdatedAt"));
+        if (!deleteMemory(db, auth.user.id, id)) throw new NotFoundError();
         return new Response(null, { status: 204 });
       },
     ],

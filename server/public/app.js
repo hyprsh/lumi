@@ -15,6 +15,7 @@ import {
   shouldReattach,
   soundKind,
   tonePlan,
+  undoRequest,
   voiceName,
   voiceOptions,
 } from "./lib.js";
@@ -226,10 +227,29 @@ function addLine(className, text) {
   return item;
 }
 
-function memoryChip({ memory, action }) {
+/** A memory chip. A live event also gets Undo where it has one (`undoRequest`). */
+function memoryChip({ memory, action }, live = false) {
   const text =
     action === "deleted" ? `memory deleted · #${memory.id}` : `memory ${action} · ${memory.scope} · ${memory.content}`;
-  return el("span", "chip", text);
+  const chip = el("span", "chip", text);
+  const undo = live ? undoRequest({ memory, action }) : undefined;
+  if (undo) {
+    const button = el("button", "", "Undo");
+    button.type = "button";
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      try {
+        await api(undo.method, undo.path, undo.body);
+        button.replaceWith(" · undone");
+        void refreshMemories();
+      } catch (error) {
+        button.disabled = false;
+        notice(error.message);
+      }
+    });
+    chip.append(" ", button);
+  }
+  return chip;
 }
 
 function sourcesLine({ query, items }) {
@@ -305,7 +325,7 @@ function sharedEvent(type, data, confirmations, answer) {
     confirmations.tool(data);
   } else if (type === "confirm") confirmations.add(data, answer);
   else if (type === "memory") {
-    addLine("").append(memoryChip(data));
+    addLine("").append(memoryChip(data, true));
     void refreshMemories();
   } else if (type === "sources") sourcesLine(data);
 }

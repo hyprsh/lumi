@@ -192,6 +192,21 @@ export function newMemoryIds(known, memories) {
   return new Set(known ? memories.filter((m) => !known.has(m.id)).map((m) => m.id) : []);
 }
 
+/**
+ * The request that undoes a live `memory` event: a save is deleted, an update gets its earlier text back. Deletes and
+ * shares have no Undo. `ifUpdatedAt` makes the server refuse if the memory was changed or shared since the event.
+ * @param {{ action: string, memory: { id: number, updatedAt?: string, previousContent?: string | null } }} event
+ */
+export function undoRequest({ action, memory }) {
+  const path = `/api/memories/${memory.id}`;
+  const ifUpdatedAt = memory.updatedAt;
+  if (action === "saved") return { method: "DELETE", path: `${path}?ifUpdatedAt=${encodeURIComponent(ifUpdatedAt)}` };
+  if (action === "updated" && typeof memory.previousContent === "string") {
+    return { method: "PATCH", path, body: { content: memory.previousContent, ifUpdatedAt } };
+  }
+  return undefined;
+}
+
 /** What a memory row shows. `scope` "user" is the caller's private memory. */
 export function memoryRow(memory) {
   return {

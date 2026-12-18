@@ -59,6 +59,11 @@ export type Tool<S extends z.ZodObject = z.ZodObject> = {
   /** True if this call needs the user's confirmation anyway, such as sharing a sensitive memory. */
   confirm?: (args: z.infer<S>, ctx: ToolContext) => boolean;
   /**
+   * True if the call only writes the user's own private data, so in text chat it runs without the question that
+   * untrusted content in the context asks; its memory event's Undo is the control (issue #75). Without it a write asks.
+   */
+  safeWithoutAsking?: (args: z.infer<S>, ctx: ToolContext) => boolean;
+  /**
    * The full state of what the call acts on. Read when a confirmation is shown and again after the yes: if it changed,
    * the call does not run. For changes the clipped summary can't show.
    */
@@ -176,6 +181,8 @@ export const saveMemory = defineTool({
   writes: true,
   // Until automatic family saves are on, a family memory is saved only after the user saw its exact text and tags.
   confirm: ({ scope, sensitive }, ctx) => scope === "family" && !sensitive && !ctx.autoFamily,
+  // Sensitive memories are always saved privately.
+  safeWithoutAsking: ({ scope, sensitive }) => scope === "user" || (sensitive ?? false),
   summary: ({ content, scope, tags, sensitive }) => {
     if (sensitive || scope === "user") return `Save memory (user): "${clip(content)}"`;
     const shown = normalizeTags(tags ?? []);
@@ -225,6 +232,7 @@ export const updateMemoryTool = defineTool({
   writes: true,
   // Until automatic family saves are on, new family text is saved only after the user saw it in full.
   confirm: ({ id }, ctx) => !ctx.autoFamily && getMemory(ctx.db, ctx.user.id, id)?.scope === "family",
+  safeWithoutAsking: ({ id }, ctx) => owned(ctx, id)?.scope === "user",
   state: memoryState,
   summary: ({ id, content }, ctx) => {
     const memory = getMemory(ctx.db, ctx.user.id, id);
@@ -237,6 +245,7 @@ export const updateMemoryTool = defineTool({
   },
   question: ({ content }, _, lang) => ask(lang, "Soll ich das ändern zu", "Should I change it to", content),
   run: (ctx, { id, content }) => {
+    const before = getMemory(ctx.db, ctx.user.id, id)?.content;
     let memory: Memory;
     try {
       memory = updateMemory(ctx.db, ctx.user.id, id, { content }, ctx.clock());
@@ -245,7 +254,8 @@ export const updateMemoryTool = defineTool({
       throw error;
     }
     ctx.memories.wake();
-    memoryEvent(ctx, memory, "updated");
+    // Undo writes `previousContent` back: an update that changed no text must not offer an older one.
+    memoryEvent(ctx, memory.content === before ? { ...memory, previousContent: null } : memory, "updated");
     return `Updated memory #${id}.`;
   },
 });
