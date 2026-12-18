@@ -177,7 +177,7 @@ export function normalizeTags(tags: string[]): string[] {
   ];
 }
 
-/** A memory for the app: no embedding, no owner id. `mine` tells if the user owns it. */
+/** A memory for the app: no embedding, no owner id. `mine` tells if the user owns it; only the owner sees a suggestion. */
 export function memoryJson(memory: Memory, userId: number) {
   return {
     id: memory.id,
@@ -186,6 +186,7 @@ export function memoryJson(memory: Memory, userId: number) {
     content: memory.content,
     previousContent: memory.previousContent,
     sensitive: memory.sensitive,
+    suggestedScope: memory.ownerUserId === userId ? memory.suggestedScope : null,
     tags: memory.tags,
     createdBy: memory.createdBy,
     updatedAt: new Date(memory.updatedAt).toISOString(),

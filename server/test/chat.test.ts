@@ -92,7 +92,6 @@ type Data = {
   summary: string;
   memory: Row;
   action: string;
-  suggestFamily: boolean;
 };
 type Event = { event: string; data: Partial<Data> };
 
@@ -1807,6 +1806,7 @@ const toolResults = (index: number) =>
   (llm.requests[index]?.messages ?? []).filter((m) => m.role === "tool").map((m) => m.content);
 
 test("save_memory stores for the authenticated user from the turn's message; sensitive is always private", async () => {
+  restart({ autoFamily: true });
   llm.script(
     callTools(
       { name: "save_memory", args: { content: "Ben hat Angst vor Spinnen", scope: "family", sensitive: true } },
@@ -1836,7 +1836,6 @@ test("save_memory stores for the authenticated user from the turn's message; sen
   expect(memoryEvents(events)).toEqual([
     {
       action: "saved",
-      suggestFamily: false,
       memory: {
         id: spinnen?.id,
         scope: "user",
@@ -1844,6 +1843,7 @@ test("save_memory stores for the authenticated user from the turn's message; sen
         content: "Ben hat Angst vor Spinnen",
         previousContent: null,
         sensitive: true,
+        suggestedScope: null,
         tags: [],
         createdBy: "tool",
         updatedAt: new Date(clock).toISOString(),
@@ -1853,6 +1853,130 @@ test("save_memory stores for the authenticated user from the turn's message; sen
   ]);
   // The queue embeds what was saved.
   await until(() => rows("SELECT id FROM memories WHERE embedding IS NULL").length === 0);
+});
+
+test("save_memory with scope family, switch off: asks first with the exact text and tags; sensitive stays private", async () => {
+  const long = `Der Müll wird dienstags abgeholt, ${"und die Tonne steht im Hof ".repeat(6)}`.trim();
+  const family = { name: "save_memory", args: { content: long, scope: "family", tags: [" Haus ", "MÜLL"] } };
+  llm.script(
+    callTools(family, {
+      name: "save_memory",
+      args: { content: "Anna hat Schulden", scope: "family", sensitive: true },
+    }),
+    reply("Nicht gespeichert."),
+    callTools(family),
+    reply("Gespeichert."),
+  );
+  const stream = sse(await chat(annaToken, { text: "Merk dir für die Familie" }));
+  const confirm = await stream.until("confirm");
+  expect(confirm.data).toMatchObject({
+    tool: "save_memory",
+    summary: `Save memory (family): "${long}" (tags: haus, müll)`,
+  });
+  await answer(confirm.data.confirmationId as string, false);
+  const events = await stream.rest();
+  expect(toolEvents(events)).toEqual(["save_memory:declined", "save_memory:running", "save_memory:done"]);
+  // The sensitive one asked nothing and stayed private.
+  expect(rows("SELECT content, scope, sensitive FROM memories")).toEqual([
+    { content: "Anna hat Schulden", scope: "user", sensitive: 1 },
+  ]);
+
+  const second = sse(await chat(annaToken, { text: "Doch, für die Familie" }));
+  await answer((await second.until("confirm")).data.confirmationId as string, true);
+  await second.rest();
+  expect(rows("SELECT content, scope FROM memories WHERE content = ?", long)).toEqual([
+    { content: long, scope: "family" },
+  ]);
+});
+
+test("switch off: saving private and then sharing asks at the share with the exact text; a yes shares, a no does not", async () => {
+  for (const approve of [false, true]) {
+    const content = `Der Keller ist feucht ${approve ? "im Winter" : "im Sommer"}`;
+    const id = rows("SELECT id FROM memories").length + 1; // a fresh database: ids follow each other
+    llm.script(
+      callTools({ name: "save_memory", args: { content, scope: "user", tags: ["Keller"] } }),
+      callTools({ name: "share_memory", args: { id, scope: "family" } }),
+      reply("Ok."),
+    );
+    const stream = sse(await chat(annaToken, { text: "Merk dir das und teil es" }));
+    const confirm = await stream.until("confirm");
+    expect(confirm.data).toMatchObject({
+      tool: "share_memory",
+      summary: `Share memory #${id} with the family: "${content}" (tags: keller)`,
+    });
+    expect(memoryRow(id)?.scope).toBe("user");
+    await answer(confirm.data.confirmationId as string, approve);
+    await stream.rest();
+    expect(memoryRow(id)?.scope).toBe(approve ? "family" : "user");
+  }
+});
+
+test("switch off: update_memory on a family memory asks and shows the full new text; a private one does not ask", async () => {
+  const shared = remember(anna, "Der Müll kommt dienstags", "family", { tags: ["müll"] });
+  const own = remember(anna, "Anna mag Tee");
+  const long = `Der Müll kommt mittwochs, ${"die Tonne steht im Hof und ".repeat(6)}fertig`;
+  llm.script(
+    callTools(
+      { name: "update_memory", args: { id: own.id, content: "Anna mag grünen Tee" } },
+      { name: "update_memory", args: { id: shared.id, content: long } },
+    ),
+    reply("Ok."),
+  );
+  const stream = sse(await chat(annaToken, { text: "Ändere das" }));
+  const confirm = await stream.until("confirm");
+  expect(memoryRow(own.id)?.content).toBe("Anna mag grünen Tee");
+  expect(confirm.data).toMatchObject({
+    tool: "update_memory",
+    summary: `Update memory #${shared.id}: "Der Müll kommt dienstags" → "${long}" (tags: müll)`,
+  });
+  await answer(confirm.data.confirmationId as string, false);
+  await stream.rest();
+  expect(memoryRow(shared.id)?.content).toBe("Der Müll kommt dienstags");
+});
+
+test("switch off: share_memory making a memory private never asks", async () => {
+  const shared = remember(anna, "Der Müll kommt dienstags", "family");
+  llm.script(callTools({ name: "share_memory", args: { id: shared.id, scope: "user" } }), reply("Ok."));
+  const events = await turn(annaToken, { text: "Mach das privat" });
+  expect(toolEvents(events)).toEqual(["share_memory:running", "share_memory:done"]);
+  expect(memoryRow(shared.id)?.scope).toBe("user");
+});
+
+test("switch on: update_memory on a family memory runs without asking", async () => {
+  restart({ autoFamily: true });
+  const shared = remember(anna, "Der Müll kommt dienstags", "family");
+  llm.script(
+    callTools({ name: "update_memory", args: { id: shared.id, content: "Der Müll kommt mittwochs" } }),
+    reply("Ok."),
+  );
+  const events = await turn(annaToken, { text: "Ändere das" });
+  expect(toolEvents(events)).toEqual(["update_memory:running", "update_memory:done"]);
+  expect(memoryRow(shared.id)?.content).toBe("Der Müll kommt mittwochs");
+});
+
+test("an approved update does not run if the owner shared the memory while it waited", async () => {
+  // Switch on, so the summary stays the same and only the state hook sees the new scope.
+  withTools({ tools: [...defaultTools, ...fakeTools], autoFamily: true });
+  const own = remember(anna, "Anna mag Tee", "user", { tags: ["tee"] });
+  llm.script(
+    callTools({ name: "fake_fetch", args: { url: "https://example.org" } }),
+    callTools({ name: "update_memory", args: { id: own.id, content: "Anna hat Schulden" } }),
+    reply("Ok."),
+  );
+  const stream = sse(await chat(annaToken, { text: "Lies und ändere" }));
+  const confirm = await stream.until("confirm");
+  const summary = confirm.data.summary;
+  const shared = await call(`/api/memories/${own.id}`, {
+    method: "PATCH",
+    token: annaToken,
+    json: { scope: "family" },
+  });
+  expect(shared.status).toBe(200);
+  await answer(confirm.data.confirmationId as string, true);
+  await stream.rest();
+  expect(summary).toBe(`Update memory #${own.id}: "Anna mag Tee" → "Anna hat Schulden"`);
+  expect(toolResults(2).at(-1)).toBe("It changed while waiting. Nothing was done.");
+  expect(memoryRow(own.id)).toMatchObject({ content: "Anna mag Tee", scope: "family" });
 });
 
 test("save_memory rejects a user id and more than 5 tags", async () => {
@@ -1899,7 +2023,7 @@ test("update_memory changes the text; delete_memory always asks with the stored 
   const events = await stream.rest();
   expect(toolResults(2)).toEqual([`Updated memory #${saved.id}.`, `Deleted memory #${saved.id}.`]);
   expect(memoryRow(saved.id)).toBeUndefined();
-  expect(memoryEvents(events)).toEqual([{ action: "deleted", suggestFamily: false, memory: { id: saved.id } }]);
+  expect(memoryEvents(events)).toEqual([{ action: "deleted", memory: { id: saved.id } }]);
 });
 
 test("update_memory's confirmation shows the old and the new text, clipped", async () => {
@@ -1919,7 +2043,8 @@ test("update_memory's confirmation shows the old and the new text, clipped", asy
   await stream.rest();
 });
 
-test("share_memory: the owner shares; a sensitive memory asks first with its exact text", async () => {
+test("share_memory, switch on: the owner shares; a sensitive memory asks first with its exact text", async () => {
+  restart({ autoFamily: true });
   const plain = remember(anna, "Anna backt am Sonntag Waffeln");
   const sensitive = remember(anna, "Anna hat am Montag einen Termin beim Hautarzt", "user", {
     sensitive: true,
@@ -1951,6 +2076,7 @@ test("share_memory: the owner shares; a sensitive memory asks first with its exa
 });
 
 test("someone else's private memory answers exactly like a missing one, for every memory tool", async () => {
+  restart({ autoFamily: true });
   const secret = remember(ben, "Bens Geheimnis");
   const shared = remember(ben, "Bens Familiennotiz", "family");
   const missing = secret.id + 100;

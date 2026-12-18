@@ -432,6 +432,7 @@ test("POST /api/memories creates for the caller and returns the memory JSON; the
     content: "Oma Gerda mag Lilien",
     previousContent: null,
     sensitive: false,
+    suggestedScope: null,
     tags: ["blumen", "oma"],
     createdBy: "user",
     updatedAt: new Date(clock).toISOString(),
@@ -518,4 +519,49 @@ test("PATCH and DELETE of someone else's private memory answer exactly like a mi
     expect(foreign).toEqual(missing);
     expect(foreign.status).toBe(404);
   }
+});
+
+test("the suggestion to share: shown to the owner, cleared by sharing, a content edit or the PATCH", async () => {
+  const suggested = (content: string) =>
+    createMemory(db, anna, { scope: "user", content, createdBy: "extractor", suggestedScope: "family" }).id;
+  const patch = (id: number, json: unknown, token = annaToken) =>
+    call(`/api/memories/${id}`, { method: "PATCH", token, json });
+  const vet = suggested("Pelle muss am Dienstag zum Tierarzt");
+  const bin = suggested("Der Müll kommt dienstags");
+  const milk = suggested("Die Milch ist alle");
+  const bread = suggested("Das Brot ist im Kasten");
+  expect((await memories("")).map((m) => m.suggestedScope)).toEqual(["family", "family", "family", "family"]);
+  // Tags alone keep it.
+  expect(await (await patch(vet, { tags: ["pelle"] })).json()).toMatchObject({ suggestedScope: "family" });
+  expect(await (await patch(vet, { scope: "family" })).json()).toMatchObject({ scope: "family", suggestedScope: null });
+  expect(await (await patch(bin, { content: "Der Müll kommt mittwochs" })).json()).toMatchObject({
+    suggestedScope: null,
+  });
+  for (const value of ["family", "user", false, 0]) {
+    expect((await patch(milk, { suggestedScope: value })).status).toBe(400);
+  }
+  expect(await (await patch(milk, { suggestedScope: null })).json()).toMatchObject({ suggestedScope: null });
+  // Someone else's private memory answers like a missing one.
+  const foreign = await patch(bread, { suggestedScope: null }, benToken);
+  const missing = await patch(bread + 100, { suggestedScope: null }, benToken);
+  expect(foreign.status).toBe(404);
+  expect(await foreign.text()).toBe(await missing.text());
+  expect((await memories("")).map((m) => [m.content, m.suggestedScope])).toEqual([
+    ["Die Milch ist alle", null],
+    ["Der Müll kommt mittwochs", null],
+    ["Pelle muss am Dienstag zum Tierarzt", null],
+    ["Das Brot ist im Kasten", "family"],
+  ]);
+});
+
+test("only the owner sees a suggestion", async () => {
+  // Only a private memory gets one, and only its owner sees those; this row exists to test the rule itself.
+  const id = createMemory(db, anna, {
+    scope: "family",
+    content: "Der Müll kommt dienstags",
+    createdBy: "extractor",
+    suggestedScope: "family",
+  }).id;
+  expect((await memories("", annaToken)).find((m) => m.id === id)?.suggestedScope).toBe("family");
+  expect((await memories("", benToken)).find((m) => m.id === id)?.suggestedScope).toBeNull();
 });

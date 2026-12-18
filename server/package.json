@@ -8,6 +8,7 @@
     "admin:create": "bun src/admin-create.ts",
     "eval:memory": "bun eval/memory.ts",
     "eval:extract": "bun eval/extract.ts",
+    "eval:judge": "bun eval/judge.ts",
     "fmt": "bun fmt",
     "lint": "bun lint --no-script --type-aware --max-warnings=0",
     "check": "bun check",

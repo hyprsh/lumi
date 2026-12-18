@@ -53,6 +53,8 @@ export type Memory = {
   content: string;
   previousContent: string | null;
   sensitive: boolean;
+  /** `family` while the extractor suggests sharing this private memory. */
+  suggestedScope: "family" | null;
   lang: string | null;
   createdBy: "user" | "tool" | "extractor";
   updatedAt: number;
@@ -64,12 +66,13 @@ export type NewMemory = {
   createdBy: Memory["createdBy"];
   tags?: string[];
   sensitive?: boolean;
+  suggestedScope?: "family";
   lang?: string;
   sourceMessageId?: number;
 };
 
 const MEMORY_COLUMNS = `m.id, m.scope, m.owner_user_id AS ownerUserId, m.content, m.previous_content AS previousContent,
-  m.sensitive, m.lang, m.created_by AS createdBy, m.updated_at AS updatedAt,
+  m.sensitive, m.suggested_scope AS suggestedScope, m.lang, m.created_by AS createdBy, m.updated_at AS updatedAt,
   (SELECT json_group_array(tag) FROM memory_tags WHERE memory_id = m.id) AS tags`;
 const MEMORY_VISIBLE = "(m.scope = 'family' OR m.owner_user_id = ?)";
 const MESSAGE_COLUMNS = `m.id, m.conversation_id AS conversationId, m.role, m.modality, m.content, m.lang, m.created_at AS createdAt`;
@@ -424,15 +427,20 @@ export function createMemory(db: Database, userId: number, memory: NewMemory, no
       throw new NotFoundError();
     }
     const row = db
-      .query<{ id: number }, [string, number, string, number, string | null, number | null, string, number]>(
-        `INSERT INTO memories (scope, owner_user_id, content, sensitive, lang, source_message_id, created_by, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+      .query<
+        { id: number },
+        [string, number, string, number, string | null, string | null, number | null, string, number]
+      >(
+        `INSERT INTO memories (scope, owner_user_id, content, sensitive, suggested_scope, lang, source_message_id,
+           created_by, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
       )
       .get(
         memory.scope,
         userId,
         memory.content.normalize("NFC"),
         memory.sensitive ? 1 : 0,
+        memory.suggestedScope ?? null,
         memory.lang ?? null,
         memory.sourceMessageId ?? null,
         memory.createdBy,
@@ -524,8 +532,8 @@ export function memoriesFromMessages(
 }
 
 /**
- * Changes content, scope, tags, the sensitive mark or the source message. Any member may edit a family memory; only its
- * author may make it private.
+ * Changes content, scope, tags, the sensitive mark, the suggestion or the source message. Any member may edit a family
+ * memory; only its author may make it private. Sharing or new content clears the suggestion.
  * Throws NotFoundError if the memory is not visible to the user, ForbiddenError for the author rule.
  */
 export function updateMemory(
@@ -537,6 +545,7 @@ export function updateMemory(
     scope?: Memory["scope"];
     tags?: string[];
     sensitive?: boolean;
+    suggestedScope?: "family" | null;
     sourceMessageId?: number;
   },
   now = Date.now(),
@@ -562,12 +571,16 @@ export function updateMemory(
       current.scope === "user" && scope === "family" ? null : edited ? current.content : current.previousContent;
     // The WHERE repeats the access rule, so the write itself is scoped too. New text needs a new embedding.
     const sensitive = changes.sensitive ?? current.sensitive;
+    // A given suggestion wins; otherwise new text drops the old one, which was for the old text. Family has none.
+    const kept = edited ? null : current.suggestedScope;
+    const suggested = scope === "family" ? null : changes.suggestedScope === undefined ? kept : changes.suggestedScope;
     db.query(
-      `UPDATE memories SET content = ?, scope = ?, previous_content = ?, sensitive = ?, updated_at = ?,
+      `UPDATE memories SET content = ?, scope = ?, previous_content = ?, sensitive = ?, suggested_scope = ?,
+         updated_at = ?,
          embedding = CASE WHEN ? THEN NULL ELSE embedding END,
          embedding_model = CASE WHEN ? THEN NULL ELSE embedding_model END
        WHERE id = ? AND (scope = 'family' OR owner_user_id = ?)`,
-    ).run(content, scope, previous, sensitive ? 1 : 0, now, edited, edited, id, userId);
+    ).run(content, scope, previous, sensitive ? 1 : 0, suggested, now, edited, edited, id, userId);
     if (changes.tags) setTags(db, id, changes.tags);
     if (changes.sourceMessageId !== undefined) {
       db.query("UPDATE memories SET source_message_id = ? WHERE id = ?").run(changes.sourceMessageId, id);

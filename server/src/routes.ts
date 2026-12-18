@@ -100,7 +100,7 @@ export function authenticateRequest(db: Database, req: Request, now: number): Au
   return { ...auth, viaCookie };
 }
 
-type Kind = "string" | "boolean" | "id" | "tags" | readonly string[];
+type Kind = "string" | "boolean" | "id" | "tags" | "null" | readonly string[];
 
 /** Parses a JSON object body (the text was read already). Unknown fields, wrong types and missing fields are a 400. */
 function readBody(req: Request, text: string, required: Record<string, Kind>, optional: Record<string, Kind> = {}) {
@@ -132,7 +132,9 @@ function readBody(req: Request, text: string, required: Record<string, Kind>, op
               ? Array.isArray(value) &&
                 value.length <= MAX_TAGS &&
                 value.every((tag) => typeof tag === "string" && tag.trim() !== "")
-              : kind !== undefined && typeof value === "string" && kind.includes(value);
+              : kind === "null"
+                ? value === null
+                : kind !== undefined && typeof value === "string" && kind.includes(value);
     if (!ok) throw new HttpError(400, "bad_request", `Invalid field: ${key}`);
   }
   for (const key of Object.keys(required)) {
@@ -214,6 +216,7 @@ export function createHandler(db: Database, options: Options) {
     contextLimit = 32_000,
     tools = defaultTools,
     confirmMs = 2 * 60_000,
+    autoFamily = false,
     embed,
     memory,
     extract,
@@ -221,7 +224,7 @@ export function createHandler(db: Database, options: Options) {
   const memories = createMemories(db, embed, memory);
   memories.wake(); // the sweep at start
   // The extractor never starts while a reply runs, and every turn interrupts it.
-  const extractor = createExtractor(db, { clock, llm, memories, busy: () => chat.busy(), ...extract });
+  const extractor = createExtractor(db, { clock, llm, memories, autoFamily, busy: () => chat.busy(), ...extract });
   const chat = createChat(db, {
     clock,
     llm,
@@ -229,6 +232,7 @@ export function createHandler(db: Database, options: Options) {
     contextLimit,
     tools,
     confirmMs,
+    autoFamily,
     memories,
     onTurn: extractor.interrupt,
   });
@@ -425,11 +429,13 @@ export function createHandler(db: Database, options: Options) {
       "user",
       ({ req, text, now, auth, params }) => {
         const id = idParam(params[0]);
-        const body = readBody(req, text, {}, { content: "string", scope: ["family", "user"], tags: "tags" }) as {
-          content?: string;
-          scope?: Memory["scope"];
-          tags?: string[];
-        };
+        // `suggestedScope: null` dismisses the suggestion to share; nothing else may set it.
+        const body = readBody(
+          req,
+          text,
+          {},
+          { content: "string", scope: ["family", "user"], tags: "tags", suggestedScope: "null" },
+        ) as { content?: string; scope?: Memory["scope"]; tags?: string[]; suggestedScope?: null };
         const tags = body.tags && normalizeTags(body.tags);
         const memory = updateMemory(db, auth.user.id, id, { ...body, tags }, now);
         memories.wake();

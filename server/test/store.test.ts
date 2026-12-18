@@ -69,6 +69,25 @@ describe("migrations", () => {
     }
   });
 
+  test("002 adds the suggestion column to a database made with 001 and keeps its rows", () => {
+    const dir = mkdtempSync(join(tmpdir(), "lumi-mig-"));
+    cpSync(new URL("../migrations/001_init.sql", import.meta.url), join(dir, "001_init.sql"));
+    const path = join(dir, "test.db");
+    const old = openDatabase(path, new URL(`file://${dir}/`));
+    old.exec("INSERT INTO users (name, role, locale, time_zone) VALUES ('Anna', 'admin', 'de', 'UTC')");
+    old.exec(
+      "INSERT INTO memories (scope, owner_user_id, content, created_by, updated_at) VALUES ('user', 1, 'Anna mag Tee', 'user', 1)",
+    );
+    old.close();
+    const current = openDatabase(path);
+    expect(current.query("SELECT content, suggested_scope AS suggested FROM memories").all()).toEqual([
+      { content: "Anna mag Tee", suggested: null },
+    ]);
+    current.exec("UPDATE memories SET suggested_scope = 'family'");
+    expect(() => current.exec("UPDATE memories SET suggested_scope = 'user'")).toThrow();
+    current.close();
+  });
+
   test("CHECK constraints reject unknown enum values", () => {
     expect(() =>
       db.exec("INSERT INTO users (name, role, locale, time_zone) VALUES ('X', 'root', 'de', 'UTC')"),
