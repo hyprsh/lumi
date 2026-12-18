@@ -13,12 +13,14 @@ import {
   pairingUrl,
   revokeDevice,
   updateProfile,
+  validLocale,
   type Device,
 } from "./auth.ts";
 import { createChat, type ChatOptions, type ChatRequest } from "./chat.ts";
 import type { EmbedConfig } from "./embed.ts";
 import { createExtractor, type ExtractorOptions } from "./extract.ts";
-import { createMemories, memoryJson, normalizeTags, type MemoryOptions } from "./memory.ts";
+import { createMemories, memoryJson, normalizeTags, tagsJson, type MemoryOptions } from "./memory.ts";
+import { isSwiss, spell } from "./swiss.ts";
 import { staticFile } from "./static.ts";
 import { defaultTools, webSearchTool } from "./tools.ts";
 import type { Health } from "./health.ts";
@@ -150,8 +152,8 @@ function readBody(req: Request, text: string, required: Record<string, Kind>, op
 /** Rejects unknown locales and time zones. Returns the time zone in its canonical spelling. */
 function checkLocale(locale?: string, timeZone?: string): string | undefined {
   try {
-    // Intl accepts unknown locales and UTC offsets silently, so check both by hand.
-    if (locale !== undefined && Intl.DateTimeFormat.supportedLocalesOf(locale).length === 0) throw new RangeError();
+    // Intl accepts UTC offsets silently, so check by hand.
+    if (locale !== undefined && !validLocale(locale)) throw new RangeError();
     if (timeZone === undefined) return undefined;
     if (/^[+-]/.test(timeZone)) throw new RangeError();
     return new Intl.DateTimeFormat(locale, { timeZone }).resolvedOptions().timeZone;
@@ -183,7 +185,11 @@ function queryInt(url: URL, name: string, fallback: number | null, max = Number.
   return value;
 }
 
-const messageJson = ({ untrusted: _, ...message }: MessageHit) => ({ ...message, createdAt: iso(message.createdAt) });
+const messageJson = (user: User, { untrusted: _, ...message }: MessageHit) => ({
+  ...message,
+  content: spell(user, message.content),
+  createdAt: iso(message.createdAt),
+});
 /** The `scope` query parameter of the memory routes. */
 function scopeParam(url: URL): Memory["scope"] | undefined {
   const scope = url.searchParams.get("scope");
@@ -191,9 +197,9 @@ function scopeParam(url: URL): Memory["scope"] | undefined {
   if (scope !== "family" && scope !== "user") throw new HttpError(400, "bad_request", "Invalid parameter: scope");
   return scope;
 }
-const conversationJson = (conversation: Conversation) => ({
+const conversationJson = (user: User, conversation: Conversation) => ({
   id: conversation.id,
-  title: conversation.title,
+  title: conversation.title === null ? null : spell(user, conversation.title),
   updatedAt: iso(conversation.updatedAt),
 });
 
@@ -212,6 +218,8 @@ export type Options = Partial<Omit<ChatOptions, "memories" | "onTurn">> &
     /** Without a provider there is no `web_search` tool. */
     search?: { providers: SearchProvider[]; timeoutMs?: number };
     voice?: VoiceOptions;
+    /** The locale of new users created without one (`LUMI_LOCALE`), default de-DE. */
+    locale?: string;
     /** Builds the watcher of the model servers; without it `GET /api/health` is always ok. */
     health?: (busy: () => boolean) => Health;
   };
@@ -231,6 +239,7 @@ export function createHandler(db: Database, options: Options) {
     extract,
     search,
     voice: voiceOptions = { url: "ws://127.0.0.1:8090" },
+    locale = "de-DE",
     health: createWatcher,
   } = options;
   const memories = createMemories(db, embed, memory);
@@ -356,8 +365,8 @@ export function createHandler(db: Database, options: Options) {
         const q = new URL(req.url).searchParams.get("q")?.trim();
         if (!q) throw new HttpError(400, "bad_request", "Missing parameter: q");
         return Response.json({
-          messages: searchMessages(db, auth.user.id, q, SEARCH_LIMIT).map(messageJson),
-          memories: listMemories(db, auth.user.id, { q, limit: SEARCH_LIMIT }).map((m) => memoryJson(m, auth.user.id)),
+          messages: searchMessages(db, auth.user.id, q, SEARCH_LIMIT).map((m) => messageJson(auth.user, m)),
+          memories: listMemories(db, auth.user.id, { q, limit: SEARCH_LIMIT }).map((m) => memoryJson(m, auth.user)),
         });
       },
     ],
@@ -365,7 +374,7 @@ export function createHandler(db: Database, options: Options) {
       "GET",
       /^\/api\/conversations$/,
       "user",
-      ({ auth }) => Response.json(listConversations(db, auth.user.id).map(conversationJson)),
+      ({ auth }) => Response.json(listConversations(db, auth.user.id).map((c) => conversationJson(auth.user, c))),
     ],
     [
       "POST",
@@ -373,7 +382,7 @@ export function createHandler(db: Database, options: Options) {
       "user",
       ({ req, text, now, auth }) => {
         const body = readBody(req, text, {}, { title: "string" }) as { title?: string };
-        return Response.json(conversationJson(createConversation(db, auth.user.id, body.title, now)), {
+        return Response.json(conversationJson(auth.user, createConversation(db, auth.user.id, body.title, now)), {
           status: 201,
         });
       },
@@ -406,9 +415,13 @@ export function createHandler(db: Database, options: Options) {
         return Response.json(
           messages.map((m) => ({
             ...m,
+            content: spell(auth.user, m.content),
             interrupted: m.interrupted === 1,
             createdAt: iso(m.createdAt),
-            memories: saved.get(m.id) ?? [],
+            memories: (saved.get(m.id) ?? []).map((memory) => ({
+              ...memory,
+              content: spell(auth.user, memory.content),
+            })),
           })),
         );
       },
@@ -420,15 +433,16 @@ export function createHandler(db: Database, options: Options) {
       ({ req, auth }) => {
         const url = new URL(req.url);
         const q = url.searchParams.get("q")?.trim() || undefined;
-        const filter = { scope: scopeParam(url), tags: normalizeTags(url.searchParams.getAll("tag")), q };
-        return Response.json(listMemories(db, auth.user.id, filter).map((m) => memoryJson(m, auth.user.id)));
+        const tags = normalizeTags(url.searchParams.getAll("tag"));
+        const filter = { scope: scopeParam(url), tags, q, swissTags: isSwiss(auth.user) };
+        return Response.json(listMemories(db, auth.user.id, filter).map((m) => memoryJson(m, auth.user)));
       },
     ],
     [
       "GET",
       /^\/api\/memories\/tags$/,
       "user",
-      ({ req, auth }) => Response.json(memoryTags(db, auth.user.id, scopeParam(new URL(req.url)))),
+      ({ req, auth }) => Response.json(tagsJson(memoryTags(db, auth.user.id, scopeParam(new URL(req.url))), auth.user)),
     ],
     [
       "POST",
@@ -448,7 +462,7 @@ export function createHandler(db: Database, options: Options) {
           now,
         );
         memories.wake();
-        return Response.json(memoryJson(memory, auth.user.id), { status: 201 });
+        return Response.json(memoryJson(memory, auth.user), { status: 201 });
       },
     ],
     [
@@ -467,7 +481,7 @@ export function createHandler(db: Database, options: Options) {
         const tags = body.tags && normalizeTags(body.tags);
         const memory = updateMemory(db, auth.user.id, id, { ...body, tags }, now);
         memories.wake();
-        return Response.json(memoryJson(memory, auth.user.id));
+        return Response.json(memoryJson(memory, auth.user));
       },
     ],
     [
@@ -495,7 +509,7 @@ export function createHandler(db: Database, options: Options) {
         const user = createUser(db, auth.user.id, {
           name: body.name,
           role: body.role ?? "member",
-          locale: body.locale ?? "de-DE",
+          locale: body.locale ?? locale,
           timeZone: timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
         });
         return Response.json(user, { status: 201 });

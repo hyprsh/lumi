@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import type { ToolCall } from "./llm.ts";
 import { buildSearchQuery } from "./search.ts";
+import { spell, swiss } from "./swiss.ts";
 
 // Every function below that touches user data takes the authenticated userId and filters on it in SQL.
 // A row of someone else behaves exactly like a missing row.
@@ -452,8 +453,16 @@ function ownMessage(db: Database, userId: number, messageId: number): boolean {
   );
 }
 
+/** Memory text and tags as the writing user spells them (docs/api.md: de-CH has no ß). */
+function writtenBy(db: Database, userId: number) {
+  const user = getUser(db, userId);
+  if (!user) throw new NotFoundError();
+  return (text: string) => spell(user, text);
+}
+
 export function createMemory(db: Database, userId: number, memory: NewMemory, now = Date.now()): Memory {
   return db.transaction(() => {
+    const written = writtenBy(db, userId);
     if (memory.sourceMessageId !== undefined && !ownMessage(db, userId, memory.sourceMessageId)) {
       throw new NotFoundError();
     }
@@ -469,7 +478,7 @@ export function createMemory(db: Database, userId: number, memory: NewMemory, no
       .get(
         memory.scope,
         userId,
-        memory.content.normalize("NFC"),
+        written(memory.content.normalize("NFC")),
         memory.sensitive ? 1 : 0,
         memory.suggestedScope ?? null,
         memory.lang ?? null,
@@ -478,7 +487,7 @@ export function createMemory(db: Database, userId: number, memory: NewMemory, no
         now,
       );
     if (!row) throw new Error("Insert returned no row");
-    setTags(db, row.id, memory.tags ?? []);
+    setTags(db, row.id, (memory.tags ?? []).map(written));
     const created = getMemory(db, userId, row.id);
     if (!created) throw new Error("Created memory is not readable");
     return created;
@@ -493,7 +502,14 @@ export function getMemory(db: Database, userId: number, id: number): Memory | un
   return row ? toMemory(row) : undefined;
 }
 
-export type MemoryFilter = { scope?: Memory["scope"]; tags?: string[]; q?: string; limit?: number };
+/** `swissTags`: a tag with ß and one with ss count as the same, as a de-CH user sees them. */
+export type MemoryFilter = {
+  scope?: Memory["scope"];
+  tags?: string[];
+  q?: string;
+  limit?: number;
+  swissTags?: boolean;
+};
 
 /**
  * Family memories and the user's own, newest first. `scope: "user"` means the user's own private ones; every tag must
@@ -507,8 +523,9 @@ export function listMemories(db: Database, userId: number, filter: MemoryFilter 
     params.push(filter.scope);
   }
   for (const tag of filter.tags ?? []) {
-    where.push("EXISTS (SELECT 1 FROM memory_tags t WHERE t.memory_id = m.id AND t.tag = ?)");
-    params.push(tag);
+    const stored = filter.swissTags ? "replace(t.tag, 'ß', 'ss')" : "t.tag";
+    where.push(`EXISTS (SELECT 1 FROM memory_tags t WHERE t.memory_id = m.id AND ${stored} = ?)`);
+    params.push(filter.swissTags ? swiss(tag) : tag);
   }
   let from = "memories m";
   let order = "m.updated_at DESC, m.id DESC";
@@ -591,10 +608,11 @@ export function updateMemory(
     if (current.scope === "family" && scope === "user" && current.ownerUserId !== userId) {
       throw new ForbiddenError("Only the author can make a family memory private");
     }
-    const content = changes.content?.normalize("NFC") ?? current.content;
+    const written = writtenBy(db, userId);
+    const content = changes.content === undefined ? current.content : written(changes.content.normalize("NFC"));
     const edited = content !== current.content;
-    const retagged =
-      changes.tags !== undefined && [...new Set(changes.tags)].sort().join("\n") !== current.tags.join("\n");
+    const tags = changes.tags?.map(written);
+    const retagged = tags !== undefined && [...new Set(tags)].sort().join("\n") !== current.tags.join("\n");
     // Other members' saved prompts must not keep a line that changed or became private.
     if (edited || retagged || (current.scope === "family" && scope === "user")) scrubMemoryLines(db, id);
     // Sharing a private memory must not expose its earlier wording.
@@ -612,7 +630,7 @@ export function updateMemory(
          embedding_model = CASE WHEN ? THEN NULL ELSE embedding_model END
        WHERE id = ? AND (scope = 'family' OR owner_user_id = ?)`,
     ).run(content, scope, previous, sensitive ? 1 : 0, suggested, now, edited, edited, id, userId);
-    if (changes.tags) setTags(db, id, changes.tags);
+    if (tags) setTags(db, id, tags);
     if (changes.sourceMessageId !== undefined) {
       db.query("UPDATE memories SET source_message_id = ? WHERE id = ?").run(changes.sourceMessageId, id);
     }

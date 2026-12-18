@@ -1068,3 +1068,29 @@ test("no extraction starts while a reply is running", async () => {
   expect(llm.requests).toHaveLength(3);
   expect(input(2)).toContain("Kakao");
 });
+
+test("de-CH: a fact that differs from a stored memory only by ß is not saved again", async () => {
+  db.query("UPDATE users SET locale = 'de-CH' WHERE id = ?").run(anna);
+  // A relative's family memory with ß, and Anna's own memory stored with ß before her locale changed.
+  createMemory(db, ben, { scope: "family", content: "Die Straße zum See ist gesperrt.", createdBy: "user" });
+  db.query("UPDATE users SET locale = 'de-DE' WHERE id = ?").run(anna);
+  createMemory(db, anna, { scope: "user", content: "Anna geht gern zu Fuß.", createdBy: "user" });
+  db.query("UPDATE users SET locale = 'de-CH' WHERE id = ?").run(anna);
+  const c = conversation();
+  const fact = user(c, "Die Strasse zum See ist gesperrt, und ich gehe gern zu Fuss.");
+  clock += MINUTE;
+  const entry = { action: "add", message: fact, tags: [], sensitive: false };
+  llm.script(
+    answer([
+      { ...entry, content: "Die Straße zum See ist gesperrt." },
+      { ...entry, content: "Anna geht gern zu Fuss." },
+      { ...entry, content: "Anna mag die Großstadt." },
+    ]),
+  );
+  await extractor().sweep();
+  expect(memoryRows().map((m) => m.content)).toEqual([
+    "Die Straße zum See ist gesperrt.",
+    "Anna geht gern zu Fuß.",
+    "Anna mag die Grossstadt.",
+  ]);
+});

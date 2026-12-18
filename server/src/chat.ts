@@ -29,6 +29,7 @@ import {
   setContextStart,
   type User,
 } from "./store.ts";
+import { spell } from "./swiss.ts";
 import { toolSpec, type Tool, type ToolContext, type ToolOutput } from "./tools.ts";
 
 const IDLE_MS = 30 * 60_000;
@@ -201,9 +202,12 @@ export function createChat(db: Database, options: ChatOptions) {
             continue;
           }
           firstTokenMs ??= Math.round(performance.now() - started);
-          reply.text += event.text;
-          reply.pending += event.text;
-          publish(reply, "delta", { text: event.text });
+          // Written for a de-CH user without ß. One character becomes two and nothing depends on what follows, so
+          // each chunk is converted on its own: no buffering, and the joined chunks equal the converted whole.
+          const text = spell(user, event.text);
+          reply.text += text;
+          reply.pending += text;
+          publish(reply, "delta", { text });
         }
         // A cancel has already stored and announced what there was.
         if (signal.aborted) return;
@@ -251,8 +255,8 @@ export function createChat(db: Database, options: ChatOptions) {
         }
         storeRound(reply, current);
         if (current.ended.size > 0) {
-          const text = closing(current.ended, user.locale.startsWith("de") ? "de" : "en");
-          const delta = reply.text ? `\n\n${text}` : text;
+          const written = closing(current.ended, user.locale.startsWith("de") ? "de" : "en");
+          const delta = (reply.text ? "\n\n" : "") + spell(user, written);
           reply.text += delta;
           publish(reply, "delta", { text: delta });
           const message = appendMessage(
@@ -294,7 +298,9 @@ export function createChat(db: Database, options: ChatOptions) {
       .slice(0, CONTEXT_MEMORIES);
     // The lines before the memories (time, spoken) stay; earlier memory lines of a failed attempt are replaced.
     const head = message.contextBlock.split("\n").filter((line) => !line.startsWith("- #"));
-    const block = [...head, ...found.map((memory) => memoryLine(memory, user.timeZone))].join("\n");
+    // The model reads a relative's memory as the user spells it, and answers in that spelling.
+    const lines = found.map((memory) => spell(user, memoryLine(memory, user.timeZone)));
+    const block = [...head, ...lines].join("\n");
     setContextMemories(
       db,
       user.id,
@@ -391,7 +397,8 @@ export function createChat(db: Database, options: ChatOptions) {
         status("waiting");
         const ask = tool.question;
         const question = ask && ((lang: "de" | "en") => ask(args, ctx, lang));
-        const answer = await confirm(reply, call, summary, question);
+        // Shown as the user spells it; `summary` itself is compared after the answer.
+        const answer = await confirm(reply, call, spell(ctx.user, summary), question);
         // A cancel may have come right after the answer: the reply writes nothing then.
         if (ctx.signal.aborted) return { content: CANCELLED, untrusted: false };
         if (answer === "no" && instead) {
@@ -662,7 +669,7 @@ export function createChat(db: Database, options: ChatOptions) {
       if (stored) {
         return stream(req, server, deviceId, [
           ["start", { ...start, responseId: stored.responseId }],
-          ...(stored.content ? [["delta", { text: stored.content }] as [string, unknown]] : []),
+          ...(stored.content ? [["delta", { text: spell(user, stored.content) }] as [string, unknown]] : []),
           ["done", { messageId: stored.id, finishReason: stored.interrupted ? "cancelled" : "stop" }],
         ]);
       }
@@ -683,7 +690,7 @@ export function createChat(db: Database, options: ChatOptions) {
       }
       const conversationId =
         body.conversationId ??
-        createConversation(db, user.id, [...body.text.trim()].slice(0, TITLE_LENGTH).join(""), now).id;
+        createConversation(db, user.id, spell(user, [...body.text.trim()].slice(0, TITLE_LENGTH).join("")), now).id;
       const message = { content: body.text, clientMessageId: body.clientMessageId };
       return addUserMessage(user, conversationId, message, contextBlock(now, user.timeZone), now);
     })();

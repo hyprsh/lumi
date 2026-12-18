@@ -17,7 +17,7 @@ Contract between the app and the server. Draft until M1 is finished. Change this
 | `POST /api/pair` | `{ code, deviceName, platform?, cookie? }` → `{ token, user }`. With `cookie: true` the token goes only into the `lumi_token` cookie and the body is `{ user }`; that needs a matching `Origin` (else `403`, before the code is checked). At most 10 failed attempts a minute for the whole server, then `429`: ten wrong codes block pairing for everyone for that minute. With 49-bit codes that expire this is a brake, not the protection |
 | `GET, PATCH /api/me` | Own profile |
 | `GET /api/devices`, `DELETE /api/devices/:id` | Own devices |
-| `GET, POST /api/users`, `DELETE /api/users/:id`, `POST /api/users/:id/pairing-codes` | Admin only. Pairing codes give `{ code, expiresAt, url }` with `url` = `lumi://pair?server=…&code=…`. Deleting yourself is `400`, a user who still has memories `409 user_has_memories` |
+| `GET, POST /api/users`, `DELETE /api/users/:id`, `POST /api/users/:id/pairing-codes` | Admin only. A new user without `locale` gets the server's `LUMI_LOCALE` (default `de-DE`). Pairing codes give `{ code, expiresAt, url }` with `url` = `lumi://pair?server=…&code=…`. Deleting yourself is `400`, a user who still has memories `409 user_has_memories` |
 | `GET /api/users/:id/devices`, `DELETE /api/users/:id/devices/:deviceId` | Admin only, such as for a lost phone |
 | `GET, POST /api/conversations`, `DELETE /api/conversations/:id` | Own conversations, newest first: `{ id, title, updatedAt }`. `POST` takes `{ title? }` and returns `201`. Deleting cancels the conversation's running replies without storing them |
 | `GET /api/conversations/:id/messages?before=&limit=` | User and assistant messages with `id < before`, the newest `limit` (default 50, at most 200), oldest first: `{ id, role, modality, content, interrupted, createdAt, memories }`. Tool results and assistant messages without text (they only asked for tools, or were cancelled before any text) are left out. `memories` lists `{ id, scope, content }` of the memories saved from that message that the caller can see |
@@ -37,6 +37,13 @@ Contract between the app and the server. Draft until M1 is finished. Change this
 | `PUT, DELETE /api/live-activities/:id` | Update token of one activity, or report that it ended. M3 |
 
 A **memory** is `{ id, scope, mine, content, previousContent, sensitive, suggestedScope, tags, createdBy, updatedAt }`, in the memory routes, `GET /api/search` and the `memory` event. `mine` is true if the caller owns it. `suggestedScope` is `"family"` while the extractor suggests sharing a private memory, otherwise `null`, and always `null` for anyone but the owner; sharing it, editing its content or dismissing it clears it. Never the embedding or the owner's id. Someone else's private memory is `404` everywhere.
+
+**Locale `de-CH`** (Swiss Standard German): such a user never gets a "ß", it is "ss" ("ẞ" "SS"), done in code (`server/src/swiss.ts`), whatever the model writes. Users with any other locale are unchanged.
+
+- Written for the user and stored without ß: the reply (`delta`, the stored message, sentences and questions to the voice), the transcript of a spoken message, a conversation's title, memory text and tags the user writes (memory tools, `POST`/`PATCH /api/memories`, the extractor). The typed text of a message is stored as typed.
+- Shown with ss, whoever wrote it or when: memories and tags in every response and event, messages (`GET …/messages`, `GET /api/search`, a replayed reply), titles, the `summary` of `confirm`, `title` and `query` of `sources`, and the memory lines of the context block. Nothing stored is rewritten.
+- Never converted: URLs, names of users and devices, ids. Tool results for the model stay as the tool returned them. A link the model writes into a reply is converted like any text.
+- `?tag=strasse` also finds a relative's tag `straße`, and `GET /api/memories/tags` counts both as `strasse`. Keyword search finds both spellings for everyone (`ß` is indexed as `ss`).
 
 ## Chat stream
 

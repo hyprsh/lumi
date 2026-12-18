@@ -10,7 +10,9 @@ import {
   visibleEmbeddings,
   withoutMemoryLines,
   type Memory,
+  type User,
 } from "./store.ts";
+import { isSwiss, spell } from "./swiss.ts";
 
 /** Meaning hits below this cosine similarity are dropped: fusion only sees ranks, so it can't tell relevance. */
 // Measured with `bun run eval:memory`: this model's similarities sit in a narrow band (right matches 0.67 to 0.9,
@@ -181,18 +183,31 @@ export function normalizeTags(tags: string[]): string[] {
   ];
 }
 
-/** A memory for the app: no embedding, no owner id. `mine` tells if the user owns it; only the owner sees a suggestion. */
-export function memoryJson(memory: Memory, userId: number) {
+/**
+ * A memory for the app: no embedding, no owner id. `mine` tells if the user owns it; only the owner sees a suggestion.
+ * Text and tags are shown as the user spells them, also when a relative wrote them.
+ */
+export function memoryJson(memory: Memory, user: User) {
   return {
     id: memory.id,
     scope: memory.scope,
-    mine: memory.ownerUserId === userId,
-    content: memory.content,
-    previousContent: memory.previousContent,
+    mine: memory.ownerUserId === user.id,
+    content: spell(user, memory.content),
+    previousContent: memory.previousContent === null ? null : spell(user, memory.previousContent),
     sensitive: memory.sensitive,
-    suggestedScope: memory.ownerUserId === userId ? memory.suggestedScope : null,
-    tags: memory.tags,
+    suggestedScope: memory.ownerUserId === user.id ? memory.suggestedScope : null,
+    tags: [...new Set(memory.tags.map((tag) => spell(user, tag)))].sort(),
     createdBy: memory.createdBy,
     updatedAt: new Date(memory.updatedAt).toISOString(),
   };
+}
+
+/** Tag counts as the user spells them: for de-CH "straße" and "strasse" are one tag. */
+export function tagsJson(counts: { tag: string; count: number }[], user: User) {
+  if (!isSwiss(user)) return counts;
+  const merged = new Map<string, number>();
+  for (const { tag, count } of counts) merged.set(spell(user, tag), (merged.get(spell(user, tag)) ?? 0) + count);
+  return [...merged]
+    .map(([tag, count]) => ({ tag, count }))
+    .sort((a, b) => b.count - a.count || (a.tag < b.tag ? -1 : a.tag > b.tag ? 1 : 0));
 }

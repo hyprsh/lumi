@@ -2,6 +2,7 @@
 
 import { toCardinal as deCardinal, toOrdinal as deOrdinal } from "n2words/de";
 import { toCardinal as enCardinal, toOrdinal as enOrdinal } from "n2words/en";
+import { isSwiss, swiss } from "./swiss.ts";
 
 type Lang = "de" | "en";
 
@@ -733,9 +734,57 @@ function withoutMarkup(text: string): string {
     .replace(/\p{Extended_Pictographic}|\p{Emoji_Modifier}|\p{Regional_Indicator}|\uFE0F|\u200D|\u20E3/gu, "");
 }
 
-/** One sentence as it should be spoken; empty when nothing speakable is left. */
-export function prepareForSpeech(text: string, lang: Lang): string {
+// A Swiss amount: whole francs (thousands with an apostrophe or a right single quote) and two decimals or a dash.
+const FRANCS = String.raw`(\d{1,3}(?:['’]\d{3})+|\d+)(?:[.,](\d{2}|[-–—]{1,2}))?`;
+// "Am Fr. 12.12." is Friday: no francs before a date, unless it ends the text ("Das kostet Fr. 5.10.").
+const DATE_AHEAD = String.raw`(?!\s?\d{1,2}\.\d{1,2}\.(?!\s*$))`;
+const FRANCS_BEFORE = String.raw`(?<![\p{L}\p{N}])(?:CHF|[sS]?Fr\.${DATE_AHEAD})\s?${FRANCS}(?![\p{N}]|[.,]\d)`;
+const FRANCS_AFTER = String.raw`(?<![\p{N}.,'’])${FRANCS}\s?(?:CHF(?!\p{L})|[sS]?Fr\.|Franken(?!\p{L}))`;
+
+/**
+ * Swiss ways of writing numbers, turned into forms the rules below read: amounts in francs ("CHF 12.90", "5.– Fr.",
+ * "50 Rp.") become "12 Franken 90", and "1'250" the German "1.250" ("1,250" in English). With a franc sign the point
+ * is the decimal mark; every other number keeps the German rules.
+ */
+function swissNumbers(text: string, lang: Lang): string {
+  const de = lang === "de";
+  const amount = (whole: string, cents = "", end: string) => {
+    const francs = whole.replace(/['’]/g, "");
+    const rappen = /^\d\d$/.test(cents) ? Number(cents) : 0;
+    const franc = de ? "Franken" : francs === "1" ? "franc" : "francs";
+    if (francs === "0" && rappen > 0) return `${rappen} ${de ? "Rappen" : "rappen"}${end}`;
+    return `${francs} ${franc}${rappen > 0 ? ` ${rappen}` : ""}${end}`;
+  };
+  // The period of "Fr." or "Rp." also ends the sentence when nothing or a capital follows: the splitter keeps "Fr."
+  // inside a sentence, so the next one comes in the same piece and needs the pause.
+  const endOf = (match: string, rest: string) => (match.endsWith(".") && /^\s*$|^\s+\p{Lu}/u.test(rest) ? "." : "");
+  return text
+    .replace(new RegExp(FRANCS_BEFORE, "gu"), (_: string, whole: string, cents?: string) => amount(whole, cents, ""))
+    .replace(
+      new RegExp(FRANCS_AFTER, "gu"),
+      (all: string, whole: string, cents: string | undefined, offset: number, full: string) =>
+        amount(whole, cents, endOf(all, full.slice(offset + all.length))),
+    )
+    .replace(
+      /(?<![\p{N}.,'’])(\d+)\s?Rp\.?(?!\p{L})/gu,
+      (all: string, n: string, offset: number, full: string) =>
+        `${n} ${de ? "Rappen" : "rappen"}${endOf(all, full.slice(offset + all.length))}`,
+    )
+    .replace(
+      /(?<![\p{N}.,'’])(\d{1,3}(?:['’]\d{3})+)(?:\.(\d+))?(?![\p{N}]|['’.,]\d)/gu,
+      (_: string, whole: string, decimals?: string) =>
+        whole.replace(/['’]/g, de ? "." : ",") + (decimals ? (de ? "," : ".") + decimals : ""),
+    );
+}
+
+/**
+ * One sentence as it should be spoken; empty when nothing speakable is left. `locale` is the user's: de-CH reads
+ * Swiss amounts and numbers, and gets its words with ss (measured: both voices say them like the ß forms).
+ */
+export function prepareForSpeech(text: string, lang: Lang, locale = ""): string {
+  const ch = isSwiss({ locale });
   let spoken = withoutMarkup(plainNumbers(text, lang));
+  if (ch) spoken = swissNumbers(spoken, lang);
   for (const [pattern, replacement] of REPLACEMENTS[lang]) {
     spoken = spoken.replace(pattern, replacement as string);
   }
@@ -745,6 +794,7 @@ export function prepareForSpeech(text: string, lang: Lang): string {
     .replace(/\s+/gu, " ")
     .replace(/ ([.,;:!?])/gu, "$1")
     .trim();
+  if (ch) spoken = swiss(spoken);
   return hasContent(spoken) ? spoken : "";
 }
 
