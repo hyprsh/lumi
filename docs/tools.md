@@ -34,7 +34,7 @@ Decision: the reply text is **not** checked in code, because a word list in two 
 
 That makes about 20 built-in tools. Check tool choice with the full set loaded before adding MCP tools.
 
-In voice mode, say something short before a slow tool ("Ich schaue kurz nach."), so there's no long silence. A confirmation is asked out loud with a question built by code (each tool's `question`, German and English, with the memory text), and the spoken answer is read by code, see [voice.md](voice.md#states).
+In voice mode, say something short before a slow tool ("Ich schaue kurz nach."), so there's no long silence. A confirmation is asked out loud with a question built by code (each tool's `question`, German and English, with the memory text, and for text the family will get also its tags; if speech would leave out a letter, a digit or an emoji of that, a fixed sentence points to the screen instead, where only a tap approves), and the spoken answer is read by code, see [voice.md](voice.md#states).
 
 ## Web search
 

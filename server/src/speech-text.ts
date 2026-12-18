@@ -733,6 +733,10 @@ function withoutMarkup(text: string): string {
     .replace(/\p{Extended_Pictographic}|\p{Emoji_Modifier}|\p{Regional_Indicator}|\uFE0F|\u200D|\u20E3/gu, "");
 }
 
+/** Letters, digits and emoji (flags too), in order: what a removal must not take away. */
+const contentOf = (text: string) =>
+  (text.match(/[\p{L}\p{N}\p{Extended_Pictographic}\p{Regional_Indicator}]/gu) ?? []).join("");
+
 // A Swiss amount: whole francs (thousands with an apostrophe or a right single quote) and two decimals or a dash.
 const FRANCS = String.raw`(\d{1,3}(?:['’]\d{3})+|\d+)(?:[.,](\d{2}|[-–—]{1,2}))?`;
 // "Am Fr. 12.12." is Friday: no francs before a date, unless it ends the text ("Das kostet Fr. 5.10.").
@@ -781,8 +785,22 @@ function swissNumbers(text: string, lang: Lang): string {
  * Swiss amounts and numbers, and gets its words with ss (measured: both voices say them like the ß forms).
  */
 export function prepareForSpeech(text: string, lang: Lang, locale = ""): string {
+  return speech(text, lang, locale).spoken;
+}
+
+/**
+ * Whether `prepareForSpeech` leaves out a letter, a digit or an emoji of `text`: its removal step takes away links,
+ * e-mail addresses and emoji, not only marks. The later steps rewrite (numbers as words, ß as ss), which is heard.
+ */
+export function speechDrops(text: string, lang: Lang, locale = ""): boolean {
+  return speech(text, lang, locale).dropped;
+}
+
+function speech(text: string, lang: Lang, locale: string): { spoken: string; dropped: boolean } {
   const ch = isSwiss({ locale });
-  let spoken = withoutMarkup(plainNumbers(text, lang));
+  const marked = plainNumbers(text, lang);
+  let spoken = withoutMarkup(marked);
+  const dropped = contentOf(spoken) !== contentOf(marked);
   if (ch) spoken = swissNumbers(spoken, lang);
   for (const [pattern, replacement] of REPLACEMENTS[lang]) {
     spoken = spoken.replace(pattern, replacement as string);
@@ -794,7 +812,7 @@ export function prepareForSpeech(text: string, lang: Lang, locale = ""): string 
     .replace(/ ([.,;:!?])/gu, "$1")
     .trim();
   if (ch) spoken = swiss(spoken);
-  return hasContent(spoken) ? spoken : "";
+  return { spoken: hasContent(spoken) ? spoken : "", dropped };
 }
 
 const phrases = (...lists: string[]) => new Set(lists.join(", ").split(", "));
