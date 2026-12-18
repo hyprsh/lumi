@@ -499,8 +499,10 @@ test("PATCH and DELETE /api/memories/:id with ifUpdatedAt leave a memory alone t
     content: "Anna mag Tee",
     scope: "family",
   });
-  expect((await patch({ tags: ["tee"], ifUpdatedAt: shared.updatedAt })).status).toBe(200);
-  const current = encodeURIComponent(shared.updatedAt as string);
+  const retagged = await patch({ tags: ["tee"], ifUpdatedAt: shared.updatedAt });
+  expect(retagged.status).toBe(200);
+  // The retag is a change too, even in the same millisecond: a delete needs its version.
+  const current = encodeURIComponent(((await retagged.json()) as Json).updatedAt as string);
   expect((await call(`${path}?ifUpdatedAt=${current}`, { method: "DELETE", token: annaToken })).status).toBe(204);
 });
 
@@ -570,10 +572,11 @@ test("the suggestion to share: shown to the owner, cleared by sharing, a content
   const missing = await patch(bread + 100, { suggestedScope: null }, benToken);
   expect(foreign.status).toBe(404);
   expect(await foreign.text()).toBe(await missing.text());
+  // Newest change first: each write moves the version forward, also with the clock standing still.
   expect((await memories("")).map((m) => [m.content, m.suggestedScope])).toEqual([
+    ["Pelle muss am Dienstag zum Tierarzt", null],
     ["Die Milch ist alle", null],
     ["Der Müll kommt mittwochs", null],
-    ["Pelle muss am Dienstag zum Tierarzt", null],
     ["Das Brot ist im Kasten", "family"],
   ]);
 });

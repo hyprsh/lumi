@@ -24,6 +24,7 @@ import {
   linkMemories,
   linkUrls,
   markShown,
+  storeSources,
   memoriesInContext,
   type NewMessage,
   setContextMemories,
@@ -31,6 +32,7 @@ import {
   type User,
 } from "./store.ts";
 import { spell } from "./swiss.ts";
+import { titleOf } from "./text.ts";
 import { toolSpec, type Tool, type ToolContext, type ToolOutput } from "./tools.ts";
 
 const IDLE_MS = 30 * 60_000;
@@ -86,7 +88,8 @@ export type ChatOptions = {
   /** Called at the start of every turn, before its model call: background extraction yields to it. */
   onTurn?: () => void;
 };
-export type ChatRequest = { conversationId?: number; clientMessageId: string; text: string; thinking?: boolean };
+/** `text` may be missing only for a `clientMessageId` the user already sent. */
+export type ChatRequest = { conversationId?: number; clientMessageId: string; text?: string; thinking?: boolean };
 
 export type Subscriber = {
   send: (event: string, data: unknown) => void;
@@ -102,12 +105,14 @@ type Confirmation = {
   decline: "keep_private" | "nothing";
   /** The spoken question, in `lang`. */
   question?: (lang: "de" | "en") => string;
+  /** False once what the question shows is no longer true, such as a memory that became private. */
+  current: () => boolean;
   answer: (answer: Answer) => void;
 };
 /** `none`: a timeout, a cancel, or something that was neither yes nor no. */
 /** How a question ended. "cancel" declines like a no but means "do nothing"; "none" is no decision at all. */
 export type Answer = "yes" | "no" | "cancel" | "none";
-type ToolResult = { content: string; untrusted: boolean; memoryIds?: number[]; urls?: string[] };
+type ToolResult = { content: string; untrusted: boolean; memoryIds?: number[]; urls?: string[]; sources?: unknown[] };
 /** The tool round in progress: the calls the model asked for, the results so far, and whether the next one runs. */
 type Round = { calls: ToolCall[]; results: ToolResult[]; running: boolean; ended: Set<keyof typeof CLOSING> };
 /** A reply being generated. It runs independently of any HTTP request. */
@@ -119,14 +124,19 @@ type Running = {
   userId: number;
   conversationId: number;
   userMessageId: number;
+  /** The `clientMessageId` of the user message; a spoken one has none. */
+  clientMessageId?: string;
   /** All text streamed so far, for clients that attach late. */
   text: string;
   /** Text of the current model call, not stored yet. */
   pending: string;
   confirmation?: Confirmation;
   round?: Round;
-  /** The `memory` events sent so far, replayed to a client that attaches. */
+  /** The `memory` and `sources` events sent so far, replayed to a client that attaches. */
   memoryEvents: MemoryEvent[];
+  sourceEvents: unknown[];
+  /** The last `tool` event, replayed while its call runs or waits. */
+  tool?: { id: string; name: string; status: string };
   controller: AbortController;
   subscribers: Set<Subscriber>;
 };
@@ -163,17 +173,20 @@ export function createChat(db: Database, options: ChatOptions) {
     userMessageId: number,
     thinking: boolean,
     subscriber?: Subscriber,
+    clientMessageId?: string,
   ): Running {
     const reply: Running = {
       id: crypto.randomUUID(),
       userId: user.id,
       conversationId,
       userMessageId,
+      clientMessageId,
       text: "",
       pending: "",
       controller: new AbortController(),
       subscribers: new Set(subscriber ? [subscriber] : []),
       memoryEvents: [],
+      sourceEvents: [],
     };
     running.set(reply.id, reply);
     if (!contextUntrusted(reply)) unasked.delete(conversationId);
@@ -200,6 +213,7 @@ export function createChat(db: Database, options: ChatOptions) {
       memories: options.memories,
       publish: (event, data) => {
         if (event === "memory") reply.memoryEvents.push(data as MemoryEvent);
+        if (event === "sources") reply.sourceEvents.push(data);
         publish(reply, event, data);
       },
       roundMemoryIds: () => reply.round?.results.flatMap((result) => result.memoryIds ?? []) ?? [],
@@ -272,7 +286,7 @@ export function createChat(db: Database, options: ChatOptions) {
         }
         storeRound(reply, current);
         if (current.ended.size > 0) {
-          const written = closing(current.ended, user.locale.startsWith("de") ? "de" : "en");
+          const written = closing(current.ended, user.locale.toLowerCase().startsWith("de") ? "de" : "en");
           const delta = (reply.text ? "\n\n" : "") + spell(user, written);
           reply.text += delta;
           publish(reply, "delta", { text: delta });
@@ -351,6 +365,7 @@ export function createChat(db: Database, options: ChatOptions) {
         const {
           memoryIds = [],
           urls = [],
+          sources,
           ...result
         } = round.results[i] ?? {
           content: running ? CANCELLED_RUNNING : CANCELLED,
@@ -370,6 +385,7 @@ export function createChat(db: Database, options: ChatOptions) {
         // The model saw them all, also the lines that changed meanwhile.
         markShown(db, reply.conversationId, memoryIds);
         linkUrls(db, stored.id, urls);
+        storeSources(db, stored.id, sources ?? []);
       }
     })();
     reply.pending = "";
@@ -385,8 +401,14 @@ export function createChat(db: Database, options: ChatOptions) {
    */
   async function runTool(reply: Running, ctx: ToolContext, call: ToolCall, round: Round): Promise<void> {
     const { name } = call.function;
-    const status = (value: string) => publish(reply, "tool", { id: call.id, name, status: value });
-    const done = (result: ToolResult) => void round.results.push(result);
+    const status = (value: string) => {
+      reply.tool = { id: call.id, name, status: value };
+      publish(reply, "tool", reply.tool);
+    };
+    // The result keeps the `sources` events the call sent, so a reopened chat shows them.
+    const sourcesBefore = reply.sourceEvents.length;
+    const done = (result: ToolResult) =>
+      void round.results.push({ ...result, sources: reply.sourceEvents.slice(sourcesBefore) });
     const fail = (content: string) => {
       status("error");
       done({ content, untrusted: false });
@@ -426,7 +448,8 @@ export function createChat(db: Database, options: ChatOptions) {
         const question = ask && ((lang: "de" | "en") => ask(args, ctx, lang));
         // Shown as the user spells it; `summary` itself is compared after the answer.
         const decline = instead ? "keep_private" : "nothing";
-        const answer = await confirm(reply, call, spell(ctx.user, summary), decline, question);
+        const current = () => tool.summary?.(args, ctx) === summary && tool.state?.(args, ctx) === state;
+        const answer = await confirm(reply, call, spell(ctx.user, summary), decline, question, current);
         // A cancel may have come right after the answer: the reply writes nothing then.
         if (ctx.signal.aborted) return done({ content: CANCELLED, untrusted: false });
         if (answer === "no" && instead) {
@@ -487,6 +510,7 @@ export function createChat(db: Database, options: ChatOptions) {
     summary: string,
     decline: Confirmation["decline"],
     question: Confirmation["question"],
+    current: Confirmation["current"],
   ): Promise<Answer> {
     return new Promise((resolve) => {
       const settle = (approve: Answer) => {
@@ -495,7 +519,7 @@ export function createChat(db: Database, options: ChatOptions) {
         resolve(approve);
       };
       const timer = setTimeout(() => settle("none"), options.confirmMs);
-      reply.confirmation = { id: crypto.randomUUID(), call, summary, decline, question, answer: settle };
+      reply.confirmation = { id: crypto.randomUUID(), call, summary, decline, question, current, answer: settle };
       publish(reply, "confirm", confirmEvent(reply.confirmation));
     });
   }
@@ -686,24 +710,30 @@ export function createChat(db: Database, options: ChatOptions) {
   ): Response {
     const thinking = body.thinking ?? false;
     const existing = findMessageByClientId(db, user.id, body.clientMessageId);
+    if (existing && body.conversationId !== undefined && body.conversationId !== existing.conversationId) {
+      throw new NotFoundError();
+    }
     if (existing) {
       const start = { conversationId: existing.conversationId, userMessageId: existing.id };
       const attached = [...running.values()].find((reply) => reply.userMessageId === existing.id);
       if (attached) {
         const initial: [string, unknown][] = [["start", { ...start, responseId: attached.id }]];
         if (attached.text) initial.push(["delta", { text: attached.text }]);
+        for (const event of attached.sourceEvents) initial.push(["sources", event]);
         // Not what the user can no longer see: a family memory may have become private since.
         for (const event of attached.memoryEvents) {
           if (event.action === "deleted" || getMemory(db, user.id, event.memory.id)) initial.push(["memory", event]);
         }
+        // A question whose text is no longer true (a memory made private, changed or deleted) is not shown again: it
+        // ends unanswered, and the call does not run.
         const { confirmation } = attached;
-        if (confirmation) {
-          initial.push([
-            "tool",
-            { id: confirmation.call.id, name: confirmation.call.function.name, status: "waiting" },
-          ]);
-          initial.push(["confirm", confirmEvent(confirmation)]);
+        if (confirmation && !confirmation.current()) confirmation.answer("none");
+        // Only a call that runs or waits now; finished ones are not replayed.
+        const { tool } = attached;
+        if (tool?.status === "running" || (tool?.status === "waiting" && attached.confirmation)) {
+          initial.push(["tool", tool]);
         }
+        if (attached.confirmation) initial.push(["confirm", confirmEvent(attached.confirmation)]);
         return stream(req, server, deviceId, initial, attached);
       }
       const stored = findReply(db, user.id, existing.id);
@@ -721,9 +751,11 @@ export function createChat(db: Database, options: ChatOptions) {
           ["done", { messageId: null, finishReason: "none" }],
         ]);
       }
-      const reply = startReply(user, existing.conversationId, existing.id, thinking);
+      const reply = startReply(user, existing.conversationId, existing.id, thinking, undefined, body.clientMessageId);
       return stream(req, server, deviceId, [["start", { ...start, responseId: reply.id }]], reply);
     }
+    const { text } = body;
+    if (text === undefined) throw new RuleError("bad_request", "Missing field: text");
     if (body.conversationId !== undefined) assertIdle(user.id, body.conversationId);
     const message = db.transaction(() => {
       if (body.conversationId !== undefined && !getConversation(db, user.id, body.conversationId)) {
@@ -731,11 +763,11 @@ export function createChat(db: Database, options: ChatOptions) {
       }
       const conversationId =
         body.conversationId ??
-        createConversation(db, user.id, spell(user, [...body.text.trim()].slice(0, TITLE_LENGTH).join("")), now).id;
-      const message = { content: body.text, clientMessageId: body.clientMessageId };
+        createConversation(db, user.id, titleOf(spell(user, text), TITLE_LENGTH) || undefined, now).id;
+      const message = { content: text, clientMessageId: body.clientMessageId };
       return addUserMessage(user, conversationId, message, contextBlock(now, user.timeZone), now);
     })();
-    const reply = startReply(user, message.conversationId, message.id, thinking);
+    const reply = startReply(user, message.conversationId, message.id, thinking, undefined, body.clientMessageId);
     const start = { conversationId: message.conversationId, userMessageId: message.id, responseId: reply.id };
     return stream(req, server, deviceId, [["start", start]], reply);
   }
@@ -785,5 +817,26 @@ export function createChat(db: Database, options: ChatOptions) {
   /** For a deleted user: their running replies end without storing anything. */
   const endUser = (userId: number) => drop(userId);
 
-  return { send, speak, extend, warm, cancel, remove, endUser, answer, question, busy: () => running.size > 0 };
+  /** Per conversation of the user, the `clientMessageId` of the message whose reply runs; a spoken one has none. */
+  function runningMessages(userId: number): Map<number, string | null> {
+    const byConversation = new Map<number, string | null>();
+    for (const reply of running.values()) {
+      if (reply.userId === userId) byConversation.set(reply.conversationId, reply.clientMessageId ?? null);
+    }
+    return byConversation;
+  }
+
+  return {
+    send,
+    speak,
+    extend,
+    warm,
+    cancel,
+    remove,
+    endUser,
+    answer,
+    question,
+    runningMessages,
+    busy: () => running.size > 0,
+  };
 }

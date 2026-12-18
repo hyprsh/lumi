@@ -263,10 +263,17 @@ export function createMemories(db: Database, config: EmbedConfig, options: Memor
 
 export type Memories = ReturnType<typeof createMemories>;
 
-/** Tags are short and lower-case, so the same tag is reused. */
+/**
+ * Tags are short and lower-case, so the same tag is reused. A comma or semicolon becomes a space, so a list of tags
+ * reads the same way it is stored.
+ */
 export function normalizeTags(tags: string[]): string[] {
   return [
-    ...new Set(tags.map((tag) => tag.normalize("NFC").replace(/\s+/g, " ").trim().toLowerCase()).filter(Boolean)),
+    ...new Set(
+      tags
+        .map((tag) => tag.normalize("NFC").replace(/[,;]/g, " ").replace(/\s+/g, " ").trim().toLowerCase())
+        .filter(Boolean),
+    ),
   ];
 }
 

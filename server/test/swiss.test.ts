@@ -424,7 +424,9 @@ describe("de-CH: reading and searching", () => {
     const replayed = await chat(env, token, TYPED);
     expect(replayed.find((e) => e.event === "delta")?.data.text).toBe(swiss(MODEL_TEXT));
     const json = async (path: string) => (await env.call(path, { token })).json();
-    expect(await json("/api/conversations")).toEqual([expect.objectContaining({ title: swiss(TYPED) })]);
+    expect(await json("/api/conversations")).toEqual([
+      expect.objectContaining({ title: swiss(TYPED), preview: swiss(MODEL_TEXT) }),
+    ]);
     const messages = (await json(`/api/conversations/${String(start?.data.conversationId)}/messages`)) as {
       content: string;
     }[];

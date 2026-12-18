@@ -755,7 +755,7 @@ test("a web search with a word from a sensitive memory asks out loud without the
   );
   transcript(w, "Ich brauche Tipps für den Alltag nach einer Pause");
   const response = (await d.next("response.start")).response as number;
-  expect((await d.next("confirm")).summary).toBe('Search the web with private details: "Burnout Alltag"');
+  expect((await d.next("confirm")).summary).toBe("Mit privaten Angaben im Web suchen: „Burnout Alltag“");
   await until(() => states(d).at(-1) === "confirming");
   await until(() => spoken(w).length > 0);
   const question = String(spoken(w).at(-1));
@@ -1167,7 +1167,7 @@ test("with web content in the context a private save still asks in voice: the us
     reply("Gemerkt."),
   );
   transcript(w, "Lies die Seite und merk dir, Ben mag Tee");
-  expect((await d.next("confirm")).summary).toBe('Save memory (user): "Ben mag Tee."');
+  expect((await d.next("confirm")).summary).toBe("Nur für dich speichern: „Ben mag Tee.“");
   expect(rows("SELECT id FROM memories")).toEqual([]);
 });
 
@@ -1185,7 +1185,7 @@ test("in voice with web content, an approved update of a private memory does not
   );
   transcript(w, "Lies die Seite und ändere das");
   const confirm = await d.next("confirm");
-  expect(confirm.summary).toBe(`Update memory #${own.id}: "Anna mag Tee" → "Anna hat Schulden"`);
+  expect(confirm.summary).toBe("Ändern: „Anna mag Tee“ wird „Anna hat Schulden“");
   updateMemory(db, anna, own.id, { scope: "family" });
   d.send({ type: "confirm", confirmationId: confirm.confirmationId, approve: true });
   await d.next("response.end");
@@ -1733,4 +1733,20 @@ test("a sentence counts as started only if a frame of it was sent", async () => 
   d.send({ type: "playback", response, playedMs: 1e200, finished: false });
   await until(() => answers()[0]?.interrupted === 1);
   expect(answers()).toEqual([{ content: "Das ist der erste Satz.", interrupted: 1 }]);
+});
+
+test("a running voice answer has no clientMessageId: the conversation list says running null", async () => {
+  const wait = gate();
+  llm.script([{ text: "Moment." }, { wait: wait.promise }, { finish: "stop", usage: { prompt: 5, completion: 2 } }]);
+  worker.state.auto = true;
+  const { d, w, ready } = await open();
+  transcript(w, "Erzähl mir etwas");
+  await d.next("response.start");
+  const list = await fetch(new URL("/api/conversations", server.url), {
+    headers: { Authorization: `Bearer ${annaToken}` },
+  });
+  expect(await list.json()).toEqual([expect.objectContaining({ id: ready.conversationId, running: null })]);
+  wait.open();
+  await d.next("response.end");
+  await until(() => states(d).at(-1) === "listening");
 });
