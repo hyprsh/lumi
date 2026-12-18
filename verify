@@ -9,7 +9,7 @@ case "${1:-all}" in all | server | voice-worker | apple-app) ;; *) echo "usage: 
 if [ "$1" = apple-app ]; then
   cd apple-app
   xcodegen generate --quiet
-  swift format lint --strict --recursive LumiKit/Package.swift LumiKit/Sources LumiKit/Tests Lumi LumiTests
+  swift format lint --strict --recursive LumiKit/Package.swift LumiKit/Sources LumiKit/Tests Lumi LumiTests draw-icon.swift
   (cd LumiKit && swift test --quiet)
   # A simulator of its own, so a booted one stays untouched. Ad-hoc signing without a team embeds the entitlements,
   # which the Keychain test needs.

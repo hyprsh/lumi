@@ -14,7 +14,6 @@ settings:
     SWIFT_STRICT_CONCURRENCY: complete
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
-    TARGETED_DEVICE_FAMILY: "1"
     CODE_SIGN_STYLE: Automatic
     DEVELOPMENT_TEAM: ${APPLE_TEAM_ID}
 targets:
@@ -35,10 +34,14 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: sh.hypr.lumi.ios
+        # iPhone only. Set on the target: XcodeGen's own target default (iPhone and iPad) wins over a project setting,
+        # and an iPad build must support every orientation or the upload is refused.
+        TARGETED_DEVICE_FAMILY: "1"
         SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
-        # No app icon yet.
-        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # The profile that `build.sh testflight` signs with.
+        LUMI_PROFILE: Lumi App Store
         LOCALIZATION_PREFERS_STRING_CATALOGS: YES
         SWIFT_EMIT_LOC_STRINGS: YES
     info:
@@ -73,4 +76,5 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: sh.hypr.lumi.ios.tests
+        TARGETED_DEVICE_FAMILY: "1"
         GENERATE_INFOPLIST_FILE: YES
