@@ -20,6 +20,7 @@ import {
   isNewestUserMessage,
   lastMessageAt,
   linkMemories,
+  linkUrls,
   memoriesInContext,
   setContextMemories,
   setContextStart,
@@ -59,7 +60,7 @@ export type ChatRequest = { conversationId?: number; clientMessageId: string; te
 
 type Subscriber = { send: (event: string, data: unknown) => void; close: () => void };
 type Confirmation = { id: string; call: ToolCall; summary: string; answer: (approve: boolean) => void };
-type ToolResult = { content: string; untrusted: boolean; memoryIds?: number[] };
+type ToolResult = { content: string; untrusted: boolean; memoryIds?: number[]; urls?: string[] };
 /** The tool round in progress: the calls the model asked for, the results so far, and whether the next one runs. */
 type Round = { calls: ToolCall[]; results: ToolResult[]; running: boolean; declined?: boolean };
 /** A reply being generated. It runs independently of any HTTP request. */
@@ -271,7 +272,11 @@ export function createChat(db: Database, options: ChatOptions) {
       appendMessage(db, reply.userId, reply.conversationId, assistant, now);
       for (const [i, call] of round.calls.entries()) {
         const running = i === round.results.length && round.running;
-        const { memoryIds = [], ...result } = round.results[i] ?? {
+        const {
+          memoryIds = [],
+          urls = [],
+          ...result
+        } = round.results[i] ?? {
           content: running ? CANCELLED_RUNNING : CANCELLED,
           untrusted: false,
         };
@@ -286,6 +291,7 @@ export function createChat(db: Database, options: ChatOptions) {
         } as const;
         const stored = appendMessage(db, reply.userId, reply.conversationId, message, now);
         linkMemories(db, stored.id, shown.memoryIds);
+        linkUrls(db, stored.id, urls);
       }
     })();
     reply.pending = "";
@@ -348,6 +354,7 @@ export function createChat(db: Database, options: ChatOptions) {
         content: result.content,
         untrusted: (tool.external ?? false) || (result.untrusted ?? false),
         memoryIds: result.memoryIds,
+        urls: result.urls,
       };
     } catch (error) {
       // The arguments may hold private text, so they are never logged.

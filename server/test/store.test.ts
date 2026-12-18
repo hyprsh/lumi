@@ -12,11 +12,14 @@ import {
   createConversation,
   createMemory,
   createUser,
+  deleteConversation,
   deleteMemory,
+  fetchSources,
   getConversation,
   getMemory,
   listConversations,
   listMemories,
+  linkUrls,
   listMessages,
   searchMemories,
   searchMessages,
@@ -378,5 +381,29 @@ describe("German search", () => {
     expect(searchMemories(db, anna, "%")).toHaveLength(1);
     expect(searchMemories(db, anna, "_")).toEqual([]);
     expect(searchMemories(db, anna, "")).toEqual([]);
+  });
+});
+
+describe("URLs web_fetch may read", () => {
+  test("only the user's own messages and stored result URLs of this conversation count; deleting removes them", () => {
+    const conversation = createConversation(db, anna).id;
+    const other = createConversation(db, anna).id;
+    const bens = createConversation(db, ben).id;
+    appendMessage(db, anna, conversation, { role: "user", content: "Lies http://lumi.test/a" });
+    appendMessage(db, anna, conversation, { role: "assistant", content: "Siehe http://lumi.test/antwort" });
+    const result = appendMessage(db, anna, conversation, { role: "tool", content: "[1] Fake\nhttp://lumi.test/text" });
+    linkUrls(db, result.id, ["http://lumi.test/b", "http://lumi.test/b"]);
+    linkUrls(db, appendMessage(db, anna, other, { role: "tool", content: "x" }).id, ["http://lumi.test/andere"]);
+    linkUrls(db, appendMessage(db, ben, bens, { role: "tool", content: "x" }).id, ["http://lumi.test/ben"]);
+    expect(fetchSources(db, anna, conversation)).toEqual({
+      userTexts: ["Lies http://lumi.test/a"],
+      urls: ["http://lumi.test/b"],
+    });
+    expect(fetchSources(db, ben, conversation)).toEqual({ userTexts: [], urls: [] });
+    deleteConversation(db, anna, conversation);
+    expect(db.query("SELECT url FROM message_urls").all()).toEqual([
+      { url: "http://lumi.test/andere" },
+      { url: "http://lumi.test/ben" },
+    ]);
   });
 });

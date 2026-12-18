@@ -23,6 +23,8 @@
     "bun"
   ],
   "dependencies": {
+    "@mozilla/readability": "0.6.0",
+    "linkedom": "0.18.15",
     "uqr": "0.1.3",
     "zod": "4.6.7"
   }

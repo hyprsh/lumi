@@ -48,7 +48,7 @@ A **memory** is `{ id, scope, mine, content, previousContent, sensitive, suggest
 | `tool` | `{ id, name, status }`. Each call ends with `done`, `error` (unknown tool, invalid arguments, failed, or over the limit) or `declined`. Before that comes `running` if it runs, and `waiting` if it needs a confirmation |
 | `confirm` | `{ confirmationId, tool, summary }`. The stream stays open until the user answers or it times out |
 | `memory` | `{ memory, action }` after a memory tool changed something. `action` is `saved`, `updated`, `deleted` (then `memory` is only `{ id }`) or `shared` (also for making it private). The memory's `suggestedScope` tells the app to offer sharing it |
-| `sources` | `{ query, items: [{ title, url }] }`: what a web search asked and found, also with no items |
+| `sources` | `{ query, items: [{ title, url }] }`: what a web search asked and found, also with no items; `{ items: [{ title, url }] }` without `query` for a page `web_fetch` read |
 | `done` | `{ messageId, finishReason }` |
 | `error` | `{ code, message }` |
 

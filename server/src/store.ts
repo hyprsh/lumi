@@ -377,6 +377,37 @@ export function hasUntrustedContext(db: Database, userId: number, conversationId
   );
 }
 
+/** Stores the URLs a tool result makes readable for `web_fetch`. */
+export function linkUrls(db: Database, messageId: number, urls: string[]) {
+  for (const url of new Set(urls)) {
+    db.query("INSERT INTO message_urls (message_id, url) VALUES (?, ?)").run(messageId, url);
+  }
+}
+
+/** What `web_fetch` may read in a conversation: the user's own messages and the stored result URLs, oldest first. */
+export function fetchSources(
+  db: Database,
+  userId: number,
+  conversationId: number,
+): { userTexts: string[]; urls: string[] } {
+  const userTexts = db
+    .query<{ content: string }, [number, number]>(
+      `SELECT m.content FROM messages m JOIN conversations c ON c.id = m.conversation_id
+       WHERE m.conversation_id = ? AND c.user_id = ? AND m.role = 'user' ORDER BY m.id`,
+    )
+    .all(conversationId, userId)
+    .map((row) => row.content);
+  const urls = db
+    .query<{ url: string }, [number, number]>(
+      `SELECT u.url FROM message_urls u JOIN messages m ON m.id = u.message_id
+       JOIN conversations c ON c.id = m.conversation_id
+       WHERE m.conversation_id = ? AND c.user_id = ? ORDER BY m.id, u.rowid`,
+    )
+    .all(conversationId, userId)
+    .map((row) => row.url);
+  return { userTexts, urls };
+}
+
 /** A search hit. `untrusted` marks an answer written while content from outside was in its context. */
 export type MessageHit = Message & { untrusted: boolean };
 
