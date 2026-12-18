@@ -13,6 +13,8 @@ import {
   parseAudioFrame,
   safeHref,
   shouldReattach,
+  soundKind,
+  tonePlan,
   voiceName,
   voiceOptions,
 } from "./lib.js";
@@ -548,6 +550,23 @@ async function startVoice() {
   }
 }
 
+/** Plays a short sound straight to the output, outside the playback clock and the speech sources. */
+function playSound(context, kind) {
+  const now = context.currentTime;
+  for (const { freq, start, duration, gain, fade } of tonePlan(kind)) {
+    const oscillator = context.createOscillator();
+    const level = context.createGain();
+    oscillator.frequency.value = freq;
+    level.gain.setValueAtTime(0, now + start);
+    level.gain.linearRampToValueAtTime(gain, now + start + fade);
+    level.gain.setValueAtTime(gain, now + start + duration - fade);
+    level.gain.linearRampToValueAtTime(0, now + start + duration);
+    oscillator.connect(level).connect(context.destination);
+    oscillator.start(now + start);
+    oscillator.stop(now + start + duration);
+  }
+}
+
 /** Opens the socket and wires microphone and playback. Synchronous, so nothing can end it half-built. */
 function openVoice(context, stream) {
   const microphone = new AudioWorkletNode(context, "microphone", { channelCount: 1, channelCountMode: "explicit" });
@@ -706,6 +725,8 @@ function openVoice(context, stream) {
           if (ws.readyState !== WebSocket.OPEN) throw new Error("The voice session is closed");
           send({ type: "confirm", confirmationId: data.confirmationId, approve });
         });
+        // Proof of a real write, also while muted: the model can say "noted" without saving (#62).
+        if (data.type === "memory") playSound(context, soundKind(data));
     }
   };
 
