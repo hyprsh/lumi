@@ -871,6 +871,31 @@ export function datedMemories(db: Database, userId: number, from: number, to: nu
     .map(toMemory);
 }
 
+/** Which of these tags (compared with ß as ss) a visible memory carries: a hidden tag never matches. */
+export function visibleTags(db: Database, userId: number, tags: string[]): string[] {
+  if (tags.length === 0) return [];
+  return db
+    .query<{ tag: string }, [number, string]>(
+      `SELECT DISTINCT replace(t.tag, 'ß', 'ss') AS tag FROM memory_tags t JOIN memories m ON m.id = t.memory_id
+       WHERE ${MEMORY_VISIBLE} AND replace(t.tag, 'ß', 'ss') IN (SELECT value FROM json_each(?))`,
+    )
+    .all(userId, JSON.stringify(tags))
+    .map((row) => row.tag);
+}
+
+/** Up to `limit` visible memories with this tag (compared with ß as ss), newest first, leaving out `skip`. */
+export function taggedMemories(db: Database, userId: number, tag: string, skip: number[], limit: number): Memory[] {
+  return db
+    .query<MemoryRow, [number, string, string, number]>(
+      `SELECT ${MEMORY_COLUMNS} FROM memories m WHERE ${MEMORY_VISIBLE}
+         AND EXISTS (SELECT 1 FROM memory_tags t WHERE t.memory_id = m.id AND replace(t.tag, 'ß', 'ss') = ?)
+         AND m.id NOT IN (SELECT value FROM json_each(?))
+       ORDER BY m.updated_at DESC, m.id DESC LIMIT ?`,
+    )
+    .all(userId, tag, JSON.stringify(skip), limit)
+    .map(toMemory);
+}
+
 /** Visible memories by id, in no particular order. */
 export function getMemories(db: Database, userId: number, ids: number[]): Memory[] {
   if (ids.length === 0) return [];

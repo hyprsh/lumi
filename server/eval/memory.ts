@@ -2,11 +2,12 @@
 // Loads eval/memories.json into an in-memory database, embeds through LUMI_EMBED_URL and LUMI_EMBED_MODEL, runs every
 // query as its user, and prints hit rate at 1 and 5, false hits of the queries that should find nothing, and failures.
 // Then the `context` questions, asked as a family member would: per kind, how many have every needed memory among the
-// 8 that a chat turn puts into the context block, and none that must be absent. A kind passes at 90%. Every search
-// gets the time leg, as in a chat turn, asked on the day the set states.
+// 8 that a chat turn puts into the context block (12 for a question about one tag), and none that must be
+// absent. A kind passes at 90%. Every search gets the time leg and the asked-about tag, as in a chat turn, asked on the day the set
+// states.
 import { openDatabase } from "../src/db.ts";
 import { embed } from "../src/embed.ts";
-import { BEST_MARGIN, MIN_SIMILARITY, searchMemoriesHybrid } from "../src/memory.ts";
+import { ABOUT_LIMIT, BEST_MARGIN, MIN_SIMILARITY, searchMemoriesHybrid } from "../src/memory.ts";
 import { ASKED_AT, TIME_ZONE, loadMemorySet, readMemorySet } from "./memory-set.ts";
 
 const model = process.env.LUMI_EMBED_MODEL;
@@ -25,9 +26,13 @@ const falseHits: string[] = [];
 const failures: string[] = [];
 for (const query of set.queries) {
   const [vector] = await embed(config, [query.query], "query");
+  // A question about one tag gets more than 5: only the first 5 count.
   const found = searchMemoriesHybrid(db, userId(query.user), query.query, vector && { model, vector }, 5, {
     time: asked,
-  }).map((memory) => names.get(memory.id) ?? "?");
+    tags: true,
+  })
+    .slice(0, 5)
+    .map((memory) => names.get(memory.id) ?? "?");
   if (query.expected === null) {
     if (found.length > 0) falseHits.push(`${query.user}: "${query.query}" → ${found.join(", ")}`);
     continue;
@@ -49,7 +54,7 @@ for (const line of falseHits) console.log(`  ${line}`);
 console.log(`not in the top 5: ${failures.length}`);
 for (const line of failures) console.log(`  ${line}`);
 
-// As many as a chat turn shows: CONTEXT_MEMORIES in src/chat.ts.
+// As many as a chat turn shows: CONTEXT_MEMORIES in src/chat.ts, or ABOUT_LIMIT for a question about one tag.
 const CONTEXT = 8;
 const PASS = 0.9;
 const kinds = new Map<string, { asked: number; right: number; needed: number; found: number; lines: string[] }>();
@@ -57,6 +62,7 @@ for (const question of set.context) {
   const [vector] = await embed(config, [question.query], "query");
   const found = searchMemoriesHybrid(db, userId(question.user), question.query, vector && { model, vector }, CONTEXT, {
     time: asked,
+    tags: true,
   }).map((memory) => names.get(memory.id) ?? "?");
   const missing = question.needs.filter((id) => !found.includes(id));
   const unwanted = question.needs.length === 0 ? found : (question.absent ?? []).filter((id) => found.includes(id));
@@ -71,7 +77,7 @@ for (const question of set.context) {
       `  ${question.user}: "${question.query}"${missing.length ? ` missing ${missing.join(", ")}` : ""}${unwanted.length ? ` unwanted ${unwanted.join(", ")}` : ""}`,
     );
 }
-console.log(`context questions, the ${CONTEXT} memories of a chat turn:`);
+console.log(`context questions, the ${CONTEXT} memories of a chat turn (${ABOUT_LIMIT} for one tag asked about):`);
 for (const [name, kind] of kinds) {
   const share = kind.needed > 0 ? `, ${kind.found}/${kind.needed} needed memories shown` : "";
   console.log(

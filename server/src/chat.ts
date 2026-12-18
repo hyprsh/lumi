@@ -326,6 +326,7 @@ export function createChat(db: Database, options: ChatOptions) {
     const skip = memoriesInContext(db, user.id, reply.conversationId, reply.userMessageId);
     const found = searchMemoriesHybrid(db, user.id, message.content, vector, CONTEXT_MEMORIES, {
       time: { now: message.createdAt, timeZone: user.timeZone },
+      tags: true,
       exclude: skip,
     });
     // The lines before the memories (time, spoken) stay; earlier memory lines of a failed attempt are replaced.
