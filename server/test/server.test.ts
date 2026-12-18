@@ -5,11 +5,13 @@ import { createPairingCode, pairDevice } from "../src/auth.ts";
 import { openDatabase } from "../src/db.ts";
 import { startServer } from "../src/server.ts";
 import { createMemory, createUser } from "../src/store.ts";
+import { startFakeEmbed } from "./fake-embed.ts";
 
 const profile = { locale: "de-DE", timeZone: "Europe/Berlin" };
 let clock = 1_800_000_000_000;
 let db: Database;
 let server: ReturnType<typeof startServer>;
+const embedder = startFakeEmbed();
 let annaToken: string;
 let benToken: string;
 let anna: number;
@@ -20,13 +22,20 @@ process.env.LUMI_URL = "https://lumi.example.test";
 beforeEach(async () => {
   await server?.stop(true);
   db = openDatabase(":memory:");
-  server = startServer(db, 0, { clock: () => clock, llm: { url: "http://127.0.0.1:9/v1", model: "unused" } });
+  server = startServer(db, 0, {
+    clock: () => clock,
+    llm: { url: "http://127.0.0.1:9/v1", model: "unused" },
+    embed: { url: embedder.url, model: "embed-test" },
+  });
   anna = createUser(db, { name: "Anna", role: "admin", ...profile }).id;
   ben = createUser(db, { name: "Ben", role: "member", ...profile }).id;
   annaToken = tokenFor(anna);
   benToken = tokenFor(ben);
 });
-afterAll(() => server.stop(true));
+afterAll(async () => {
+  await server.stop(true);
+  await embedder.stop();
+});
 
 function tokenFor(userId: number): string {
   const { code } = createPairingCode(db, userId, clock);
@@ -405,4 +414,108 @@ test("the token of a user deleted over HTTP stops working", async () => {
   const token = tokenFor(cleo.id);
   expect((await call(`/api/users/${cleo.id}`, { method: "DELETE", token: annaToken })).status).toBe(204);
   expect((await call("/api/me", { token })).status).toBe(401);
+});
+
+type Json = Record<string, unknown>;
+const memories = async (query: string, token = annaToken) =>
+  (await (await call(`/api/memories${query}`, { token })).json()) as Json[];
+const post = (json: unknown, token = annaToken) => call("/api/memories", { method: "POST", token, json });
+
+test("POST /api/memories creates for the caller and returns the memory JSON; the embedding follows", async () => {
+  const response = await post({ content: "Oma Gerda mag Lilien", scope: "family", tags: [" Oma ", "Blumen"] });
+  expect(response.status).toBe(201);
+  const created = (await response.json()) as Json;
+  expect(created).toEqual({
+    id: expect.any(Number) as number,
+    scope: "family",
+    mine: true,
+    content: "Oma Gerda mag Lilien",
+    previousContent: null,
+    sensitive: false,
+    tags: ["blumen", "oma"],
+    createdBy: "user",
+    updatedAt: new Date(clock).toISOString(),
+  });
+  for (let i = 0; i < 200 && embedder.requests.length === 0; i++) await Bun.sleep(5);
+  expect(embedder.requests[0]?.input).toEqual(["title: none | text: Oma Gerda mag Lilien"]);
+  const bad = [
+    {},
+    { content: "x" },
+    { content: "x", scope: "everyone" },
+    { content: "x", scope: "user", tags: "oma" },
+    { content: "x", scope: "user", tags: ["a", "b", "c", "d", "e", "f"] },
+    { content: "x", scope: "user", tags: [""] },
+    { content: "x", scope: "user", ownerUserId: ben },
+  ];
+  for (const json of bad) expect((await post(json)).status).toBe(400);
+});
+
+test("GET /api/memories: visible only, newest first, scope, every tag, and keyword q; mine marks the caller's", async () => {
+  const at = (minutes: number) => clock + minutes * 60_000;
+  const make = (userId: number, content: string, scope: "family" | "user", tags: string[], minutes: number) =>
+    createMemory(db, userId, { scope, content, createdBy: "user", tags }, at(minutes)).id;
+  const garten = make(anna, "Gartenfest im Juni", "family", ["garten", "fest"], 1);
+  const beet = make(ben, "Ben gießt das Beet", "family", ["garten"], 2);
+  const tee = make(anna, "Anna trinkt Tee", "user", ["tee"], 3);
+  make(ben, "Bens Garten-Geheimnis", "user", ["garten", "fest"], 4);
+  expect((await memories("")).map((m) => m.id)).toEqual([tee, beet, garten]);
+  expect((await memories("")).map((m) => m.mine)).toEqual([true, false, true]);
+  expect((await memories("?scope=family")).map((m) => m.id)).toEqual([beet, garten]);
+  expect((await memories("?scope=user")).map((m) => m.id)).toEqual([tee]);
+  expect((await memories("?tag=garten")).map((m) => m.id)).toEqual([beet, garten]);
+  expect((await memories("?tag=garten&tag=fest")).map((m) => m.id)).toEqual([garten]);
+  expect((await memories("?q=Geheimnis")).map((m) => m.id)).toEqual([]);
+  expect((await memories("?q=Beet&scope=family")).map((m) => m.id)).toEqual([beet]);
+  expect((await memories("?q=Garten&scope=user")).map((m) => m.id)).toEqual([]);
+  expect(Object.keys((await memories(""))[0] ?? {})).not.toContain("ownerUserId");
+  expect((await call("/api/memories?scope=all", { token: annaToken })).status).toBe(400);
+  const tags = (await (await call("/api/memories/tags", { token: annaToken })).json()) as Json[];
+  expect(tags).toEqual([
+    { tag: "garten", count: 2 },
+    { tag: "fest", count: 1 },
+    { tag: "tee", count: 1 },
+  ]);
+  const own = (await (await call("/api/memories/tags?scope=user", { token: annaToken })).json()) as Json[];
+  expect(own).toEqual([{ tag: "tee", count: 1 }]);
+});
+
+test("PATCH and DELETE /api/memories/:id: family by anyone, someone else's private is 404", async () => {
+  const secret = createMemory(db, anna, { scope: "user", content: "Annas Geheimnis", createdBy: "user" }).id;
+  const shared = createMemory(db, anna, { scope: "family", content: "Müll am Dienstag", createdBy: "user" }).id;
+  const patch = (id: number, json: unknown, token = benToken) =>
+    call(`/api/memories/${id}`, { method: "PATCH", token, json });
+  const remove = (id: number, token = benToken) => call(`/api/memories/${id}`, { method: "DELETE", token });
+  expect((await patch(secret, { content: "Überschrieben" })).status).toBe(404);
+  expect((await remove(secret)).status).toBe(404);
+  expect((await patch(999, { content: "x" })).status).toBe(404);
+  const edited = await patch(shared, { content: "Müll am Mittwoch", tags: ["haus"] });
+  expect(edited.status).toBe(200);
+  expect(await edited.json()).toMatchObject({
+    content: "Müll am Mittwoch",
+    previousContent: "Müll am Dienstag",
+    mine: false,
+    tags: ["haus"],
+  });
+  expect((await patch(shared, { scope: "user" })).status).toBe(403);
+  expect((await patch(shared, { scope: "user" }, annaToken)).status).toBe(200);
+  expect((await patch(shared, { scope: "family" }, annaToken)).status).toBe(200);
+  expect((await patch(shared, { content: "" })).status).toBe(400);
+  expect((await remove(shared)).status).toBe(204);
+  expect((await remove(shared)).status).toBe(404);
+  expect((await memories("", annaToken)).map((m) => m.content)).toEqual(["Annas Geheimnis"]);
+});
+
+test("PATCH and DELETE of someone else's private memory answer exactly like a missing id", async () => {
+  const secret = createMemory(db, anna, { scope: "user", content: "Annas Geheimnis", createdBy: "user" }).id;
+  const answer = async (response: Response) => ({ status: response.status, body: await response.text() });
+  for (const init of [
+    { method: "PATCH", json: { content: "x" } },
+    { method: "PATCH", json: { scope: "family" } },
+    { method: "DELETE" },
+  ]) {
+    const foreign = await answer(await call(`/api/memories/${secret}`, { ...init, token: benToken }));
+    const missing = await answer(await call(`/api/memories/${secret + 100}`, { ...init, token: benToken }));
+    expect(foreign).toEqual(missing);
+    expect(foreign.status).toBe(404);
+  }
 });

@@ -6,7 +6,7 @@ Contract between the app and the server. Draft until M1 is finished. Change this
 - `Authorization: Bearer <device token>` on everything except `POST /api/pair` and `GET /api/health`. The browser test page gets an `HttpOnly`, `SameSite=Strict` cookie instead, because browsers cannot set WebSocket headers. For cookie requests the server wants proof that they come from its own page: `Origin` must match `Host`, or without `Origin` (same-origin GET) `Sec-Fetch-Site: same-origin`. WebSocket upgrades always need a matching `Origin`. Bearer requests are not checked.
 - Request bodies must be `Content-Type: application/json`, else `400`. That forces a CORS preflight for web pages.
 - Bun closes connections after 10 quiet seconds by default. Turn that off for streams with `server.timeout(req, 0)`, and send an SSE comment every 5 seconds.
-- Errors: `{ "error": { "code": "not_found", "message": "…" } }`. The app translates by `code`: `bad_request` 400, `unauthorized` 401, `forbidden` 403 (admin routes, and cookie requests that don't prove the same origin), `not_found` 404, `user_has_memories` 409, `reply_running` 409, `too_many_attempts` 429. In the chat stream: `llm_unavailable` (model server down or failing), `llm_timeout` (no first chunk within 120 s, or 30 s between chunks) and `tool_limit` (the model still asked for tools after the limit, see [tools.md](tools.md)). Other people's data returns `404`, not `403`.
+- Errors: `{ "error": { "code": "not_found", "message": "…" } }`. The app translates by `code`: `bad_request` 400, `unauthorized` 401, `forbidden` 403 (admin routes, cookie requests that don't prove the same origin, and making another member's family memory private), `not_found` 404, `user_has_memories` 409, `reply_running` 409, `too_many_attempts` 429. In the chat stream: `llm_unavailable` (model server down or failing), `llm_timeout` (no first chunk within 120 s, or 30 s between chunks) and `tool_limit` (the model still asked for tools after the limit, see [tools.md](tools.md)). Other people's data returns `404`, not `403`.
 
 ## HTTP
 
@@ -19,20 +19,23 @@ Contract between the app and the server. Draft until M1 is finished. Change this
 | `GET, POST /api/users`, `DELETE /api/users/:id`, `POST /api/users/:id/pairing-codes` | Admin only. Pairing codes give `{ code, expiresAt, url }` with `url` = `lumi://pair?server=…&code=…`. Deleting yourself is `400`, a user who still has memories `409 user_has_memories` |
 | `GET /api/users/:id/devices`, `DELETE /api/users/:id/devices/:deviceId` | Admin only, such as for a lost phone |
 | `GET, POST /api/conversations`, `DELETE /api/conversations/:id` | Own conversations, newest first: `{ id, title, updatedAt }`. `POST` takes `{ title? }` and returns `201`. Deleting cancels the conversation's running replies without storing them |
-| `GET /api/conversations/:id/messages?before=&limit=` | User and assistant messages with `id < before`, the newest `limit` (default 50, at most 200), oldest first: `{ id, role, modality, content, interrupted, createdAt }`. Tool results and assistant messages without text (they only asked for tools, or were cancelled before any text) are left out. Later each message also lists the memories saved from it, including by the extractor |
-| `GET /api/search?q=` | `{ messages, memories }`: up to 10 of the user's own messages `{ id, conversationId, role, modality, content, lang, createdAt }` and up to 10 memories visible to them. Empty or missing `q` is `400` |
+| `GET /api/conversations/:id/messages?before=&limit=` | User and assistant messages with `id < before`, the newest `limit` (default 50, at most 200), oldest first: `{ id, role, modality, content, interrupted, createdAt, memories }`. Tool results and assistant messages without text (they only asked for tools, or were cancelled before any text) are left out. `memories` lists `{ id, scope, content }` of the memories saved from that message that the caller can see |
+| `GET /api/search?q=` | `{ messages, memories }`: up to 10 of the user's own messages `{ id, conversationId, role, modality, content, lang, createdAt }` and up to 10 memories visible to them, by keyword. Empty or missing `q` is `400` |
 | `POST /api/chat` | Send a message, get an SSE stream |
 | `POST /api/responses/:id/cancel` | Stop a reply, `204`. Only its owner, else `404` |
 | `POST /api/confirmations/:id` | `{ approve: boolean }` for a pending tool call, `204`. Only the owner of the reply, and only once: someone else's, an unknown or an answered id is `404` |
-| `GET /api/memories?scope=&tag=&q=` | `tag` can be repeated |
-| `POST /api/memories`, `PATCH, DELETE /api/memories/:id` | Edit memories |
-| `GET /api/memories/tags?scope=` | Tags with counts |
+| `GET /api/memories?scope=&tag=&q=` | Family memories and the caller's own, newest first. `scope` is `family` or `user` (own private), `tag` can be repeated and all must match, `q` searches by keyword only, best first |
+| `POST /api/memories` | `{ content, scope, tags?, sensitive? }` → `201` with the memory. At most 5 tags, stored trimmed and lower-case |
+| `PATCH /api/memories/:id`, `DELETE /api/memories/:id` | `{ content?, scope?, tags? }` → the memory; delete is `204`. Any member may edit or delete a family memory; making it private is `403` for anyone but its author |
+| `GET /api/memories/tags?scope=` | `[{ tag, count }]` over the visible memories, most used first |
 | `GET, POST /api/lists`, `PATCH, DELETE /api/lists/:id` | M3 |
 | `GET, POST /api/reminders`, `PATCH, DELETE /api/reminders/:id` | M3 |
 | `GET, POST /api/routines`, `PATCH, DELETE /api/routines/:id` | M4. See [routines.md](routines.md) |
 | `GET /api/routines/:id/runs`, `POST /api/routines/:id/run` | Recent runs, and run now. M4 |
 | `PUT /api/devices/current/push` | APNs token and environment, push-to-start token, encryption key. M3 |
 | `PUT, DELETE /api/live-activities/:id` | Update token of one activity, or report that it ended. M3 |
+
+A **memory** is `{ id, scope, mine, content, previousContent, sensitive, tags, createdBy, updatedAt }`, in the memory routes, `GET /api/search` and the `memory` event. `mine` is true if the caller owns it. Never the embedding or the owner's id. Someone else's private memory is `404` everywhere.
 
 ## Chat stream
 
@@ -44,7 +47,7 @@ Contract between the app and the server. Draft until M1 is finished. Change this
 | `delta` | `{ text }` |
 | `tool` | `{ id, name, status }`. Each call ends with `done`, `error` (unknown tool, invalid arguments, failed, or over the limit) or `declined`. Before that comes `running` if it runs, and `waiting` if it needs a confirmation |
 | `confirm` | `{ confirmationId, tool, summary }`. The stream stays open until the user answers or it times out |
-| `memory` | `{ memory, action, suggestFamily }`. With `suggestFamily`, the app offers to share it |
+| `memory` | `{ memory, action, suggestFamily }` after a memory tool changed something. `action` is `saved`, `updated`, `deleted` (then `memory` is only `{ id }`) or `shared` (also for making it private). With `suggestFamily`, the app offers to share it |
 | `sources` | `{ items: [{ title, url }] }` |
 | `done` | `{ messageId, finishReason }` |
 | `error` | `{ code, message }` |

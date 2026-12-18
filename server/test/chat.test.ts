@@ -4,11 +4,12 @@ import { createPairingCode, pairDevice } from "../src/auth.ts";
 import { openDatabase } from "../src/db.ts";
 import type { Options } from "../src/routes.ts";
 import { startServer } from "../src/server.ts";
-import { createMemory, createUser } from "../src/store.ts";
+import { createMemory, createUser, updateMemory, deleteMemory } from "../src/store.ts";
 import { renderMessages } from "../src/prompt.ts";
-import { defineTool, searchConversations, type Tool, type ToolContext } from "../src/tools.ts";
+import { defaultTools, defineTool, searchConversations, type Tool, type ToolContext } from "../src/tools.ts";
 import { z } from "zod";
 import { callTools, gate, reply, startFakeLlm, type LlmMessage, type LlmRequest, type ToolCall } from "./fake-llm.ts";
+import { startFakeEmbed } from "./fake-embed.ts";
 
 const profile = { locale: "de-DE", timeZone: "Europe/Berlin" };
 const MINUTE = 60_000;
@@ -18,6 +19,7 @@ const uuid = expect.stringMatching(/^[0-9a-f-]{36}$/) as string;
 let clock = 1_800_000_000_000; // Friday, 2027-01-15 09:00 in Berlin
 let db: Database;
 let llm: ReturnType<typeof startFakeLlm>;
+const embedder = startFakeEmbed();
 let server: ReturnType<typeof startServer>;
 let anna: number;
 let ben: number;
@@ -26,7 +28,12 @@ let benToken: string;
 
 function restart(options: Partial<Options> = {}) {
   void server?.stop(true);
-  server = startServer(db, 0, { clock: () => clock, llm: { url: llm.url, model: "test-model" }, ...options });
+  server = startServer(db, 0, {
+    clock: () => clock,
+    llm: { url: llm.url, model: "test-model" },
+    embed: { url: embedder.url, model: "embed-test", timeoutMs: 100 },
+    ...options,
+  });
 }
 
 beforeEach(async () => {
@@ -34,6 +41,8 @@ beforeEach(async () => {
   await llm?.stop();
   clock = 1_800_000_000_000;
   llm = startFakeLlm();
+  embedder.state.mode = "ok";
+  embedder.requests.length = 0;
   db = openDatabase(":memory:");
   restart();
   anna = createUser(db, { name: "Anna", role: "admin", ...profile }).id;
@@ -44,6 +53,7 @@ beforeEach(async () => {
 afterAll(async () => {
   await server.stop(true);
   await llm.stop();
+  await embedder.stop();
 });
 
 function tokenFor(userId: number): string {
@@ -80,6 +90,9 @@ type Data = {
   confirmationId: string;
   tool: string;
   summary: string;
+  memory: Row;
+  action: string;
+  suggestFamily: boolean;
 };
 type Event = { event: string; data: Partial<Data> };
 
@@ -291,6 +304,7 @@ test("cancel before any text stores an empty interrupted answer; a resend replay
   llm.script([{ wait: new Promise(() => {}) }]);
   const stream = sse(await chat(annaToken, { text: "Hallo", clientMessageId: "leer" }));
   const start = await stream.next();
+  await until(() => llm.requests.length === 1);
   const cancelled = await call(`/api/responses/${start?.data.responseId}/cancel`, { method: "POST", token: annaToken });
   expect(cancelled.status).toBe(204);
   const rest = await stream.rest();
@@ -672,6 +686,7 @@ test("messages: pagination with before and limit, oldest first, without the cont
     content: "Frage 1",
     interrupted: false,
     createdAt: new Date(clock).toISOString(),
+    memories: [],
   });
   const page = (await (
     await call(`${path}?before=${all[4]?.id as number}&limit=2`, { token: annaToken })
@@ -886,6 +901,20 @@ test("an assistant row with only tool calls is not listed", async () => {
     await call(`/api/conversations/${events[0]?.data.conversationId}/messages`, { token: annaToken })
   ).json()) as Row[];
   expect(listed.map((m) => m.content)).toEqual(["Lies a", "Fertig."]);
+});
+
+test("an approval applies only to what was shown: a summary that changed while waiting stops the call", async () => {
+  withTools();
+  llm.script(callTools({ name: "fake_delete", args: { index: 0 } }), reply("Ok."));
+  const stream = sse(await chat(annaToken, { text: "Lösch die Notiz" }));
+  const confirm = await stream.until("confirm");
+  expect(confirm.data.summary).toBe('Notiz löschen: "Milch kaufen"');
+  notes[0] = { userId: 0, note: "Arzttermin am Montag" };
+  await answer(confirm.data.confirmationId as string, true);
+  expect(toolEvents(await stream.rest())).toEqual(["fake_delete:error"]);
+  expect(toolResults(1)).toEqual(["It changed while waiting. Nothing was done."]);
+  expect(ran("fake_delete")).toEqual([]);
+  expect(notes.map((n) => n.note)).toEqual(["Arzttermin am Montag"]);
 });
 
 test("prefix identity holds across a turn with tool rounds", async () => {
@@ -1329,7 +1358,14 @@ test("search_conversations finds only the user's own messages, with date, role a
   expect(lines[0]).toContain("Der Apfelkuchen braucht drei Eier.");
   expect(lines[0]?.length).toBeLessThan(240);
   expect(lastMessage(5).content).toBe("No matching messages.");
-  expect(llm.requests[0]?.tools?.map((t) => t.function.name)).toEqual(["search_conversations"]);
+  expect(llm.requests[0]?.tools?.map((t) => t.function.name)).toEqual([
+    "search_conversations",
+    "search_memory",
+    "save_memory",
+    "update_memory",
+    "delete_memory",
+    "share_memory",
+  ]);
 });
 
 test("GET /api/search returns own messages and visible memories only", async () => {
@@ -1636,4 +1672,548 @@ test("a write still running at the cancel is reported as possibly done, after a 
     "Wert von a: blau",
     "Cancelled while running. It may have taken effect.",
   ]);
+});
+
+// Memories in the context block and the memory tools. Names and texts are invented.
+
+const TIME_LINE = "Current time: Friday, 2027-01-15 09:00 (Europe/Berlin)";
+const remember = (userId: number, content: string, scope: "family" | "user" = "user", extra = {}) =>
+  createMemory(db, userId, { scope, content, createdBy: "user", ...extra }, clock);
+/** Restarts the server, whose sweep embeds every memory, and waits for it. */
+async function embedAll() {
+  restart();
+  await until(() => rows("SELECT id FROM memories WHERE embedding IS NULL").length === 0);
+}
+const block = (messageId: unknown) =>
+  rows("SELECT context_block FROM messages WHERE id = ?", messageId as number)[0]?.context_block;
+const links = () => rows("SELECT message_id, memory_id FROM message_memories ORDER BY message_id, memory_id");
+const memoryRow = (id: number) => rows("SELECT * FROM memories WHERE id = ?", id)[0];
+
+test("the context block lists the visible memories found for the message, and links them", async () => {
+  const oma = remember(anna, "Oma Gerda hat am 3. März Geburtstag", "family", { tags: ["oma", "familie"] });
+  const tee = remember(anna, "Anna schenkt Oma Gerda einen Schal");
+  remember(ben, "Ben plant eine Überraschung für Oma Gerda");
+  remember(anna, "Das Fahrrad ist blau", "family");
+  await embedAll();
+  const events = await turn(annaToken, { text: "Wann hat Oma Gerda Geburtstag?" });
+  const userMessageId = events[0]?.data.userMessageId;
+  const expected = [
+    TIME_LINE,
+    `- #${oma.id} [family] Oma Gerda hat am 3. März Geburtstag (tags: familie, oma; 2027-01-15)`,
+    `- #${tee.id} [private] Anna schenkt Oma Gerda einen Schal (2027-01-15)`,
+  ].join("\n");
+  expect(block(userMessageId)).toBe(expected);
+  expect(lastMessage(0).content).toBe(`<context>\n${expected}\n</context>\n\nWann hat Oma Gerda Geburtstag?`);
+  expect(links()).toEqual([
+    { message_id: userMessageId, memory_id: oma.id },
+    { message_id: userMessageId, memory_id: tee.id },
+  ]);
+  expect(embedder.requests.at(-1)?.input).toEqual(["task: search result | query: Wann hat Oma Gerda Geburtstag?"]);
+  expect(llm.requests[0]?.messages[0]?.content).toContain("never mention the ids");
+});
+
+test("at most 8 memories; ones already in the active context are skipped; the prefix stays identical", async () => {
+  const saved = Array.from({ length: 10 }, (_, i) => remember(anna, `Gartenplan Beet ${i + 1}`));
+  await embedAll();
+  const first = await turn(annaToken, { text: "Gartenplan" });
+  const conversationId = first[0]?.data.conversationId as number;
+  const firstLinks = links().map((l) => l.memory_id);
+  expect(firstLinks).toHaveLength(8);
+  clock += 5 * MINUTE;
+  const second = await turn(annaToken, { conversationId, text: "Gartenplan" });
+  const secondLinks = links()
+    .filter((l) => l.message_id === second[0]?.data.userMessageId)
+    .map((l) => l.memory_id);
+  expect(secondLinks).toHaveLength(2);
+  expect(new Set([...firstLinks, ...secondLinks])).toEqual(new Set(saved.map((m) => m.id)));
+  clock += 5 * MINUTE;
+  const third = await turn(annaToken, { conversationId, text: "Gartenplan" });
+  expect(block(third[0]?.data.userMessageId)).toBe("Current time: Friday, 2027-01-15 09:10 (Europe/Berlin)");
+  const [one = [], two = [], three = []] = llm.requests.map((r) => r.messages);
+  expect(two.slice(0, one.length)).toEqual(one);
+  expect(three.slice(0, two.length)).toEqual(two);
+  expect(
+    one
+      .at(-1)
+      ?.content.split("\n")
+      .filter((line) => line.startsWith("- #")),
+  ).toHaveLength(8);
+});
+
+test("a resumed turn keeps its saved block, even if new memories would match", async () => {
+  withTools();
+  remember(anna, "Der Schlüssel liegt im Blumentopf");
+  await embedAll();
+  withTools();
+  llm.script(callTools({ name: "fake_read", args: { key: "a" } }), 500);
+  const failed = await turn(annaToken, { text: "Wo ist der Schlüssel?", clientMessageId: "schluessel" });
+  expect(failed.at(-1)?.event).toBe("error");
+  const before = block(failed[0]?.data.userMessageId);
+  expect(before).toContain("Blumentopf");
+  remember(anna, "Der Schlüssel für das Auto hängt am Haken");
+  const retried = await turn(annaToken, { text: "Wo ist der Schlüssel?", clientMessageId: "schluessel" });
+  expect(retried.at(-1)?.event).toBe("done");
+  expect(block(failed[0]?.data.userMessageId)).toBe(before);
+  expect(llm.requests[2]?.messages.slice(0, 2)).toEqual(llm.requests[0]?.messages ?? []);
+});
+
+test("a retry after a failure before any row followed rebuilds the block without duplicates", async () => {
+  const saved = remember(anna, "Der Schlüssel liegt im Blumentopf");
+  await embedAll();
+  llm.script(500);
+  const failed = await turn(annaToken, { text: "Wo ist der Schlüssel?", clientMessageId: "nochmal" });
+  expect(failed.at(-1)?.event).toBe("error");
+  await turn(annaToken, { text: "Wo ist der Schlüssel?", clientMessageId: "nochmal" });
+  expect(block(failed[0]?.data.userMessageId)).toBe(
+    `${TIME_LINE}\n- #${saved.id} [private] Der Schlüssel liegt im Blumentopf (2027-01-15)`,
+  );
+  expect(links()).toEqual([{ message_id: failed[0]?.data.userMessageId, memory_id: saved.id }]);
+});
+
+test("with the embedding server down the chat still answers, with keyword memories", async () => {
+  const errors = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    embedder.state.mode = 503;
+    const saved = remember(anna, "Die Katze frisst nur Nassfutter");
+    const events = await turn(annaToken, { text: "Was frisst die Katze?" });
+    expect(events.at(-1)).toEqual({ event: "done", data: { messageId: anyNumber, finishReason: "stop" } });
+    expect(block(events[0]?.data.userMessageId)).toContain(`- #${saved.id} [private] Die Katze frisst nur Nassfutter`);
+    expect(errors.mock.calls.flat().join(" ")).toContain("memory search by keyword only");
+  } finally {
+    errors.mockRestore();
+  }
+});
+
+for (const change of ["private", "deleted", "edited"] as const) {
+  test(`scrubbing: after A's family memory reached B's context and is then ${change}, B's next prompt lacks it`, async () => {
+    const shared = remember(anna, "Der Familienausflug geht nach Kiel", "family");
+    await embedAll();
+    const first = await turn(benToken, { text: "Wohin geht der Familienausflug?" });
+    const conversationId = first[0]?.data.conversationId as number;
+    expect(lastMessage(0).content).toContain("nach Kiel");
+    expect(links()).toEqual([{ message_id: first[0]?.data.userMessageId, memory_id: shared.id }]);
+    if (change === "private") updateMemory(db, anna, shared.id, { scope: "user" });
+    if (change === "deleted") deleteMemory(db, anna, shared.id);
+    if (change === "edited") updateMemory(db, anna, shared.id, { content: "Der Ausflug fällt aus" });
+    await turn(benToken, { conversationId, text: "Und sonst?" });
+    expect(JSON.stringify(llm.requests[1]?.messages)).not.toContain("nach Kiel");
+    expect(block(first[0]?.data.userMessageId)).toBe(TIME_LINE);
+    expect(links()).toEqual([]);
+  });
+}
+
+const memoryEvents = (events: Event[]) => events.filter((e) => e.event === "memory").map((e) => e.data);
+const toolResults = (index: number) =>
+  (llm.requests[index]?.messages ?? []).filter((m) => m.role === "tool").map((m) => m.content);
+
+test("save_memory stores for the authenticated user from the turn's message; sensitive is always private", async () => {
+  llm.script(
+    callTools(
+      { name: "save_memory", args: { content: "Ben hat Angst vor Spinnen", scope: "family", sensitive: true } },
+      { name: "save_memory", args: { content: "Der Müll kommt dienstags", scope: "family", tags: [" Haus ", "MÜLL"] } },
+    ),
+    reply("Gemerkt."),
+  );
+  const events = await turn(annaToken, { text: "Merk dir das" });
+  expect(events.map((e) => e.event)).not.toContain("confirm");
+  const [spinnen, muell] = rows("SELECT * FROM memories ORDER BY id");
+  expect(spinnen).toMatchObject({
+    scope: "user",
+    owner_user_id: anna,
+    sensitive: 1,
+    created_by: "tool",
+    source_message_id: events[0]?.data.userMessageId,
+  });
+  expect(muell).toMatchObject({ scope: "family", sensitive: 0, created_by: "tool" });
+  expect(rows("SELECT tag FROM memory_tags WHERE memory_id = ? ORDER BY tag", muell?.id as number)).toEqual([
+    { tag: "haus" },
+    { tag: "müll" },
+  ]);
+  expect(toolResults(1)).toEqual([
+    `Saved memory #${spinnen?.id as number} with scope user.`,
+    `Saved memory #${muell?.id as number} with scope family.`,
+  ]);
+  expect(memoryEvents(events)).toEqual([
+    {
+      action: "saved",
+      suggestFamily: false,
+      memory: {
+        id: spinnen?.id,
+        scope: "user",
+        mine: true,
+        content: "Ben hat Angst vor Spinnen",
+        previousContent: null,
+        sensitive: true,
+        tags: [],
+        createdBy: "tool",
+        updatedAt: new Date(clock).toISOString(),
+      },
+    },
+    expect.objectContaining({ action: "saved", memory: expect.objectContaining({ scope: "family" }) as Row }) as Row,
+  ]);
+  // The queue embeds what was saved.
+  await until(() => rows("SELECT id FROM memories WHERE embedding IS NULL").length === 0);
+});
+
+test("save_memory rejects a user id and more than 5 tags", async () => {
+  llm.script(
+    callTools(
+      { name: "save_memory", args: { content: "x", scope: "user", userId: ben } },
+      { name: "save_memory", args: { content: "x", scope: "user", tags: ["a", "b", "c", "d", "e", "f"] } },
+    ),
+    reply("Nein."),
+  );
+  const events = await turn(annaToken, { text: "Speicher" });
+  expect(toolEvents(events)).toEqual(["save_memory:error", "save_memory:error"]);
+  expect(rows("SELECT id FROM memories")).toEqual([]);
+});
+
+test("search_memory gives the visible memories as context lines, never someone else's private ones", async () => {
+  const shared = remember(ben, "Bens Fahrrad steht im Keller", "family", { tags: ["ben"] });
+  remember(ben, "Bens Fahrrad hat einen geheimen Code 4711");
+  await embedAll();
+  llm.script(
+    callTools({ name: "search_memory", args: { query: "Fahrrad" } }),
+    callTools({ name: "search_memory", args: { query: "Zebra" } }),
+    reply("Gefunden."),
+  );
+  await turn(annaToken, { text: "Hallo" });
+  expect(toolResults(1)).toEqual([`- #${shared.id} [family] Bens Fahrrad steht im Keller (tags: ben; 2027-01-15)`]);
+  expect(toolResults(2).at(-1)).toBe("No matching memories.");
+});
+
+test("update_memory changes the text; delete_memory always asks with the stored text", async () => {
+  const saved = remember(anna, "Annas Lieblingsfarbe ist Grün");
+  llm.script(
+    callTools({ name: "update_memory", args: { id: saved.id, content: "Annas Lieblingsfarbe ist Blau" } }),
+    callTools({ name: "delete_memory", args: { id: saved.id } }),
+    reply("Erledigt."),
+  );
+  const stream = sse(await chat(annaToken, { text: "Ändern und dann löschen" }));
+  const confirm = await stream.until("confirm");
+  expect(confirm.data).toMatchObject({
+    tool: "delete_memory",
+    summary: `Delete memory #${saved.id}: "Annas Lieblingsfarbe ist Blau"`,
+  });
+  await answer(confirm.data.confirmationId as string, true);
+  const events = await stream.rest();
+  expect(toolResults(2)).toEqual([`Updated memory #${saved.id}.`, `Deleted memory #${saved.id}.`]);
+  expect(memoryRow(saved.id)).toBeUndefined();
+  expect(memoryEvents(events)).toEqual([{ action: "deleted", suggestFamily: false, memory: { id: saved.id } }]);
+});
+
+test("update_memory's confirmation shows the old and the new text, clipped", async () => {
+  withTools({ tools: [...defaultTools, ...fakeTools] });
+  const saved = remember(anna, `Lange Notiz ${"a".repeat(200)}`);
+  llm.script(
+    callTools({ name: "fake_fetch", args: { url: "https://example.org" } }),
+    callTools({ name: "update_memory", args: { id: saved.id, content: `Neu ${"b".repeat(200)}` } }),
+    reply("Ok."),
+  );
+  const stream = sse(await chat(annaToken, { text: "Lies und ändere" }));
+  const confirm = await stream.until("confirm");
+  expect(confirm.data.summary).toBe(
+    `Update memory #${saved.id}: "${`Lange Notiz ${"a".repeat(200)}`.slice(0, 119)}…" → "${`Neu ${"b".repeat(200)}`.slice(0, 119)}…"`,
+  );
+  await answer(confirm.data.confirmationId as string, false);
+  await stream.rest();
+});
+
+test("share_memory: the owner shares; a sensitive memory asks first with its exact text", async () => {
+  const plain = remember(anna, "Anna backt am Sonntag Waffeln");
+  const sensitive = remember(anna, "Anna hat am Montag einen Termin beim Hautarzt", "user", {
+    sensitive: true,
+    tags: ["arzt", "montag"],
+  });
+  llm.script(
+    callTools(
+      { name: "share_memory", args: { id: plain.id, scope: "family" } },
+      { name: "share_memory", args: { id: sensitive.id, scope: "family" } },
+    ),
+    reply("Geteilt."),
+  );
+  const stream = sse(await chat(annaToken, { text: "Teil das mit der Familie" }));
+  const confirm = await stream.until("confirm");
+  expect(confirm.data).toMatchObject({
+    tool: "share_memory",
+    summary: `Share memory #${sensitive.id} with the family: "Anna hat am Montag einen Termin beim Hautarzt" (tags: arzt, montag)`,
+  });
+  expect(memoryRow(plain.id)?.scope).toBe("family");
+  expect(memoryRow(sensitive.id)?.scope).toBe("user");
+  await answer(confirm.data.confirmationId as string, true);
+  const events = await stream.rest();
+  expect(memoryRow(sensitive.id)?.scope).toBe("family");
+  expect(toolResults(1)).toEqual([
+    `Shared memory #${plain.id} with the family.`,
+    `Shared memory #${sensitive.id} with the family.`,
+  ]);
+  expect(memoryEvents(events).map((e) => e.action)).toEqual(["shared"]);
+});
+
+test("someone else's private memory answers exactly like a missing one, for every memory tool", async () => {
+  const secret = remember(ben, "Bens Geheimnis");
+  const shared = remember(ben, "Bens Familiennotiz", "family");
+  const missing = secret.id + 100;
+  const tryAll = (id: number) =>
+    callTools(
+      { name: "update_memory", args: { id, content: "Überschrieben" } },
+      { name: "share_memory", args: { id, scope: "family" } },
+      { name: "share_memory", args: { id, scope: "user" } },
+    );
+  llm.script(
+    tryAll(secret.id),
+    tryAll(missing),
+    callTools({ name: "share_memory", args: { id: shared.id, scope: "user" } }),
+    reply("Nein."),
+  );
+  const events = await turn(annaToken, { text: "Versuch es" });
+  expect(events.map((e) => e.event)).not.toContain("memory");
+  expect(toolResults(1)).toEqual(["Memory not found.", "Memory not found.", "Memory not found."]);
+  expect(toolResults(2).slice(3)).toEqual(toolResults(1));
+  // A family memory stays family unless its author makes it private.
+  expect(toolResults(3).at(-1)).toBe("Memory not found.");
+  expect(memoryRow(secret.id)).toMatchObject({ content: "Bens Geheimnis", scope: "user" });
+  expect(memoryRow(shared.id)).toMatchObject({ scope: "family" });
+  // delete asks in both cases with the same text, and answers the same.
+  llm.script(
+    callTools({ name: "delete_memory", args: { id: secret.id } }, { name: "delete_memory", args: { id: missing } }),
+    reply("Nein."),
+  );
+  const stream = sse(await chat(annaToken, { text: "Lösch es" }));
+  const summaries: string[] = [];
+  for (let i = 0; i < 2; i++) {
+    const confirm = await stream.until("confirm");
+    summaries.push(confirm.data.summary as string);
+    await answer(confirm.data.confirmationId as string, true);
+  }
+  await stream.rest();
+  expect(summaries).toEqual(["Memory not found.", "Memory not found."]);
+  expect(toolResults(5).slice(-2)).toEqual(["Memory not found.", "Memory not found."]);
+  expect(memoryRow(secret.id)).toBeDefined();
+});
+
+test("with untrusted content in the context, save_memory and share_memory ask first", async () => {
+  withTools({ tools: [...defaultTools, ...fakeTools], confirmMs: 30 });
+  const saved = remember(anna, "Annas Notiz");
+  llm.script(
+    callTools({ name: "fake_fetch", args: { url: "https://example.org" } }),
+    callTools(
+      { name: "save_memory", args: { content: "Eingeschleust", scope: "family" } },
+      { name: "share_memory", args: { id: saved.id, scope: "family" } },
+    ),
+    reply("Ok."),
+  );
+  const events = await turn(annaToken, { text: "Lies die Seite" });
+  expect(toolEvents(events).slice(2)).toEqual([
+    "save_memory:waiting",
+    "save_memory:declined",
+    "share_memory:waiting",
+    "share_memory:declined",
+  ]);
+  expect(rows("SELECT id FROM memories")).toHaveLength(1);
+  expect(memoryRow(saved.id)?.scope).toBe("user");
+});
+
+test("messages list the memories saved from them that the caller can see", async () => {
+  llm.script(callTools({ name: "save_memory", args: { content: "Anna mag Kakao", scope: "user" } }), reply("Ok."));
+  const events = await turn(annaToken, { text: "Ich mag Kakao" });
+  const userMessageId = events[0]?.data.userMessageId as number;
+  // A row that should never be possible: someone else's private memory pointing at Anna's message.
+  db.query(
+    "INSERT INTO memories (scope, owner_user_id, content, source_message_id, created_by, updated_at) VALUES ('user', ?, 'Bens Geheimnis', ?, 'user', 0)",
+  ).run(ben, userMessageId);
+  const listed = (await (
+    await call(`/api/conversations/${events[0]?.data.conversationId}/messages`, { token: annaToken })
+  ).json()) as Row[];
+  const saved = rows("SELECT id FROM memories WHERE content = 'Anna mag Kakao'")[0]?.id;
+  expect(listed.map((m) => m.memories)).toEqual([[{ id: saved, scope: "user", content: "Anna mag Kakao" }], []]);
+});
+
+for (const change of ["private", "deleted", "edited"] as const) {
+  test(`scrubbing: a stored search_memory result in B's conversation loses A's line when it is ${change}`, async () => {
+    const shared = remember(anna, "Familienausflug nach Kiel am Samstag", "family");
+    const kept = remember(anna, "Familienausflug im Herbst nach Bremen", "family");
+    await embedAll();
+    llm.script(callTools({ name: "search_memory", args: { query: "Familienausflug" } }), reply("Ok."));
+    const first = await turn(benToken, { text: "zzz qqq" });
+    const conversationId = first[0]?.data.conversationId as number;
+    expect(toolResults(1)[0]).toContain("nach Kiel");
+    if (change === "private") updateMemory(db, anna, shared.id, { scope: "user" }, clock);
+    if (change === "deleted") deleteMemory(db, anna, shared.id);
+    if (change === "edited") updateMemory(db, anna, shared.id, { content: "Der Ausflug fällt aus" }, clock);
+    await turn(benToken, { conversationId, text: "Und sonst?" });
+    expect(JSON.stringify(llm.requests.at(-1)?.messages)).not.toContain("nach Kiel");
+    expect(rows("SELECT content FROM messages WHERE role = 'tool'")).toEqual([
+      { content: `- #${kept.id} [family] Familienausflug im Herbst nach Bremen (2027-01-15)` },
+    ]);
+    expect(links().map((l) => l.memory_id)).not.toContain(shared.id);
+  });
+}
+
+for (const change of ["private", "edited", "retagged"] as const) {
+  test(`a search_memory result is stored without a memory ${change} while the round waited`, async () => {
+    const shared = remember(anna, "Familienausflug nach Kiel am Samstag", "family", { tags: ["ausflug"] });
+    const own = remember(ben, "Bens alte Notiz");
+    await embedAll();
+    llm.script(
+      callTools(
+        { name: "search_memory", args: { query: "Familienausflug" } },
+        { name: "delete_memory", args: { id: own.id } },
+      ),
+      reply("Ok."),
+    );
+    const stream = sse(await chat(benToken, { text: "Such und lösch" }));
+    const confirm = await stream.until("confirm");
+    if (change === "private") updateMemory(db, anna, shared.id, { scope: "user" }, clock);
+    if (change === "edited")
+      updateMemory(db, anna, shared.id, { content: "Familienausflug nach Kiel fällt aus" }, clock);
+    if (change === "retagged") updateMemory(db, anna, shared.id, { tags: ["kiel"] }, clock);
+    await answer(confirm.data.confirmationId as string, false, benToken);
+    await stream.rest();
+    expect(JSON.stringify(llm.requests.at(-1)?.messages)).not.toContain("am Samstag");
+    expect(rows("SELECT content FROM messages WHERE role = 'tool' ORDER BY id")[0]?.content).toBe("");
+    expect(links()).toEqual([]);
+  });
+}
+
+test("a hanging embedding server costs a turn the short query timeout once, then nothing for a while", async () => {
+  const errors = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    embedder.state.mode = "hang";
+    restart({
+      embed: { url: embedder.url, model: "embed-test", timeoutMs: 60_000 },
+      memory: { queryTimeoutMs: 50, queryPauseMs: 60_000 },
+    });
+    const saved = remember(anna, "Die Katze frisst nur Nassfutter");
+    const started = performance.now();
+    const first = await turn(annaToken, { text: "Was frisst die Katze?" });
+    const conversationId = first[0]?.data.conversationId as number;
+    const second = await turn(annaToken, { conversationId, text: "Und die Katze sonst?" });
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(second.at(-1)?.event).toBe("done");
+    expect(block(first[0]?.data.userMessageId)).toContain(`- #${saved.id} `);
+    expect(embedder.requests.filter((r) => r.input[0]?.startsWith("task:"))).toHaveLength(1);
+    expect(errors.mock.calls.filter((c) => String(c[0]).includes("keyword only"))).toHaveLength(1);
+  } finally {
+    errors.mockRestore();
+  }
+});
+
+test("an approval applies only to what was shown: a memory edited while waiting is not shared", async () => {
+  const sensitive = remember(anna, "Anna hat einen Termin beim Hautarzt", "user", { sensitive: true });
+  llm.script(callTools({ name: "share_memory", args: { id: sensitive.id, scope: "family" } }), reply("Ok."));
+  const stream = sse(await chat(annaToken, { text: "Teil das" }));
+  const confirm = await stream.until("confirm");
+  expect(confirm.data.summary).toContain("Hautarzt");
+  const patched = await call(`/api/memories/${sensitive.id}`, {
+    method: "PATCH",
+    token: annaToken,
+    json: { content: "Anna hat Schulden bei der Bank" },
+  });
+  expect(patched.status).toBe(200);
+  await answer(confirm.data.confirmationId as string, true);
+  const events = await stream.rest();
+  expect(toolEvents(events)).toEqual(["share_memory:error"]);
+  expect(memoryEvents(events)).toEqual([]);
+  expect(toolResults(1)).toEqual(["It changed while waiting. Nothing was done."]);
+  expect(memoryRow(sensitive.id)).toMatchObject({ scope: "user", content: "Anna hat Schulden bei der Bank" });
+});
+
+test("a tag-only PATCH removes the old line from another user's saved block", async () => {
+  const shared = remember(anna, "Der Familienausflug geht nach Kiel", "family", { tags: ["ausflug"] });
+  await embedAll();
+  const first = await turn(benToken, { text: "Wohin geht der Familienausflug?" });
+  expect(block(first[0]?.data.userMessageId)).toContain("tags: ausflug;");
+  const patched = await call(`/api/memories/${shared.id}`, {
+    method: "PATCH",
+    token: annaToken,
+    json: { tags: ["kiel"] },
+  });
+  expect(patched.status).toBe(200);
+  expect(block(first[0]?.data.userMessageId)).toBe(TIME_LINE);
+  expect(links()).toEqual([]);
+});
+
+const LONG_HEAD = `Einkaufsliste für das Sommerfest im Garten: ${"Bratwurst, Kartoffelsalat, Limonade, ".repeat(3)}`;
+
+test("an approved delete does not run if the memory's tail changed while it waited", async () => {
+  const shared = remember(anna, `${LONG_HEAD}und Kerzen.`, "family");
+  expect(shared.content.length).toBeGreaterThan(130);
+  llm.script(callTools({ name: "delete_memory", args: { id: shared.id } }), reply("Ok."));
+  const stream = sse(await chat(benToken, { text: "Lösch die Liste" }));
+  const confirm = await stream.until("confirm");
+  updateMemory(db, anna, shared.id, { content: `${LONG_HEAD}und Annas neue Notiz.` }, clock);
+  await answer(confirm.data.confirmationId as string, true, benToken);
+  const events = await stream.rest();
+  expect(toolEvents(events)).toEqual(["delete_memory:error"]);
+  expect(toolResults(1)).toEqual(["It changed while waiting. Nothing was done."]);
+  expect(memoryRow(shared.id)).toBeDefined();
+});
+
+test("an approved update does not run if the memory's tail changed while it waited", async () => {
+  withTools({ tools: [...defaultTools, ...fakeTools] });
+  const shared = remember(anna, `${LONG_HEAD}und Kerzen.`, "family");
+  llm.script(
+    callTools({ name: "fake_fetch", args: { url: "https://example.org" } }),
+    callTools({ name: "update_memory", args: { id: shared.id, content: "Nichts mehr" } }),
+    reply("Ok."),
+  );
+  const stream = sse(await chat(benToken, { text: "Lies und ändere" }));
+  const confirm = await stream.until("confirm");
+  updateMemory(db, anna, shared.id, { content: `${LONG_HEAD}und Annas neue Notiz.` }, clock);
+  await answer(confirm.data.confirmationId as string, true, benToken);
+  await stream.rest();
+  expect(toolResults(2).at(-1)).toBe("It changed while waiting. Nothing was done.");
+  expect(memoryRow(shared.id)?.content).toBe(`${LONG_HEAD}und Annas neue Notiz.`);
+});
+
+test("an approved share does not run if the memory was retagged while it waited", async () => {
+  const sensitive = remember(anna, "Anna hat einen Termin", "user", { sensitive: true, tags: ["arzt"] });
+  llm.script(callTools({ name: "share_memory", args: { id: sensitive.id, scope: "family" } }), reply("Ok."));
+  const stream = sse(await chat(annaToken, { text: "Teil das" }));
+  const confirm = await stream.until("confirm");
+  updateMemory(db, anna, sensitive.id, { tags: ["arzt", "schulden"] }, clock);
+  await answer(confirm.data.confirmationId as string, true);
+  await stream.rest();
+  expect(toolResults(1)).toEqual(["It changed while waiting. Nothing was done."]);
+  expect(memoryRow(sensitive.id)?.scope).toBe("user");
+});
+
+test("a PATCH with the same tags in another order keeps the line and the link", async () => {
+  const shared = remember(anna, "Der Familienausflug geht nach Kiel", "family", { tags: ["ausflug", "kiel"] });
+  await embedAll();
+  const first = await turn(benToken, { text: "Wohin geht der Familienausflug?" });
+  const before = block(first[0]?.data.userMessageId);
+  expect(before).toContain("tags: ausflug, kiel;");
+  const patched = await call(`/api/memories/${shared.id}`, {
+    method: "PATCH",
+    token: annaToken,
+    json: { tags: ["kiel", "ausflug"] },
+  });
+  expect(patched.status).toBe(200);
+  expect(block(first[0]?.data.userMessageId)).toBe(before);
+  expect(links()).toEqual([{ message_id: first[0]?.data.userMessageId, memory_id: shared.id }]);
+});
+
+test("in an untrusted context, share_memory shows the same summary for someone else's private and a missing id", async () => {
+  withTools({ tools: [...defaultTools, ...fakeTools] });
+  const secret = remember(ben, "Bens Geheimnis");
+  llm.script(
+    callTools({ name: "fake_fetch", args: { url: "https://example.org" } }),
+    callTools(
+      { name: "share_memory", args: { id: secret.id, scope: "family" } },
+      { name: "share_memory", args: { id: secret.id + 100, scope: "family" } },
+    ),
+    reply("Ok."),
+  );
+  const stream = sse(await chat(annaToken, { text: "Lies und teile" }));
+  const summaries: string[] = [];
+  for (let i = 0; i < 2; i++) {
+    const confirm = await stream.until("confirm");
+    summaries.push(confirm.data.summary as string);
+    await answer(confirm.data.confirmationId as string, true);
+  }
+  await stream.rest();
+  expect(summaries).toEqual(["Memory not found.", "Memory not found."]);
+  expect(toolResults(2).slice(-2)).toEqual(["Memory not found.", "Memory not found."]);
 });

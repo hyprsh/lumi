@@ -1,0 +1,343 @@
+{
+  "about": "An invented family (Mara, Tilo, their children Juna and Fiete, the cat Pelle, Oma Hedi). Each query runs as `user`; `expected` is the memory that should come first, or null if nothing should be found.",
+  "users": ["Mara", "Tilo", "Juna"],
+  "memories": [
+    {
+      "id": "katzenfutter",
+      "user": "Mara",
+      "scope": "family",
+      "content": "Pelle bekommt nur Nassfutter ohne Getreide, die Sorte mit Huhn.",
+      "tags": ["pelle"]
+    },
+    {
+      "id": "tierarzt",
+      "user": "Mara",
+      "scope": "family",
+      "content": "Pelles Tierärztin ist Dr. Wendt in der Lindenstraße, Impfung jedes Jahr im März.",
+      "tags": ["pelle"]
+    },
+    {
+      "id": "muell",
+      "user": "Tilo",
+      "scope": "family",
+      "content": "Die Biotonne wird dienstags geleert, der Gelbe Sack jeden zweiten Freitag.",
+      "tags": ["haus"]
+    },
+    {
+      "id": "wlan",
+      "user": "Tilo",
+      "scope": "family",
+      "content": "Das Gäste-WLAN heißt Brandt-Gast, das Passwort steht auf dem Router im Flur.",
+      "tags": ["haus"]
+    },
+    {
+      "id": "schwimmkurs",
+      "user": "Mara",
+      "scope": "family",
+      "content": "Fiete hat Schwimmkurs am Samstag um 10 Uhr im Hallenbad Nord.",
+      "tags": ["fiete"]
+    },
+    {
+      "id": "geige",
+      "user": "Mara",
+      "scope": "family",
+      "content": "Juna has violin lessons every Wednesday at 4 pm with Mr. Okafor.",
+      "tags": ["juna"]
+    },
+    {
+      "id": "allergie",
+      "user": "Mara",
+      "scope": "family",
+      "content": "Fiete ist allergisch gegen Haselnüsse, auch in Spuren.",
+      "tags": ["fiete"]
+    },
+    {
+      "id": "oma-geburtstag",
+      "user": "Tilo",
+      "scope": "family",
+      "content": "Oma Hedi hat am 14. Mai Geburtstag und mag gelbe Tulpen.",
+      "tags": ["oma"]
+    },
+    {
+      "id": "oma-telefon",
+      "user": "Tilo",
+      "scope": "family",
+      "content": "Oma Hedi hört schlecht, deshalb lieber nachmittags anrufen und laut sprechen.",
+      "tags": ["oma"]
+    },
+    {
+      "id": "auto-tuev",
+      "user": "Tilo",
+      "scope": "family",
+      "content": "The car's inspection is due in October; the garage is Autohaus Kemper.",
+      "tags": ["auto"]
+    },
+    {
+      "id": "winterreifen",
+      "user": "Tilo",
+      "scope": "family",
+      "content": "Die Winterreifen lagern in der Garage hinten links.",
+      "tags": ["auto"]
+    },
+    {
+      "id": "heizung",
+      "user": "Tilo",
+      "scope": "family",
+      "content": "Der Heizungsmonteur kommt einmal im Jahr im September zur Wartung.",
+      "tags": ["haus"]
+    },
+    {
+      "id": "pizza",
+      "user": "Juna",
+      "scope": "family",
+      "content": "Freitags gibt es bei uns selbstgemachte Pizza, Juna mag sie ohne Pilze.",
+      "tags": ["essen"]
+    },
+    {
+      "id": "vegetarisch",
+      "user": "Mara",
+      "scope": "family",
+      "content": "Mara isst kein Fleisch, Fisch ist okay.",
+      "tags": ["mara", "essen"]
+    },
+    {
+      "id": "urlaub",
+      "user": "Mara",
+      "scope": "family",
+      "content": "Summer holiday this year: two weeks on Rügen, the ferry is booked for July 20.",
+      "tags": ["urlaub"]
+    },
+    {
+      "id": "schluessel",
+      "user": "Tilo",
+      "scope": "family",
+      "content": "Der Ersatzschlüssel liegt bei Familie Ohlsen nebenan.",
+      "tags": ["haus"]
+    },
+    {
+      "id": "fussball",
+      "user": "Tilo",
+      "scope": "family",
+      "content": "Fiete trainiert Fußball montags und donnerstags von 17 bis 18:30 Uhr.",
+      "tags": ["fiete"]
+    },
+    {
+      "id": "zahnspange",
+      "user": "Mara",
+      "scope": "family",
+      "content": "Juna's braces check-up is every six weeks at the orthodontist on Hafenweg.",
+      "tags": ["juna"]
+    },
+    {
+      "id": "blumen",
+      "user": "Mara",
+      "scope": "family",
+      "content": "Die Orchideen auf der Fensterbank nur einmal pro Woche gießen.",
+      "tags": ["haus"]
+    },
+    {
+      "id": "fahrrad",
+      "user": "Juna",
+      "scope": "family",
+      "content": "Junas Fahrradschloss hat die Zahlenkombination, die sie selbst kennt; das Rad steht im Keller.",
+      "tags": ["juna"]
+    },
+    {
+      "id": "kuchen",
+      "user": "Mara",
+      "scope": "family",
+      "content": "Marmorkuchen nach Omas Rezept: 250 g Butter, 4 Eier, etwas Kakao.",
+      "tags": ["essen", "oma"]
+    },
+    {
+      "id": "elternabend",
+      "user": "Mara",
+      "scope": "family",
+      "content": "Parent evening for Fiete's class is on the first Tuesday after the autumn break.",
+      "tags": ["fiete", "schule"]
+    },
+    {
+      "id": "bibliothek",
+      "user": "Juna",
+      "scope": "family",
+      "content": "Die Bücher aus der Stadtbücherei müssen alle vier Wochen verlängert werden.",
+      "tags": ["juna"]
+    },
+    {
+      "id": "tee",
+      "user": "Tilo",
+      "scope": "user",
+      "content": "Tilo trinkt morgens grünen Tee statt Kaffee.",
+      "tags": ["tilo"]
+    },
+    {
+      "id": "laufen",
+      "user": "Tilo",
+      "scope": "user",
+      "content": "I want to run a half marathon next spring, training three times a week.",
+      "tags": ["tilo"]
+    },
+    {
+      "id": "geschenk-mara",
+      "user": "Tilo",
+      "scope": "user",
+      "content": "Geschenkidee für Mara: ein Töpferkurs, sie hat das mal erwähnt.",
+      "tags": ["mara"]
+    },
+    {
+      "id": "arzt-tilo",
+      "user": "Tilo",
+      "scope": "user",
+      "content": "Tilo hat erhöhten Blutdruck und nimmt morgens eine Tablette.",
+      "tags": ["tilo"]
+    },
+    {
+      "id": "gehalt",
+      "user": "Mara",
+      "scope": "user",
+      "content": "Maras Gehaltserhöhung kommt ab April, darüber noch nicht reden.",
+      "tags": ["mara"]
+    },
+    {
+      "id": "yoga",
+      "user": "Mara",
+      "scope": "user",
+      "content": "Mara goes to yoga on Thursday evenings at the studio by the river.",
+      "tags": ["mara"]
+    },
+    {
+      "id": "buch-mara",
+      "user": "Mara",
+      "scope": "user",
+      "content": "Mara liest gerade einen Krimi von einer schwedischen Autorin und will den zweiten Teil.",
+      "tags": ["mara"]
+    },
+    {
+      "id": "ueberraschung",
+      "user": "Mara",
+      "scope": "user",
+      "content": "Überraschungsparty für Tilos 40. im Gartenhaus planen, niemand darf es ihm sagen.",
+      "tags": ["tilo"]
+    },
+    {
+      "id": "juna-freundin",
+      "user": "Juna",
+      "scope": "user",
+      "content": "Junas beste Freundin heißt Malu und wohnt in der Birkenallee.",
+      "tags": ["juna"]
+    },
+    {
+      "id": "juna-handy",
+      "user": "Juna",
+      "scope": "user",
+      "content": "Juna saves up for a new phone, she has 120 euros so far.",
+      "tags": ["juna"]
+    },
+    {
+      "id": "juna-pferd",
+      "user": "Juna",
+      "scope": "user",
+      "content": "Juna träumt von Reitstunden auf dem Ponyhof am Waldrand.",
+      "tags": ["juna"]
+    },
+    {
+      "id": "streit",
+      "user": "Mara",
+      "scope": "user",
+      "content": "Mara hatte Streit mit ihrer Schwester wegen des Erbes.",
+      "tags": ["mara"]
+    },
+    {
+      "id": "kaffee-maschine",
+      "user": "Tilo",
+      "scope": "family",
+      "content": "Die Kaffeemaschine muss jeden Monat entkalkt werden.",
+      "tags": ["haus"]
+    },
+    {
+      "id": "nachbar",
+      "user": "Mara",
+      "scope": "family",
+      "content": "Herr Ohlsen next door waters our plants when we are away.",
+      "tags": ["haus"]
+    },
+    {
+      "id": "laterne",
+      "user": "Mara",
+      "scope": "family",
+      "content": "Laternenumzug in der Kita ist am 11. November um 17 Uhr.",
+      "tags": ["fiete"]
+    },
+    {
+      "id": "staubsauger",
+      "user": "Tilo",
+      "scope": "family",
+      "content": "Der Saugroboter fährt jeden Tag um 11 Uhr, außer am Wochenende.",
+      "tags": ["haus"]
+    },
+    {
+      "id": "pelle-tablette",
+      "user": "Mara",
+      "scope": "family",
+      "content": "Pelle bekommt eine Wurmkur alle drei Monate, zuletzt im Januar.",
+      "tags": ["pelle"]
+    }
+  ],
+  "queries": [
+    { "user": "Mara", "kind": "exact", "query": "Nassfutter", "expected": "katzenfutter" },
+    { "user": "Tilo", "kind": "exact", "query": "Biotonne", "expected": "muell" },
+    { "user": "Juna", "kind": "exact", "query": "violin lessons", "expected": "geige" },
+    { "user": "Mara", "kind": "exact", "query": "Ersatzschlüssel", "expected": "schluessel" },
+    { "user": "Tilo", "kind": "exact", "query": "Winterreifen", "expected": "winterreifen" },
+    { "user": "Mara", "kind": "exact", "query": "Marmorkuchen", "expected": "kuchen" },
+    { "user": "Tilo", "kind": "exact", "query": "half marathon", "expected": "laufen" },
+    { "user": "Juna", "kind": "exact", "query": "Stadtbücherei", "expected": "bibliothek" },
+    { "user": "Mara", "kind": "paraphrase", "query": "Was darf die Katze fressen?", "expected": "katzenfutter" },
+    { "user": "Tilo", "kind": "paraphrase", "query": "Wann wird der Müll abgeholt?", "expected": "muell" },
+    { "user": "Juna", "kind": "paraphrase", "query": "Wie komme ich ins Internet als Besuch?", "expected": "wlan" },
+    { "user": "Mara", "kind": "paraphrase", "query": "Worauf reagiert Fiete allergisch?", "expected": "allergie" },
+    { "user": "Tilo", "kind": "paraphrase", "query": "Welche Blumen schenken wir Oma?", "expected": "oma-geburtstag" },
+    {
+      "user": "Mara",
+      "kind": "paraphrase",
+      "query": "Wann ruft man Oma Hedi am besten an?",
+      "expected": "oma-telefon"
+    },
+    { "user": "Tilo", "kind": "paraphrase", "query": "Wer wartet die Heizung?", "expected": "heizung" },
+    { "user": "Mara", "kind": "paraphrase", "query": "Was isst Mara nicht?", "expected": "vegetarisch" },
+    { "user": "Tilo", "kind": "paraphrase", "query": "Was trinke ich zum Frühstück?", "expected": "tee" },
+    { "user": "Juna", "kind": "paraphrase", "query": "Wer ist meine beste Freundin?", "expected": "juna-freundin" },
+    { "user": "Mara", "kind": "paraphrase", "query": "Wie oft die Orchideen wässern?", "expected": "blumen" },
+    { "user": "Tilo", "kind": "paraphrase", "query": "Wann fährt der Staubsauger?", "expected": "staubsauger" },
+    { "user": "Mara", "kind": "typo", "query": "Schwimkurs Fiete", "expected": "schwimmkurs" },
+    { "user": "Tilo", "kind": "typo", "query": "Tierarzt Pele", "expected": "tierarzt" },
+    { "user": "Mara", "kind": "typo", "query": "Laternenumzg", "expected": "laterne" },
+    { "user": "Tilo", "kind": "typo", "query": "Kaffemaschine entkalken", "expected": "kaffee-maschine" },
+    { "user": "Mara", "kind": "umlaut", "query": "Fussball Training", "expected": "fussball" },
+    { "user": "Mara", "kind": "umlaut", "query": "Haselnuesse", "expected": "allergie" },
+    { "user": "Tilo", "kind": "umlaut", "query": "Geschenk Toepferkurs", "expected": "geschenk-mara" },
+    { "user": "Mara", "kind": "umlaut", "query": "Ueberraschungsparty", "expected": "ueberraschung" },
+    { "user": "Mara", "kind": "cross", "query": "cat food", "expected": "katzenfutter" },
+    { "user": "Tilo", "kind": "cross", "query": "When is the organic waste collected?", "expected": "muell" },
+    { "user": "Mara", "kind": "cross", "query": "Geigenunterricht Juna", "expected": "geige" },
+    { "user": "Mara", "kind": "cross", "query": "Fiete's swimming lessons", "expected": "schwimmkurs" },
+    { "user": "Tilo", "kind": "cross", "query": "grandma's birthday", "expected": "oma-geburtstag" },
+    { "user": "Tilo", "kind": "cross", "query": "Wann muss das Auto zum TÜV?", "expected": "auto-tuev" },
+    { "user": "Mara", "kind": "cross", "query": "Sommerurlaub Fähre", "expected": "urlaub" },
+    { "user": "Mara", "kind": "cross", "query": "Zahnspange Kontrolle", "expected": "zahnspange" },
+    { "user": "Tilo", "kind": "cross", "query": "spare key", "expected": "schluessel" },
+    { "user": "Juna", "kind": "cross", "query": "football practice", "expected": "fussball" },
+    { "user": "Mara", "kind": "cross", "query": "Elternabend Fiete", "expected": "elternabend" },
+    { "user": "Tilo", "kind": "cross", "query": "Halbmarathon Training", "expected": "laufen" },
+    { "user": "Mara", "kind": "cross", "query": "Yoga am Donnerstag", "expected": "yoga" },
+    { "user": "Juna", "kind": "cross", "query": "saving for a phone", "expected": "juna-handy" },
+    { "user": "Juna", "kind": "cross", "query": "riding lessons", "expected": "juna-pferd" },
+    { "user": "Tilo", "kind": "cross", "query": "Wer gießt die Pflanzen im Urlaub?", "expected": "nachbar" },
+    { "user": "Mara", "kind": "cross", "query": "deworming the cat", "expected": "pelle-tablette" },
+    { "user": "Mara", "kind": "none", "query": "Wann ist der nächste Zahnarzttermin?", "expected": null },
+    { "user": "Tilo", "kind": "none", "query": "Wie heißt der Hamster?", "expected": null },
+    { "user": "Juna", "kind": "none", "query": "stock market prices", "expected": null },
+    { "user": "Juna", "kind": "none", "query": "Blutdruck Tabletten", "expected": null },
+    { "user": "Tilo", "kind": "none", "query": "Gehaltserhöhung", "expected": null }
+  ]
+}

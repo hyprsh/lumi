@@ -6,6 +6,7 @@
   "scripts": {
     "start": "bun src/main.ts",
     "admin:create": "bun src/admin-create.ts",
+    "eval:memory": "bun eval/memory.ts",
     "fmt": "bun fmt",
     "lint": "bun lint --no-script --type-aware --max-warnings=0",
     "check": "bun check",

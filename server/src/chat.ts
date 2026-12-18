@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { z } from "zod";
 import { RuleError, onRevoke } from "./auth.ts";
 import { LlmError, streamChat, type LlmConfig, type LlmEvent, type ToolCall, type Usage } from "./llm.ts";
+import { currentMemoryLines, memoryLine, searchMemoriesHybrid, type Memories } from "./memory.ts";
 import { buildPrompt, contextBlock, renderMessages } from "./prompt.ts";
 import {
   NotFoundError,
@@ -13,9 +14,14 @@ import {
   findMessageByClientId,
   findReply,
   getConversation,
+  getUserMessage,
   hasUntrustedContext,
+  isLastMessage,
   isNewestUserMessage,
   lastMessageAt,
+  linkMemories,
+  memoriesInContext,
+  setContextMemories,
   setContextStart,
   type User,
 } from "./store.ts";
@@ -29,6 +35,8 @@ const TOOL_LIMIT = "Tool limit reached. Answer with what you have.";
 const DECLINED = "The user declined.";
 const CANCELLED = "Cancelled.";
 const CANCELLED_RUNNING = "Cancelled while running. It may have taken effect.";
+const CHANGED = "It changed while waiting. Nothing was done.";
+const CONTEXT_MEMORIES = 8;
 
 export type ChatOptions = {
   clock: () => number;
@@ -38,12 +46,13 @@ export type ChatOptions = {
   tools: Tool[];
   /** How long a confirmation waits for an answer before it counts as declined. */
   confirmMs: number;
+  memories: Memories;
 };
 export type ChatRequest = { conversationId?: number; clientMessageId: string; text: string; thinking?: boolean };
 
 type Subscriber = { send: (event: string, data: unknown) => void; close: () => void };
 type Confirmation = { id: string; call: ToolCall; summary: string; answer: (approve: boolean) => void };
-type ToolResult = { content: string; untrusted: boolean };
+type ToolResult = { content: string; untrusted: boolean; memoryIds?: number[] };
 /** The tool round in progress: the calls the model asked for, the results so far, and whether the next one runs. */
 type Round = { calls: ToolCall[]; results: ToolResult[]; running: boolean };
 /** A reply being generated. It runs independently of any HTTP request. */
@@ -106,10 +115,21 @@ export function createChat(db: Database, options: ChatOptions) {
    */
   async function generate(reply: Running, user: User, thinking: boolean) {
     const { signal } = reply.controller;
-    const ctx: ToolContext = { db, user, conversationId: reply.conversationId, signal };
+    const ctx: ToolContext = {
+      db,
+      user,
+      conversationId: reply.conversationId,
+      userMessageId: reply.userMessageId,
+      signal,
+      clock: options.clock,
+      memories: options.memories,
+      publish: (event, data) => publish(reply, event, data),
+    };
     const started = performance.now();
     let firstTokenMs: number | undefined;
     try {
+      await addContextMemories(reply, user);
+      if (signal.aborted) return;
       for (let round = countToolRounds(db, user.id, reply.userMessageId); ; round++) {
         const messages = buildPrompt(user, activeContext(db, user.id, reply.conversationId));
         let done: Extract<LlmEvent, { type: "done" }> | undefined;
@@ -178,6 +198,32 @@ export function createChat(db: Database, options: ChatOptions) {
     }
   }
 
+  /**
+   * Completes the user message's saved context block with the memories found for its text, skipping those already in
+   * the active context. Only while nothing follows the message, so a resumed turn keeps the prompt it had.
+   */
+  async function addContextMemories(reply: Running, user: User) {
+    if (!isLastMessage(db, user.id, reply.userMessageId)) return;
+    const message = getUserMessage(db, user.id, reply.userMessageId);
+    if (!message || message.contextBlock === null) throw new Error("The user message has no context block");
+    const vector = await options.memories.embedQuery(message.content);
+    // From here on one synchronous step, so no memory can change between the search and saving the block.
+    const skip = memoriesInContext(db, user.id, reply.conversationId, reply.userMessageId);
+    const found = searchMemoriesHybrid(db, user.id, message.content, vector, CONTEXT_MEMORIES + skip.size)
+      .filter((memory) => !skip.has(memory.id))
+      .slice(0, CONTEXT_MEMORIES);
+    // The first line is the time; earlier memory lines of a failed attempt are replaced.
+    const timeLine = message.contextBlock.split("\n")[0] as string;
+    const block = [timeLine, ...found.map((memory) => memoryLine(memory, user.timeZone))].join("\n");
+    setContextMemories(
+      db,
+      user.id,
+      reply.userMessageId,
+      block,
+      found.map((memory) => memory.id),
+    );
+  }
+
   /** True if the active context holds untrusted content: an answer written now inherits the flag. */
   const contextUntrusted = (reply: Running) => hasUntrustedContext(db, reply.userId, reply.conversationId);
 
@@ -198,9 +244,21 @@ export function createChat(db: Database, options: ChatOptions) {
       appendMessage(db, reply.userId, reply.conversationId, assistant, now);
       for (const [i, call] of round.calls.entries()) {
         const running = i === round.results.length && round.running;
-        const result = round.results[i] ?? { content: running ? CANCELLED_RUNNING : CANCELLED, untrusted: false };
-        const message = { role: "tool", toolCallId: call.id, responseId: reply.id, ...result } as const;
-        appendMessage(db, reply.userId, reply.conversationId, message, now);
+        const { memoryIds = [], ...result } = round.results[i] ?? {
+          content: running ? CANCELLED_RUNNING : CANCELLED,
+          untrusted: false,
+        };
+        // A memory may have changed while the round ran; only lines that are still current go in, and get linked.
+        const shown = currentMemoryLines(db, reply.userId, result.content, memoryIds);
+        const message = {
+          role: "tool",
+          toolCallId: call.id,
+          responseId: reply.id,
+          ...result,
+          content: shown.content,
+        } as const;
+        const stored = appendMessage(db, reply.userId, reply.conversationId, message, now);
+        linkMemories(db, stored.id, shown.memoryIds);
       }
     })();
     reply.pending = "";
@@ -236,14 +294,17 @@ export function createChat(db: Database, options: ChatOptions) {
     try {
       const untrusted = () =>
         round.results.some((result) => result.untrusted) || hasUntrustedContext(db, ctx.user.id, ctx.conversationId);
-      if (tool.deletes || (tool.writes && untrusted())) {
+      if (tool.deletes || tool.confirm?.(args, ctx) || (tool.writes && untrusted())) {
         if (!tool.summary) throw new Error(`Tool ${name} has no summary`);
         const summary = tool.summary(args, ctx);
+        const state = tool.state?.(args, ctx);
         status("waiting");
         if (!(await confirm(reply, call, summary))) {
           status("declined");
           return { content: DECLINED, untrusted: false };
         }
+        // The yes was for what the user saw. If that changed meanwhile, the call does not run.
+        if (tool.summary(args, ctx) !== summary || tool.state?.(args, ctx) !== state) return fail(CHANGED);
       }
       status("running");
       round.running = true;
@@ -254,8 +315,12 @@ export function createChat(db: Database, options: ChatOptions) {
         round.running = false;
       }
       status("done");
-      const result = typeof output === "string" ? { content: output, untrusted: false } : output;
-      return { content: result.content, untrusted: (tool.external ?? false) || result.untrusted };
+      const result = typeof output === "string" ? { content: output } : output;
+      return {
+        content: result.content,
+        untrusted: (tool.external ?? false) || (result.untrusted ?? false),
+        memoryIds: result.memoryIds,
+      };
     } catch (error) {
       // The arguments may hold private text, so they are never logged.
       console.error(`reply ${reply.id} tool ${name} failed: ${error instanceof Error ? error.message : "unknown"}`);

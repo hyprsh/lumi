@@ -16,17 +16,24 @@ import {
   type Device,
 } from "./auth.ts";
 import { createChat, type ChatOptions, type ChatRequest } from "./chat.ts";
+import type { EmbedConfig } from "./embed.ts";
+import { createMemories, memoryJson, normalizeTags, type MemoryOptions } from "./memory.ts";
 import { defaultTools } from "./tools.ts";
 import {
   ForbiddenError,
   NotFoundError,
   createConversation,
+  createMemory,
+  deleteMemory,
   getConversation,
   getUser,
   listConversations,
+  listMemories,
   listMessagePage,
-  searchMemories,
+  memoriesFromMessages,
+  memoryTags,
   searchMessages,
+  updateMemory,
   type Conversation,
   type Memory,
   type MessageHit,
@@ -38,6 +45,7 @@ const COOKIE_NAME = "lumi_token";
 const COOKIE_MAX_AGE = 365 * 24 * 60 * 60;
 const MAX_TEXT_LENGTH = 100_000;
 const SEARCH_LIMIT = 10;
+const MAX_TAGS = 5;
 
 export class HttpError extends Error {
   constructor(
@@ -91,7 +99,7 @@ export function authenticateRequest(db: Database, req: Request, now: number): Au
   return { ...auth, viaCookie };
 }
 
-type Kind = "string" | "boolean" | "id" | readonly string[];
+type Kind = "string" | "boolean" | "id" | "tags" | readonly string[];
 
 /** Parses a JSON object body (the text was read already). Unknown fields, wrong types and missing fields are a 400. */
 function readBody(req: Request, text: string, required: Record<string, Kind>, optional: Record<string, Kind> = {}) {
@@ -119,7 +127,11 @@ function readBody(req: Request, text: string, required: Record<string, Kind>, op
           ? Number.isSafeInteger(value) && (value as number) > 0
           : kind === "string"
             ? typeof value === "string" && value.trim() !== ""
-            : kind !== undefined && typeof value === "string" && kind.includes(value);
+            : kind === "tags"
+              ? Array.isArray(value) &&
+                value.length <= MAX_TAGS &&
+                value.every((tag) => typeof tag === "string" && tag.trim() !== "")
+              : kind !== undefined && typeof value === "string" && kind.includes(value);
     if (!ok) throw new HttpError(400, "bad_request", `Invalid field: ${key}`);
   }
   for (const key of Object.keys(required)) {
@@ -165,7 +177,13 @@ function queryInt(url: URL, name: string, fallback: number | null, max = Number.
 }
 
 const messageJson = ({ untrusted: _, ...message }: MessageHit) => ({ ...message, createdAt: iso(message.createdAt) });
-const memoryJson = (memory: Memory) => ({ ...memory, updatedAt: iso(memory.updatedAt) });
+/** The `scope` query parameter of the memory routes. */
+function scopeParam(url: URL): Memory["scope"] | undefined {
+  const scope = url.searchParams.get("scope");
+  if (scope === null) return undefined;
+  if (scope !== "family" && scope !== "user") throw new HttpError(400, "bad_request", "Invalid parameter: scope");
+  return scope;
+}
 const conversationJson = (conversation: Conversation) => ({
   id: conversation.id,
   title: conversation.title,
@@ -178,8 +196,12 @@ type Handler = (ctx: Ctx) => Response;
 type Access = "public" | "user" | "admin";
 type Route = [method: string, path: RegExp, access: Access, handler: Handler];
 
-/** What tests inject. Only `llm` is required. */
-export type Options = Partial<ChatOptions> & Pick<ChatOptions, "llm">;
+/** What tests inject. Only `llm` and `embed` are required. */
+export type Options = Partial<Omit<ChatOptions, "memories">> &
+  Pick<ChatOptions, "llm"> & {
+    embed: EmbedConfig;
+    memory?: MemoryOptions;
+  };
 
 /** Returns the request handler of the HTTP API. */
 export function createHandler(db: Database, options: Options) {
@@ -190,8 +212,12 @@ export function createHandler(db: Database, options: Options) {
     contextLimit = 32_000,
     tools = defaultTools,
     confirmMs = 2 * 60_000,
+    embed,
+    memory,
   } = options;
-  const chat = createChat(db, { clock, llm, keepaliveMs, contextLimit, tools, confirmMs });
+  const memories = createMemories(db, embed, memory);
+  memories.wake(); // the sweep at start
+  const chat = createChat(db, { clock, llm, keepaliveMs, contextLimit, tools, confirmMs, memories });
   // One counter for the whole server: behind a proxy every client has the same address, and identity must not come from the network.
   let failedPairings: number[] = [];
 
@@ -285,7 +311,7 @@ export function createHandler(db: Database, options: Options) {
         if (!q) throw new HttpError(400, "bad_request", "Missing parameter: q");
         return Response.json({
           messages: searchMessages(db, auth.user.id, q, SEARCH_LIMIT).map(messageJson),
-          memories: searchMemories(db, auth.user.id, q, SEARCH_LIMIT).map(memoryJson),
+          memories: listMemories(db, auth.user.id, { q, limit: SEARCH_LIMIT }).map((m) => memoryJson(m, auth.user.id)),
         });
       },
     ],
@@ -326,9 +352,83 @@ export function createHandler(db: Database, options: Options) {
         const before = queryInt(url, "before", null);
         const limit = queryInt(url, "limit", 50, 200) ?? 50;
         const messages = listMessagePage(db, auth.user.id, conversationId, before, limit);
-        return Response.json(
-          messages.map((m) => ({ ...m, interrupted: m.interrupted === 1, createdAt: iso(m.createdAt) })),
+        const saved = memoriesFromMessages(
+          db,
+          auth.user.id,
+          messages.map((m) => m.id),
         );
+        return Response.json(
+          messages.map((m) => ({
+            ...m,
+            interrupted: m.interrupted === 1,
+            createdAt: iso(m.createdAt),
+            memories: saved.get(m.id) ?? [],
+          })),
+        );
+      },
+    ],
+    [
+      "GET",
+      /^\/api\/memories$/,
+      "user",
+      ({ req, auth }) => {
+        const url = new URL(req.url);
+        const q = url.searchParams.get("q")?.trim() || undefined;
+        const filter = { scope: scopeParam(url), tags: normalizeTags(url.searchParams.getAll("tag")), q };
+        return Response.json(listMemories(db, auth.user.id, filter).map((m) => memoryJson(m, auth.user.id)));
+      },
+    ],
+    [
+      "GET",
+      /^\/api\/memories\/tags$/,
+      "user",
+      ({ req, auth }) => Response.json(memoryTags(db, auth.user.id, scopeParam(new URL(req.url)))),
+    ],
+    [
+      "POST",
+      /^\/api\/memories$/,
+      "user",
+      ({ req, text, now, auth }) => {
+        const body = readBody(
+          req,
+          text,
+          { content: "string", scope: ["family", "user"] },
+          { tags: "tags", sensitive: "boolean" },
+        ) as { content: string; scope: Memory["scope"]; tags?: string[]; sensitive?: boolean };
+        const memory = createMemory(
+          db,
+          auth.user.id,
+          { ...body, tags: normalizeTags(body.tags ?? []), createdBy: "user" },
+          now,
+        );
+        memories.wake();
+        return Response.json(memoryJson(memory, auth.user.id), { status: 201 });
+      },
+    ],
+    [
+      "PATCH",
+      /^\/api\/memories\/([^/]+)$/,
+      "user",
+      ({ req, text, now, auth, params }) => {
+        const id = idParam(params[0]);
+        const body = readBody(req, text, {}, { content: "string", scope: ["family", "user"], tags: "tags" }) as {
+          content?: string;
+          scope?: Memory["scope"];
+          tags?: string[];
+        };
+        const tags = body.tags && normalizeTags(body.tags);
+        const memory = updateMemory(db, auth.user.id, id, { ...body, tags }, now);
+        memories.wake();
+        return Response.json(memoryJson(memory, auth.user.id));
+      },
+    ],
+    [
+      "DELETE",
+      /^\/api\/memories\/([^/]+)$/,
+      "user",
+      ({ auth, params }) => {
+        if (!deleteMemory(db, auth.user.id, idParam(params[0]))) throw new NotFoundError();
+        return new Response(null, { status: 204 });
       },
     ],
     ["GET", /^\/api\/users$/, "admin", ({ auth }) => Response.json(listUsers(db, auth.user.id))],
