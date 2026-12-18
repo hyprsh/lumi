@@ -26,7 +26,7 @@ Mac mini M5 Pro, 64 GB, macOS 27.2.1, Xcode 27.3 with the iOS 27.3 simulator. Ch
 | XcodeGen, `gh`, Tailscale app | Installed | |
 | Bun | Installed | `brew install oven-sh/bun/bun`, only for `bun install`. For everything else use the pinned `server/node_modules/.bin/bun` |
 | uv | Installed | `brew install uv` |
-| Container runtime with Compose | Needed for SearXNG | |
+| Container runtime with Compose | Installed: Colima | `brew install colima docker docker-compose`, then `colima start --cpu 2 --memory 2 --disk 10` once and `brew services start colima` so it starts at login. No admin password needed |
 | macOS 27.3 | Update needed only for the later Mac app | System Settings |
 
 The pinned Bun is a canary, because stable 1.4.5 has no `bun lint`. Update it on purpose, never automatically. Run the server from source, not as an AOT build: AOT is experimental and was no faster here.
@@ -44,11 +44,13 @@ Web search can use a SearXNG in a container, from `deploy/searxng/compose.yaml`.
 ```sh
 cd deploy/searxng
 echo "SEARXNG_SECRET=$(openssl rand -hex 32)" > .env    # untracked
-docker compose up -d                                     # or the Compose command of the installed runtime
+docker compose up -d                                     # comes back by itself after a restart
 curl 'http://127.0.0.1:8888/search?q=test&format=json'   # must answer with JSON, not 403
 ```
 
 Then set `LUMI_SEARXNG_URL=http://127.0.0.1:8888` in `server/.env` and restart the server.
+
+Compose is a plugin of the Docker CLI. With Homebrew's `docker-compose`, add `"cliPluginsExtraDirs": ["/opt/homebrew/lib/docker/cli-plugins"]` to `~/.docker/config.json`. Measured on the host on 2026-12-18: the container uses about 100 MB, and Colima's virtual machine about 2.4 GB of host memory with its 2 GB setting.
 
 ## Network
 
