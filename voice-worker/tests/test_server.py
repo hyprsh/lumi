@@ -286,6 +286,14 @@ def test_the_pocket_tts_logger_is_silent(caplog):
     assert caplog.text == ""
 
 
+def test_the_websockets_connection_lines_are_silent(caplog):
+    caplog.set_level(logging.DEBUG)
+    configure_logging()
+    logging.getLogger("websockets.server").info("connection open")
+    logging.getLogger("websockets.server").info("connection closed")
+    assert caplog.text == ""
+
+
 def test_closing_the_socket_stops_synthesis_at_once():
     async def main():
         listening, speaking = FakeListening(), FakeSpeaking()

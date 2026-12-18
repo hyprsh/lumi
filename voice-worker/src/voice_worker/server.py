@@ -229,3 +229,5 @@ def configure_logging():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     # Pocket TTS logs pieces of the spoken text in warnings and errors
     logging.getLogger("pocket_tts").setLevel(logging.CRITICAL + 1)
+    # The server's health check opens and closes a socket every minute: no INFO line for each
+    logging.getLogger("websockets.server").setLevel(logging.WARNING)
