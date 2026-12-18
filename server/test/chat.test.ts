@@ -2543,6 +2543,21 @@ test("a question about one tag gets up to 12 memories, in the context block and 
   ).toHaveLength(12);
 });
 
+test("the context block searches with the first 1,000 characters of a message, without a half word", async () => {
+  remember(anna, "Der Zitronenbaum steht im Wintergarten.", "family");
+  remember(anna, "Zitrone kaufen.", "family");
+  const lines = async (text: string) => {
+    const events = await turn(annaToken, { text });
+    return memoryLines(block(events[0]?.data.userMessageId)).map((line) => line.replace(/^- #\d+ /, ""));
+  };
+  const found = await lines(`${"und ".repeat(240)}Zitronenbaum`);
+  expect(found).toHaveLength(1);
+  expect(found[0]).toContain("Zitronenbaum");
+  // The word starts after the cut: nothing. The cut falls inside it: "Zitron" must not find the other memory.
+  expect(await lines(`${"und ".repeat(260)}Zitronenbaum`)).toEqual([]);
+  expect(await lines(`${"und ".repeat(248)}x Zitronenbaum`)).toEqual([]);
+});
+
 test("update_memory changes the text; delete_memory always asks with the stored text", async () => {
   const saved = remember(anna, "Annas Lieblingsfarbe ist Grün");
   llm.script(

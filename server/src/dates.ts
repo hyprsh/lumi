@@ -576,7 +576,7 @@ const QUESTION_RULES: QuestionRule[] = [
   ).map(([source, resolve]) => ({ pattern: new RegExp(`${B}(?:${source})${E}`, "giu"), resolve })),
 ];
 // Time words come early in a question; the quote pattern is slow on thousands of unclosed quotes.
-const QUESTION_LENGTH = 1_000;
+export const QUESTION_LENGTH = 1_000;
 const MAX_RANGES = 8;
 // The period after a day number ("ab 3. März") ends no sentence of a question.
 const QUESTION_SENTENCE_END = /(?<!\d)[.!?](?=\s|$)/g;

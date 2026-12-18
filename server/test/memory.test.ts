@@ -4,10 +4,11 @@ import { openDatabase } from "../src/db.ts";
 import { EmbedError, embed } from "../src/embed.ts";
 import {
   BEST_MARGIN,
-  MIN_SIMILARITY,
   createMemories,
   memoryLine,
+  MIN_SIMILARITY,
   normalizeTags,
+  questionOf,
   searchMemoriesHybrid,
 } from "../src/memory.ts";
 import { deleteMemoryTool, shareMemory, updateMemoryTool, type ToolContext } from "../src/tools.ts";
@@ -302,6 +303,42 @@ describe("hybrid search", () => {
     expect(ids(searchMemoriesHybrid(db, anna, "cat food", query(unit(1, 0, 0))))).toEqual([meaning.id]);
     expect(ids(searchMemoriesHybrid(db, anna, "Hund", query(unit(0, 1, 0))))).toEqual([keyword.id]);
     expect(ids(searchMemoriesHybrid(db, anna, "Hund", undefined))).toEqual([keyword.id]);
+  });
+
+  test("the context block's keyword order does not change with another user's private memory (issue 127)", () => {
+    const tagged = (content: string, now: number) =>
+      createMemory(db, anna, { scope: "user", content, createdBy: "user", tags: ["ben"] }, now).id;
+    const lime = tagged("lime", 1000);
+    const pear = tagged("pear", 2000);
+    const context = () => ids(searchMemoriesHybrid(db, anna, "lime pear ben", undefined, 8, { tags: true }));
+    expect(context()).toEqual([pear, lime]);
+    memory(ben, "pear");
+    expect(context()).toEqual([pear, lime]);
+  });
+
+  test("a message's question is its first 1,000 characters, without a word the cut left half", () => {
+    expect(questionOf("Wo steht der Zitronenbaum?")).toBe("Wo steht der Zitronenbaum?");
+    const after = (filler: number, tail: string) => `${"und ".repeat(filler)}${tail}`;
+    // The word ends before the cut: kept. It starts after it: gone.
+    expect(questionOf(after(240, "Zitronenbaum und mehr".padEnd(200, " x")))).toContain("Zitronenbaum");
+    expect(questionOf(after(260, "Zitronenbaum"))).not.toContain("Zitron");
+    // The cut falls inside the word: no half word stays, which would find "Zitrone kaufen".
+    const cut = questionOf(after(248, "x Zitronenbaum"));
+    expect(cut.length).toBeLessThan(1000);
+    expect(cut.endsWith("x ")).toBe(true);
+    // A word that ends exactly at the cut stays whole.
+    expect(
+      questionOf(`${"a".repeat(996)} und dann`)
+        .trimEnd()
+        .endsWith(" und"),
+    ).toBe(true);
+  });
+
+  test("the search itself reads the whole text: the extractor's lookup is not cut", () => {
+    const found = memory(anna, "Zitronenbaum");
+    const text = `${"und ".repeat(260)}Zitronenbaum`;
+    expect(text.indexOf("Zitronenbaum")).toBeGreaterThan(1000);
+    expect(ids(searchMemoriesHybrid(db, anna, text, undefined))).toEqual([found.id]);
   });
 
   test("fusion: found by both ranks first; on equal scores the newer wins", () => {

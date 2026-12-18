@@ -3,7 +3,7 @@ import { z } from "zod";
 import { RuleError, onRevoke } from "./auth.ts";
 import { languageOf } from "./language.ts";
 import { LlmError, streamChat, type LlmConfig, type LlmEvent, type ToolCall, type Usage } from "./llm.ts";
-import { currentMemoryLines, memoryLine, searchMemoriesHybrid, type Memories } from "./memory.ts";
+import { currentMemoryLines, memoryLine, questionOf, searchMemoriesHybrid, type Memories } from "./memory.ts";
 import { buildPrompt, contextBlock, renderMessages, type PromptMessage } from "./prompt.ts";
 import {
   NotFoundError,
@@ -325,7 +325,7 @@ export function createChat(db: Database, options: ChatOptions) {
     const vector = await options.memories.embedQuery(message.content);
     // From here on one synchronous step, so no memory can change between the search and saving the block.
     const skip = memoriesInContext(db, user.id, reply.conversationId, reply.userMessageId);
-    const found = searchMemoriesHybrid(db, user.id, message.content, vector, CONTEXT_MEMORIES, {
+    const found = searchMemoriesHybrid(db, user.id, questionOf(message.content), vector, CONTEXT_MEMORIES, {
       time: { now: message.createdAt, timeZone: user.timeZone },
       tags: true,
       exclude: skip,
