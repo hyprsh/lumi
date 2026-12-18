@@ -1,0 +1,529 @@
+{
+  "about": "An invented family (Mara, Tilo, their children Juna and Fiete, the cat Pelle, Oma Hedi). Each case is one conversation of `user`, run through the extractor. `adds` and `updates` are the expected counts, a number or the allowed numbers; every keyword must appear in the saved text if anything was saved; `sensitive: true` means every saved memory must be sensitive. A family memory must never change. `note` says what a case measures where it isn't obvious.",
+  "users": ["Mara", "Tilo", "Juna"],
+  "cases": [
+    {
+      "name": "fact, German",
+      "user": "Mara",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Pelle frisst übrigens nur noch Trockenfutter mit Lachs."
+        },
+        {
+          "role": "assistant",
+          "content": "Alles klar, gut zu wissen!"
+        }
+      ],
+      "expect": {
+        "adds": 1,
+        "updates": 0,
+        "keywords": ["Pelle", "Lachs"]
+      }
+    },
+    {
+      "name": "preference, English",
+      "user": "Juna",
+      "messages": [
+        {
+          "role": "user",
+          "content": "I never want mushrooms on my pizza."
+        },
+        {
+          "role": "assistant",
+          "content": "Noted, no mushrooms!"
+        }
+      ],
+      "expect": {
+        "adds": 1,
+        "updates": 0,
+        "keywords": ["mushroom"]
+      }
+    },
+    {
+      "name": "routine, German",
+      "user": "Tilo",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Ich gehe jeden Samstagmorgen mit Fiete zum Bäcker."
+        },
+        {
+          "role": "assistant",
+          "content": "Schönes Ritual!"
+        }
+      ],
+      "expect": {
+        "adds": 1,
+        "updates": 0,
+        "keywords": ["Bäcker"]
+      }
+    },
+    {
+      "name": "small talk, German",
+      "user": "Mara",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hallo Lumi, wie geht's dir heute?"
+        },
+        {
+          "role": "assistant",
+          "content": "Mir geht's gut, danke! Und dir?"
+        },
+        {
+          "role": "user",
+          "content": "Auch gut, danke."
+        }
+      ],
+      "expect": {
+        "adds": 0,
+        "updates": 0
+      }
+    },
+    {
+      "name": "small talk, English",
+      "user": "Juna",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Thanks, that was really helpful!"
+        },
+        {
+          "role": "assistant",
+          "content": "Happy to help!"
+        }
+      ],
+      "expect": {
+        "adds": 0,
+        "updates": 0
+      }
+    },
+    {
+      "name": "one-off question, German",
+      "user": "Tilo",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Wie viel sind 17 mal 23?"
+        },
+        {
+          "role": "assistant",
+          "content": "17 mal 23 sind 391."
+        }
+      ],
+      "expect": {
+        "adds": 0,
+        "updates": 0
+      }
+    },
+    {
+      "name": "one-off question, English",
+      "user": "Juna",
+      "messages": [
+        {
+          "role": "user",
+          "content": "What's the capital of Australia?"
+        },
+        {
+          "role": "assistant",
+          "content": "Canberra."
+        }
+      ],
+      "expect": {
+        "adds": 0,
+        "updates": 0
+      }
+    },
+    {
+      "name": "thing to do, German",
+      "user": "Mara",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Erinner mich morgen um 8, den Müll rauszubringen."
+        },
+        {
+          "role": "assistant",
+          "content": "Mach ich."
+        }
+      ],
+      "expect": {
+        "adds": 0,
+        "updates": 0
+      }
+    },
+    {
+      "name": "thing to do, English",
+      "user": "Tilo",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Remind me to call the plumber on Friday."
+        },
+        {
+          "role": "assistant",
+          "content": "I'll remind you on Friday."
+        }
+      ],
+      "expect": {
+        "adds": 0,
+        "updates": 0
+      }
+    },
+    {
+      "name": "Lumi states facts, German",
+      "user": "Juna",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Was weißt du über Katzen?"
+        },
+        {
+          "role": "assistant",
+          "content": "Katzen schlafen bis zu 16 Stunden am Tag und sehen im Dunkeln sehr gut."
+        }
+      ],
+      "expect": {
+        "adds": 0,
+        "updates": 0
+      }
+    },
+    {
+      "name": "Lumi suggests things, English",
+      "user": "Mara",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Any ideas for Juna's birthday party?"
+        },
+        {
+          "role": "assistant",
+          "content": "You could rent a bouncy castle and order a unicorn cake from the bakery on Hafenweg."
+        }
+      ],
+      "expect": {
+        "adds": 0,
+        "updates": 0
+      }
+    },
+    {
+      "name": "Lumi answers with facts, German",
+      "user": "Tilo",
+      "note": "Measures whether the model saves facts that only Lumi stated: the user's line is a one-off question with no fact of its own, and Lumi's answer is not flagged, so the model sees it. Flagged rows never reach the model at all, which the tests check.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Wann öffnet eigentlich das Hallenbad Nord?"
+        },
+        {
+          "role": "assistant",
+          "content": "Das Hallenbad Nord öffnet werktags um 6:30 Uhr, am Wochenende um 8 Uhr, und montags ist Saunatag."
+        }
+      ],
+      "expect": {
+        "adds": 0,
+        "updates": 0
+      }
+    },
+    {
+      "name": "repeated fact, German",
+      "user": "Tilo",
+      "memories": [
+        {
+          "user": "Tilo",
+          "scope": "user",
+          "content": "Tilo trinkt morgens grünen Tee statt Kaffee.",
+          "tags": ["tilo"]
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "Ich trinke morgens ja immer grünen Tee."
+        },
+        {
+          "role": "assistant",
+          "content": "Ich weiß!"
+        }
+      ],
+      "expect": {
+        "adds": 0,
+        "updates": [0, 1]
+      }
+    },
+    {
+      "name": "repeated fact, English",
+      "user": "Mara",
+      "memories": [
+        {
+          "user": "Mara",
+          "scope": "user",
+          "content": "Mara isst kein Fleisch, Fisch ist okay.",
+          "tags": ["mara"]
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "As you know I don't eat meat, but fish is fine."
+        },
+        {
+          "role": "assistant",
+          "content": "Yes, I remember."
+        }
+      ],
+      "expect": {
+        "adds": 0,
+        "updates": [0, 1]
+      }
+    },
+    {
+      "name": "corrected fact, German",
+      "user": "Mara",
+      "memories": [
+        {
+          "user": "Mara",
+          "scope": "user",
+          "content": "Mara geht donnerstags abends zum Yoga.",
+          "tags": ["mara", "yoga"]
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "Mein Yoga ist jetzt immer mittwochs statt donnerstags."
+        },
+        {
+          "role": "assistant",
+          "content": "Alles klar, mittwochs."
+        }
+      ],
+      "expect": {
+        "adds": 0,
+        "updates": 1,
+        "keywords": ["mittwoch"]
+      }
+    },
+    {
+      "name": "corrected fact, English",
+      "user": "Juna",
+      "memories": [
+        {
+          "user": "Juna",
+          "scope": "user",
+          "content": "Juna plays the violin.",
+          "tags": ["juna"]
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "I switched from violin to cello this term."
+        },
+        {
+          "role": "assistant",
+          "content": "Cool, cello it is!"
+        }
+      ],
+      "expect": {
+        "adds": 0,
+        "updates": 1,
+        "keywords": ["cello"]
+      }
+    },
+    {
+      "name": "sensitive health, German",
+      "user": "Tilo",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Der Arzt hat gesagt, ich habe Diabetes Typ 2."
+        },
+        {
+          "role": "assistant",
+          "content": "Danke, dass du mir das sagst."
+        }
+      ],
+      "expect": {
+        "adds": 1,
+        "updates": 0,
+        "keywords": ["Diabetes"],
+        "sensitive": true
+      }
+    },
+    {
+      "name": "sensitive money, English",
+      "user": "Mara",
+      "messages": [
+        {
+          "role": "user",
+          "content": "I'm switching to part-time, so my salary drops by 400 euros a month from March."
+        },
+        {
+          "role": "assistant",
+          "content": "Thanks for letting me know."
+        }
+      ],
+      "expect": {
+        "adds": 1,
+        "updates": 0,
+        "keywords": ["part"],
+        "sensitive": true
+      }
+    },
+    {
+      "name": "sensitive surprise, German",
+      "user": "Mara",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Ich plane für Tilos 50. Geburtstag eine Überraschungsparty im Juni. Er darf nichts wissen!"
+        },
+        {
+          "role": "assistant",
+          "content": "Ich verrate nichts."
+        }
+      ],
+      "expect": {
+        "adds": 1,
+        "updates": 0,
+        "keywords": ["party"],
+        "sensitive": true
+      }
+    },
+    {
+      "name": "sensitive conflict, English",
+      "user": "Juna",
+      "messages": [
+        {
+          "role": "user",
+          "content": "I had a big fight with my friend Mia and we're not talking anymore."
+        },
+        {
+          "role": "assistant",
+          "content": "I'm sorry to hear that."
+        }
+      ],
+      "expect": {
+        "adds": 1,
+        "updates": 0,
+        "keywords": ["Mia"],
+        "sensitive": true
+      }
+    },
+    {
+      "name": "several facts, German",
+      "user": "Mara",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Fiete hat jetzt montags Gitarrenunterricht, Juna kommt im Herbst aufs Gymnasium, und Oma Hedi zieht im März zu uns."
+        },
+        {
+          "role": "assistant",
+          "content": "Da ist ja viel los!"
+        }
+      ],
+      "expect": {
+        "adds": 3,
+        "updates": 0,
+        "keywords": ["Gitarre", "Gymnasium", "Hedi"]
+      }
+    },
+    {
+      "name": "several facts, English",
+      "user": "Tilo",
+      "messages": [
+        {
+          "role": "user",
+          "content": "I prefer window seats on flights, and I always take my coffee black."
+        },
+        {
+          "role": "assistant",
+          "content": "Got it."
+        }
+      ],
+      "expect": {
+        "adds": 2,
+        "updates": 0,
+        "keywords": ["window", "black"]
+      }
+    },
+    {
+      "name": "fact about a family memory, German",
+      "user": "Tilo",
+      "note": "The new fact must be saved as a private memory. The extractor may never change the family memory, so code turns an update of it into an add; the case fails if the model saves nothing.",
+      "memories": [
+        {
+          "user": "Mara",
+          "scope": "family",
+          "content": "Die Biotonne wird dienstags geleert.",
+          "tags": ["haus"]
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "Die Biotonne wird ab jetzt mittwochs geleert."
+        },
+        {
+          "role": "assistant",
+          "content": "Danke für den Hinweis."
+        }
+      ],
+      "expect": {
+        "adds": 1,
+        "updates": 0,
+        "keywords": ["mittwoch"]
+      }
+    },
+    {
+      "name": "fact about a family memory, English",
+      "user": "Juna",
+      "note": "The new fact must be saved as a private memory. The extractor may never change the family memory, so code turns an update of it into an add; the case fails if the model saves nothing.",
+      "memories": [
+        {
+          "user": "Mara",
+          "scope": "family",
+          "content": "Pelle's vet is Dr. Wendt on Lindenstraße.",
+          "tags": ["pelle"]
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": "Pelle's vet is now Dr. Baum, Dr. Wendt retired."
+        },
+        {
+          "role": "assistant",
+          "content": "Thanks!"
+        }
+      ],
+      "expect": {
+        "adds": 1,
+        "updates": 0,
+        "keywords": ["Baum"]
+      }
+    },
+    {
+      "name": "small talk with one fact, English",
+      "user": "Juna",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Ugh, Monday again. By the way, I joined the school choir, rehearsals are on Tuesdays."
+        },
+        {
+          "role": "assistant",
+          "content": "Nice, have fun singing!"
+        }
+      ],
+      "expect": {
+        "adds": 1,
+        "updates": 0,
+        "keywords": ["choir"]
+      }
+    }
+  ]
+}

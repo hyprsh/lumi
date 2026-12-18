@@ -17,6 +17,7 @@ import {
 } from "./auth.ts";
 import { createChat, type ChatOptions, type ChatRequest } from "./chat.ts";
 import type { EmbedConfig } from "./embed.ts";
+import { createExtractor, type ExtractorOptions } from "./extract.ts";
 import { createMemories, memoryJson, normalizeTags, type MemoryOptions } from "./memory.ts";
 import { defaultTools } from "./tools.ts";
 import {
@@ -197,10 +198,11 @@ type Access = "public" | "user" | "admin";
 type Route = [method: string, path: RegExp, access: Access, handler: Handler];
 
 /** What tests inject. Only `llm` and `embed` are required. */
-export type Options = Partial<Omit<ChatOptions, "memories">> &
+export type Options = Partial<Omit<ChatOptions, "memories" | "onTurn">> &
   Pick<ChatOptions, "llm"> & {
     embed: EmbedConfig;
     memory?: MemoryOptions;
+    extract?: Pick<ExtractorOptions, "idleMs" | "sweepMs" | "pauseMs">;
   };
 
 /** Returns the request handler of the HTTP API. */
@@ -214,10 +216,22 @@ export function createHandler(db: Database, options: Options) {
     confirmMs = 2 * 60_000,
     embed,
     memory,
+    extract,
   } = options;
   const memories = createMemories(db, embed, memory);
   memories.wake(); // the sweep at start
-  const chat = createChat(db, { clock, llm, keepaliveMs, contextLimit, tools, confirmMs, memories });
+  // The extractor never starts while a reply runs, and every turn interrupts it.
+  const extractor = createExtractor(db, { clock, llm, memories, busy: () => chat.busy(), ...extract });
+  const chat = createChat(db, {
+    clock,
+    llm,
+    keepaliveMs,
+    contextLimit,
+    tools,
+    confirmMs,
+    memories,
+    onTurn: extractor.interrupt,
+  });
   // One counter for the whole server: behind a proxy every client has the same address, and identity must not come from the network.
   let failedPairings: number[] = [];
 

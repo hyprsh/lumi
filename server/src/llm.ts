@@ -22,6 +22,8 @@ export class LlmError extends Error {
   constructor(
     readonly code: "llm_unavailable" | "llm_timeout",
     message: string,
+    /** The HTTP status if the server answered with an error. */
+    readonly status?: number,
   ) {
     super(message);
   }
@@ -93,7 +95,7 @@ export async function* streamChat(
     }
     if (!response.ok || !response.body) {
       await response.body?.cancel();
-      throw fail(new LlmError("llm_unavailable", `The model server answered ${response.status}`));
+      throw fail(new LlmError("llm_unavailable", `The model server answered ${response.status}`, response.status));
     }
 
     let finishReason: string | undefined;

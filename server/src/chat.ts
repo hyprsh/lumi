@@ -47,6 +47,8 @@ export type ChatOptions = {
   /** How long a confirmation waits for an answer before it counts as declined. */
   confirmMs: number;
   memories: Memories;
+  /** Called at the start of every turn, before its model call: background extraction yields to it. */
+  onTurn?: () => void;
 };
 export type ChatRequest = { conversationId?: number; clientMessageId: string; text: string; thinking?: boolean };
 
@@ -104,6 +106,7 @@ export function createChat(db: Database, options: ChatOptions) {
       subscribers: new Set(),
     };
     running.set(reply.id, reply);
+    options.onTurn?.();
     void generate(reply, user, thinking);
     return reply;
   }
@@ -554,5 +557,5 @@ export function createChat(db: Database, options: ChatOptions) {
     return deleteConversation(db, userId, conversationId);
   }
 
-  return { send, cancel, remove, answer };
+  return { send, cancel, remove, answer, busy: () => running.size > 0 };
 }
