@@ -154,3 +154,5 @@ Measured on the host on 2026-12-18 (8-bit build, a second `mlx-serve` process wi
 | [`mlx-audio`](https://github.com/Blaizzy/mlx-audio) 0.6.12 | Its `/v1/realtime` endpoint does VAD and streaming STT, but no Smart Turn or TTS. Good reference for the worker |
 
 MLX work is bound to one thread. In the voice worker, run every MLX call on the same thread, or it fails with "no Stream(gpu, N) in current thread".
+
+Silero VAD's streaming state drifts: after louder speech it missed 4 of 5 quieter short words that a fresh state found (TTS voices, 2026-12-18). The voice worker starts a fresh state after each turn and after every 5 s without speech.
