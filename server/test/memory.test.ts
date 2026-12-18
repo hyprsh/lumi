@@ -199,7 +199,8 @@ describe("the embedding queue", () => {
       const memories = service({ timeoutMs: 20 });
       for (const sweeps of [1, 2]) {
         memories.wake();
-        await until(() => errors.mock.calls.length === sweeps);
+        // Only the queue's own lines: background work of an earlier test can log here too (seen in CI elsewhere).
+        await until(() => errors.mock.calls.filter(([line]) => String(line).startsWith("memory ")).length === sweeps);
         await Bun.sleep(50);
         expect(fake.requests).toHaveLength(sweeps);
       }
@@ -275,7 +276,7 @@ describe("the embedding queue", () => {
       fake.state.mode = 500;
       const saved = memory(anna, "Zahnarzt am Montag");
       expect(ids(await service().search(anna, "Zahnarzt", 10))).toEqual([saved.id]);
-      expect(errors).toHaveBeenCalledTimes(1);
+      expect(errors.mock.calls.filter(([line]) => String(line).startsWith("memory search"))).toHaveLength(1);
     } finally {
       errors.mockRestore();
     }
