@@ -53,8 +53,8 @@ const CLOSING = {
   },
   // A no to a family save saved it for the user alone (a tool's `declined` hook).
   private: {
-    de: { first: "Okay, ich habe es nur für dich gespeichert.", next: "Ich habe es nur für dich gespeichert." },
-    en: { first: "Okay, I saved it just for you.", next: "I saved it just for you." },
+    de: { first: "Okay, ich habe es nur für dich gespeichert.", next: "Den Rest habe ich nur für dich gespeichert." },
+    en: { first: "Okay, I saved it just for you.", next: "I saved the rest just for you." },
   },
 };
 const OUTCOMES = Object.keys(CLOSING) as (keyof typeof CLOSING)[];

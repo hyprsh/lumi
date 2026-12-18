@@ -2128,7 +2128,7 @@ describe("a round with several outcomes closes with one sentence per outcome", (
     const errors = spyOn(console, "error").mockImplementation(() => {});
     const events = await answerAll(sse(await chat(annaToken, { text: "Zwei Dinge" })), [false]);
     errors.mockRestore();
-    expect(closingText(events)).toEqual(["Das hat leider nicht geklappt. Ich habe es nur für dich gespeichert."]);
+    expect(closingText(events)).toEqual(["Das hat leider nicht geklappt. Den Rest habe ich nur für dich gespeichert."]);
     expect(rows("SELECT scope FROM memories")).toEqual([{ scope: "user" }]);
   });
 
@@ -2139,7 +2139,7 @@ describe("a round with several outcomes closes with one sentence per outcome", (
     test(`a declined delete and a private save: ${order}`, async () => {
       llm.script(callTools(...calls));
       const events = await answerAll(sse(await chat(annaToken, { text: "Zwei Dinge" })), [...approves]);
-      expect(closingText(events)).toEqual(["Okay, dann lasse ich das. Ich habe es nur für dich gespeichert."]);
+      expect(closingText(events)).toEqual(["Okay, dann lasse ich das. Den Rest habe ich nur für dich gespeichert."]);
       expect(notes).toHaveLength(1);
       expect(rows("SELECT scope FROM memories")).toEqual([{ scope: "user" }]);
     });
@@ -2149,7 +2149,7 @@ describe("a round with several outcomes closes with one sentence per outcome", (
     db.query("UPDATE users SET locale = 'en-GB' WHERE id = ?").run(anna);
     llm.script(callTools(DELETE_NOTE, FAMILY_SAVE));
     const events = await answerAll(sse(await chat(annaToken, { text: "Two things" })), [false, false]);
-    expect(closingText(events)).toEqual(["Okay, I'll leave it. I saved it just for you."]);
+    expect(closingText(events)).toEqual(["Okay, I'll leave it. I saved the rest just for you."]);
   });
 
   test("a private save and a call that succeeded normally: only the private sentence", async () => {

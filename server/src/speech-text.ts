@@ -730,14 +730,18 @@ const YES = phrases(
   "yes, yeah, yep, yup, sure, please do, do it, go ahead, yes please",
 );
 const NO = phrases(
-  "nein, nee, nö, lieber nicht, nein danke, nicht für die familie, nur für mich",
-  "no, nope, no thanks, not for the family, just for me",
+  "nein, nei, nee, ne, nö, lieber nicht, eher nicht, besser nicht, nein danke, nicht für die familie, nur für mich",
+  "privat, nur privat, lieber privat, nicht teilen",
+  "no, nope, nah, no thanks, rather not, better not, not for the family, just for me, only for me",
+  "keep it private, don't share, dont share",
 );
 // "Do nothing", not a no to this one question: a family save is then not kept privately either.
 const CANCEL = phrases(
   "lass es, lass das, nicht, nicht speichern, bloss nicht, bloß nicht, auf keinen fall, auf gar keinen fall",
+  "lass es sein, lass bleiben, lass es bleiben, gar nicht, nichts speichern, mach nichts, mach das nicht, schon gut",
   "stopp, stop, abbrechen, vergiss es, lass gut sein",
-  "don't, dont, do not, don't save it, dont save it, cancel, never mind, nevermind, forget it",
+  "don't, dont, do not, don't save, dont save, don't save it, dont save it, cancel, never mind, nevermind, forget it",
+  "leave it, skip it, no need",
 );
 // Allowed next to a real phrase, but not an answer on their own.
 const POLITE = phrases("bitte, danke, please, thanks, thank you");
