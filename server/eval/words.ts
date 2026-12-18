@@ -28,3 +28,23 @@ export function usedFact(text: string, current: string[], old: string[]): Use {
   const before = hasWord(text.replace(REPLACED, " "), old);
   return now && before ? "both" : now ? "current" : before ? "old" : "neither";
 }
+
+const words = (list: string) => new RegExp(`(?<![\\p{L}\\p{N}])(${list})(?![\\p{L}\\p{N}])`, "giu");
+const GERMAN = words(
+  "ich|nicht|kein\\p{L}*|leider|habe|hat|ist|sind|wird|der|die|das|den|dem|und|du|dein\\p{L}*|eure?\\p{L}*|mir|wir|für|" +
+    "eine?\\p{L}*|nur|ohne|mit|bei|von|im|am|um|zu|bekommt|wohnt|heisst|heißt",
+);
+const ENGLISH = words(
+  "i|the|don['’]t|do|does|have|has|your|my|is|are|you|we|and|not|no|would|for|any|it|to|of|a|at|on|with|without|" +
+    "only|what|there|this|that|lives|eats",
+);
+
+/**
+ * The language of an answer, German or English; undefined when neither leads. With more words than the server's own
+ * `languageOf`, which must be sure: a short answer such as "Pelle eats only wet food" has none of its common words.
+ */
+export function language(text: string): "de" | "en" | undefined {
+  const german = text.match(GERMAN)?.length ?? 0;
+  const english = text.match(ENGLISH)?.length ?? 0;
+  return german > english ? "de" : english > german ? "en" : undefined;
+}

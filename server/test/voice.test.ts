@@ -1198,7 +1198,7 @@ test("in voice with web content, an approved update of a private memory does not
 test("the model is told when it is being heard: one fixed sentence in the system prompt, a marker in spoken messages", async () => {
   const { d, w, ready } = await open();
   worker.state.auto = true;
-  transcript(w, "Hallo");
+  transcript(w, "Wo ist der Schlüssel?");
   const { response } = await d.next("response.end");
   d.send({ type: "playback", response, playedMs: 1000, finished: true });
   await until(() => states(d).at(-1) === "listening");
@@ -1211,7 +1211,7 @@ test("the model is told when it is being heard: one fixed sentence in the system
   expect(warm?.messages[0]?.content).toBe(spokenTurn?.messages[0]?.content ?? "");
   expect(spokenTurn?.messages[0]?.content).toContain("Spoken through speech recognition");
   expect(spokenTurn?.messages[1]?.content).toBe(
-    "<context>\nCurrent time: Friday, 2027-01-15 09:00 (Europe/Berlin)\nSpoken through speech recognition\n</context>\n\nHallo",
+    "<context>\nCurrent time: Friday, 2027-01-15 09:00 (Europe/Berlin)\nSpoken through speech recognition\nThis message is in German: answer in German unless it asks for another language.\n</context>\n\nWo ist der Schlüssel?",
   );
   expect(typed?.messages.at(-1)?.content).not.toContain("Spoken");
   expect(typed?.messages.slice(0, 2)).toEqual(spokenTurn?.messages ?? []);

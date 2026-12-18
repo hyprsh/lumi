@@ -1862,6 +1862,12 @@ test("a write still running at the cancel is reported as possibly done, after a 
 // Memories in the context block and the memory tools. Names and texts are invented.
 
 const TIME_LINE = "Current time: Friday, 2027-01-15 09:00 (Europe/Berlin)";
+// After the time, for a message whose language the code could tell.
+const GERMAN_LINE = "This message is in German: answer in German unless it asks for another language.";
+const memoryLines = (text: unknown) =>
+  String(text)
+    .split("\n")
+    .filter((line) => line.startsWith("- #"));
 const remember = (userId: number, content: string, scope: "family" | "user" = "user", extra = {}) =>
   createMemory(db, userId, { scope, content, createdBy: "user", ...extra }, clock);
 /** Restarts the server, whose sweep embeds every memory, and waits for it. */
@@ -1884,6 +1890,7 @@ test("the context block lists the visible memories found for the message, and li
   const userMessageId = events[0]?.data.userMessageId;
   const expected = [
     TIME_LINE,
+    GERMAN_LINE,
     `- #${oma.id} [family] Oma Gerda hat am 3. März Geburtstag (tags: familie, oma; 2027-01-15)`,
     `- #${tee.id} [private] Anna schenkt Oma Gerda einen Schal (2027-01-15)`,
   ].join("\n");
@@ -1950,7 +1957,7 @@ test("a retry after a failure before any row followed rebuilds the block without
   expect(failed.at(-1)?.event).toBe("error");
   await turn(annaToken, { text: "Wo ist der Schlüssel?", clientMessageId: "nochmal" });
   expect(block(failed[0]?.data.userMessageId)).toBe(
-    `${TIME_LINE}\n- #${saved.id} [private] Der Schlüssel liegt im Blumentopf (2027-01-15)`,
+    `${TIME_LINE}\n${GERMAN_LINE}\n- #${saved.id} [private] Der Schlüssel liegt im Blumentopf (2027-01-15)`,
   );
   expect(links()).toEqual([{ message_id: failed[0]?.data.userMessageId, memory_id: saved.id }]);
 });
@@ -2482,7 +2489,7 @@ test("memories the user may not see change nothing in the context block or in se
     llm.script(callTools({ name: "search_memory", args: { query: "Fahrrad nächste Woche" } }), reply("Ok."));
     const before = llm.requests.length;
     const events = await turn(annaToken, { text: "Was ist nächste Woche mit dem Fahrrad?" });
-    const lines = String(block(events[0]?.data.userMessageId)).split("\n").slice(1);
+    const lines = memoryLines(block(events[0]?.data.userMessageId));
     return {
       lines,
       results: toolResults(before + 1)
@@ -2522,7 +2529,7 @@ test("a question about one tag gets up to 12 memories, in the context block and 
   await embedAll();
   const lines = async (text: string) => {
     const events = await turn(annaToken, { text });
-    return String(block(events[0]?.data.userMessageId)).split("\n").slice(1);
+    return memoryLines(block(events[0]?.data.userMessageId));
   };
   expect(await lines("Was weisst du über Pelle?")).toHaveLength(12);
   expect(await lines("Kannst du Pelle füttern?")).toHaveLength(8);
