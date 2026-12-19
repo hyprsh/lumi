@@ -164,17 +164,18 @@ struct VoiceSocketTests {
             ])
     }
 
-    @Test func aHandlerCalledTwiceCountsOnce() async throws {
-        try await VoiceSocket.first { handler in
-            handler(nil)
-            handler(URLError(.cancelled))
-        }
-        await #expect(throws: URLError.self) {
-            try await VoiceSocket.first { handler in
-                handler(URLError(.cancelled))
-                handler(nil)
-            }
-        }
+    // The Lumi server sends `ready` as soon as the socket is open.
+    @Test(.timeLimit(.minutes(1)))
+    func connectsWhenTheServerSpeaksFirst() async throws {
+        let server = try await EchoServer.start(greeting: #"{"type":"ready"}"#)
+        let socket = VoiceSocket(server: server.url, token: "device-token", sleep: { _ in })
+        var states = socket.events.makeAsyncIterator()
+        await socket.start()
+        #expect(await states.nextState() == .connecting)
+        #expect(await states.nextState() == .connected)
+        #expect(await states.nextFrame() == .text(#"{"type":"ready"}"#))
+        await socket.stop()
+        server.stop()
     }
 
     @Test func sendingWhileNotConnectedThrows() async {
@@ -192,11 +193,13 @@ final class EchoServer: Sendable {
     /// Connections accepted since the start.
     var connectionCount: Int { accepted.withLock { $0 } }
     private let seenAuthorizations: Authorizations
+    private let greeting: String?
 
     var url: URL { URL(string: "http://127.0.0.1:\(port.withLock { $0 })")! }
     var authorizations: [String] { seenAuthorizations.values.withLock { $0 } }
 
-    private init() throws {
+    private init(greeting: String?) throws {
+        self.greeting = greeting
         let options = NWProtocolWebSocket.Options()
         options.autoReplyPing = true
         let seen = Authorizations()
@@ -213,8 +216,9 @@ final class EchoServer: Sendable {
         seenAuthorizations = seen
     }
 
-    static func start() async throws -> EchoServer {
-        let server = try EchoServer()
+    /// `greeting` is sent on every connection as soon as it is open.
+    static func start(greeting: String? = nil) async throws -> EchoServer {
+        let server = try EchoServer(greeting: greeting)
         let ready = AsyncStream<UInt16?> { continuation in
             server.listener.stateUpdateHandler = { [listener = server.listener] state in
                 switch state {
@@ -235,6 +239,15 @@ final class EchoServer: Sendable {
     private func accept(_ connection: NWConnection) {
         accepted.withLock { $0 += 1 }
         connections.withLock { $0.append(connection) }
+        if let greeting {
+            connection.stateUpdateHandler = { state in
+                guard case .ready = state else { return }
+                let context = NWConnection.ContentContext(
+                    identifier: "greeting", metadata: [NWProtocolWebSocket.Metadata(opcode: .text)])
+                connection.send(
+                    content: Data(greeting.utf8), contentContext: context, isComplete: true, completion: .idempotent)
+            }
+        }
         connection.start(queue: .global())
         receive(on: connection)
     }

@@ -1,5 +1,4 @@
 import Foundation
-import Synchronization
 
 public enum VoiceSocketError: Error, Equatable, Sendable {
     case notConnected
@@ -89,9 +88,10 @@ public actor VoiceSocket: VoiceConnection {
         // The loop holds the socket only weakly between steps, so a socket nobody holds is freed and stops.
         loop = Task { [weak self, sleep] in
             while !Task.isCancelled {
-                guard let task = await self?.connect() else { return }
+                guard let (task, upgrade) = await self?.connect() else { return }
                 do {
-                    try await Self.ping(task)
+                    var opened = upgrade.opened.makeAsyncIterator()
+                    guard await opened.next() != nil else { throw VoiceSocketError.notConnected }
                     guard await self?.connected(task) != nil else { return task.cancel() }
                     while true {
                         let message = try await task.receive()
@@ -123,31 +123,14 @@ public actor VoiceSocket: VoiceConnection {
         finish(.closed)
     }
 
-    private func connect() -> URLSessionWebSocketTask {
+    private func connect() -> (URLSessionWebSocketTask, Upgrade) {
         sink.yield(.state(.connecting))
         let task = session.webSocketTask(with: request)
-        task.delegate = NoRedirects.shared
+        let upgrade = Upgrade()
+        task.delegate = upgrade
         self.task = task
         task.resume()
-        return task
-    }
-
-    /// A pong proves the upgrade succeeded.
-    private static func ping(_ task: URLSessionWebSocketTask) async throws {
-        try await first { task.sendPing(pongReceiveHandler: $0) }
-    }
-
-    /// Waits for the handler that `body` gets to be called. Only its first call counts: a crash report from an iPhone
-    /// shows the pong handler resuming the continuation a second time, which ends the app.
-    static func first(_ body: (@escaping @Sendable ((any Error)?) -> Void) -> Void) async throws {
-        let waiting = Mutex<CheckedContinuation<Void, any Error>?>(nil)
-        try await withCheckedThrowingContinuation { continuation in
-            waiting.withLock { $0 = continuation }
-            body { error in
-                guard let continuation = waiting.withLock({ $0.take() }) else { return }
-                if let error { continuation.resume(throwing: error) } else { continuation.resume() }
-            }
-        }
+        return (task, upgrade)
     }
 
     private func connected(_ task: URLSessionWebSocketTask) {
@@ -199,5 +182,35 @@ public actor VoiceSocket: VoiceConnection {
         task = nil
         sink.yield(.state(state))
         sink.finish()
+    }
+}
+
+/// Tells when the server accepted the upgrade: `opened` yields once then, and ends without it when the task failed.
+/// A ping would not do: URLSession hands out its pong only after every message that arrived before it was received,
+/// and the server sends `ready` first. Refuses redirects, as `NoRedirects` does.
+private final class Upgrade: NSObject, URLSessionWebSocketDelegate, Sendable {
+    let opened: AsyncStream<Void>
+    private let sink: AsyncStream<Void>.Continuation
+
+    override init() {
+        (opened, sink) = AsyncStream.makeStream()
+    }
+
+    func urlSession(
+        _ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?
+    ) {
+        sink.yield()
+        sink.finish()
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
+        sink.finish()
+    }
+
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest
+    ) async -> URLRequest? {
+        nil
     }
 }
