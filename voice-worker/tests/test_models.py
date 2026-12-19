@@ -133,50 +133,41 @@ SENTENCES = [
 ]
 
 
-def test_sentences_give_one_transcript_each(host: Host):
-    async def main():
-        async with session(host, lang="de") as ws:
-            waits = []
-            for lang, text in SENTENCES:
-                events, wait = await turns(ws, host.say(text, lang))
-                assert [e["type"] for e in events] == [
-                    "speech.started",
-                    "speech.sustained",
-                    "speech.stopped",
-                    "transcript",
-                ], events
-                (heard,) = transcripts(events)
-                assert len(words(heard) & words(text)) >= len(words(text)) // 2, (text, heard)
-                waits.append(wait)
-            report("end of speech to final transcript", waits)
-
-    asyncio.run(main())
+async def test_sentences_give_one_transcript_each(host: Host):
+    async with session(host, lang="de") as ws:
+        waits = []
+        for lang, text in SENTENCES:
+            events, wait = await turns(ws, host.say(text, lang))
+            assert [e["type"] for e in events] == [
+                "speech.started",
+                "speech.sustained",
+                "speech.stopped",
+                "transcript",
+            ], events
+            (heard,) = transcripts(events)
+            assert len(words(heard) & words(text)) >= len(words(text)) // 2, (text, heard)
+            waits.append(wait)
+        report("end of speech to final transcript", waits)
 
 
-def test_short_words_give_a_transcript(host: Host):
-    async def main():
-        async with session(host) as ws:
-            for voice in ("alba", "marius"):
-                for lang, text in (("de", "Ja."), ("de", "Stopp."), ("de", "Nein."), ("en", "Yes."), ("en", "Stop.")):
-                    events, _ = await turns(ws, host.say(text, lang, voice))
-                    assert len(transcripts(events)) == 1, (voice, text, events)
-
-    asyncio.run(main())
+async def test_short_words_give_a_transcript(host: Host):
+    async with session(host) as ws:
+        for voice in ("alba", "marius"):
+            for lang, text in (("de", "Ja."), ("de", "Stopp."), ("de", "Nein."), ("en", "Yes."), ("en", "Stop.")):
+                events, _ = await turns(ws, host.say(text, lang, voice))
+                assert len(transcripts(events)) == 1, (voice, text, events)
 
 
-def test_a_click_or_a_cough_starts_no_speech(host: Host):
+async def test_a_click_or_a_cough_starts_no_speech(host: Host):
     rng = np.random.default_rng(1)
     click = np.zeros(1600, np.float32)
     click[800:810] = 0.9
     cough = (rng.normal(0, 0.3, 4800) * np.exp(-np.arange(4800) / 16000 * 15)).astype(np.float32)
 
-    async def main():
-        async with session(host) as ws:
-            for sound in (click, cough):
-                events, _ = await turns(ws, sound)
-                assert events == []
-
-    asyncio.run(main())
+    async with session(host) as ws:
+        for sound in (click, cough):
+            events, _ = await turns(ws, sound)
+            assert events == []
 
 
 def with_pause(audio: np.ndarray, ms: int) -> np.ndarray:
@@ -187,24 +178,21 @@ def with_pause(audio: np.ndarray, ms: int) -> np.ndarray:
     return np.concatenate([audio[:cut], silence(ms), audio[cut:]])
 
 
-def test_pauses_inside_a_sentence(host: Host):
-    async def main():
-        async with session(host) as ws:
-            continued = 0
-            for lang, text in (
-                ("de", "Kannst du bitte das Licht in der Küche anmachen?"),
-                ("en", "Could you please turn on the light in the kitchen?"),
-            ):
-                audio = host.say(text, lang)
-                events, _ = await turns(ws, with_pause(audio, 800))  # longer than the 600 ms fallback
-                assert len(transcripts(events)) == 2, events
-                events, _ = await turns(ws, with_pause(audio, 400))  # Smart Turn decides
-                heard = words(" ".join(transcripts(events)))
-                assert len(heard & words(text)) >= len(words(text)) // 2, events
-                continued += len(transcripts(events)) == 1
-            print(f"\nSmart Turn let the utterance continue after a 400 ms pause: {continued} of 2")
-
-    asyncio.run(main())
+async def test_pauses_inside_a_sentence(host: Host):
+    async with session(host) as ws:
+        continued = 0
+        for lang, text in (
+            ("de", "Kannst du bitte das Licht in der Küche anmachen?"),
+            ("en", "Could you please turn on the light in the kitchen?"),
+        ):
+            audio = host.say(text, lang)
+            events, _ = await turns(ws, with_pause(audio, 800))  # longer than the 600 ms fallback
+            assert len(transcripts(events)) == 2, events
+            events, _ = await turns(ws, with_pause(audio, 400))  # Smart Turn decides
+            heard = words(" ".join(transcripts(events)))
+            assert len(heard & words(text)) >= len(words(text)) // 2, events
+            continued += len(transcripts(events)) == 1
+        print(f"\nSmart Turn let the utterance continue after a 400 ms pause: {continued} of 2")
 
 
 SPOKEN = {
@@ -221,92 +209,80 @@ async def speak(ws: ClientConnection, response: int, lang: str, segments: int = 
     await ws.send(json.dumps({"type": "speak.end", "response": response}))
 
 
-def test_speech_streams_first_audio_quickly_and_faster_than_real_time(host: Host):
-    async def main():
-        async with session(host) as ws:
-            for lang in ("de", "en"):
-                firsts, speeds = [], []
-                for response in range(5):
-                    sent = time.perf_counter()
-                    await speak(ws, response, lang)
-                    frame = await receive(ws)
-                    firsts.append(1000 * (time.perf_counter() - sent))
-                    assert struct.unpack("<I", frame[:4])[0] == response
-                    while isinstance(message := await receive(ws), bytes):
-                        pass
-                    assert message["type"] == "segment.done"
-                    speeds.append(message["durationMs"] / 1000 / (time.perf_counter() - sent))
-                    assert await receive(ws) == {"type": "speak.done", "response": response}
-                report(f"TTS first audio {lang}", firsts)
-                print(f"TTS speed {lang}: median {statistics.median(speeds):.1f}x real time")
-                assert statistics.median(firsts) < 200
-                assert min(speeds) > 1.5
-
-    asyncio.run(main())
-
-
-def test_cancel_silences_the_response_and_frees_the_tts(host: Host):
-    async def main():
-        async with session(host) as ws:
-            silences, next_first = [], []
-            for i in range(5):
-                await speak(ws, 2 * i, "de", segments=3)
-                await receive(ws)  # first audio
-                cancelled = time.perf_counter()
-                await ws.send(json.dumps({"type": "cancel", "response": 2 * i}))
-                await speak(ws, 2 * i + 1, "en")
-                last_old = cancelled
-                while True:
-                    message = await receive(ws)
-                    if isinstance(message, bytes) and struct.unpack("<I", message[:4])[0] == 2 * i:
-                        last_old = time.perf_counter()
-                        continue
-                    assert isinstance(message, bytes), message  # nothing else of the cancelled response
-                    assert struct.unpack("<I", message[:4])[0] == 2 * i + 1
-                    next_first.append(1000 * (time.perf_counter() - cancelled))
-                    break
-                silences.append(1000 * (last_old - cancelled))
-                while (await receive(ws)) != {"type": "speak.done", "response": 2 * i + 1}:
+async def test_speech_streams_first_audio_quickly_and_faster_than_real_time(host: Host):
+    async with session(host) as ws:
+        for lang in ("de", "en"):
+            firsts, speeds = [], []
+            for response in range(5):
+                sent = time.perf_counter()
+                await speak(ws, response, lang)
+                frame = await receive(ws)
+                firsts.append(1000 * (time.perf_counter() - sent))
+                assert struct.unpack("<I", frame[:4])[0] == response
+                while isinstance(message := await receive(ws), bytes):
                     pass
-            report("cancel to the last frame of the cancelled response", silences)
-            report("cancel to the first frame of the next response", next_first)
-            assert max(next_first) < 500
-
-    asyncio.run(main())
-
-
-def test_speech_is_detected_while_audio_is_synthesised(host: Host):
-    async def main():
-        async with session(host) as ws:
-            tries = 0
-            for i, (lang, text) in enumerate(SENTENCES[:4]):
-                utterance = np.concatenate([silence(300), host.say(text, lang), silence(1500)])
-                await speak(ws, 100 + i, "de", segments=8)
-                sender = asyncio.create_task(stream(ws, utterance))
-                seen, audio_after_transcript = [], 0
-                while (message := await receive(ws)) != {"type": "speak.done", "response": 100 + i}:
-                    if isinstance(message, bytes):
-                        audio_after_transcript += "transcript" in seen
-                    elif message["type"] != "segment.done":
-                        seen.append(message["type"])
-                await sender
-                assert seen[:4] == ["speech.started", "speech.sustained", "speech.stopped", "transcript"], seen
-                tries += audio_after_transcript > 0  # TTS was still running when the turn was reported
-            print(f"\nspeech reported while TTS ran: {tries} of 4 tries")
-            assert tries == 4
-
-    asyncio.run(main())
+                assert message["type"] == "segment.done"
+                speeds.append(message["durationMs"] / 1000 / (time.perf_counter() - sent))
+                assert await receive(ws) == {"type": "speak.done", "response": response}
+            report(f"TTS first audio {lang}", firsts)
+            print(f"TTS speed {lang}: median {statistics.median(speeds):.1f}x real time")
+            assert statistics.median(firsts) < 200
+            assert min(speeds) > 1.5
 
 
-def test_two_sessions_listen_at_the_same_time(host: Host):
-    async def main():
-        async with session(host, lang="de") as one, session(host, lang="en") as two:
-            (lang_one, text_one), (lang_two, text_two) = SENTENCES[0], SENTENCES[3]
-            (events_one, _), (events_two, _) = await asyncio.gather(
-                turns(one, host.say(text_one, lang_one)), turns(two, host.say(text_two, lang_two, voice="alba"))
-            )
-            assert words(transcripts(events_one)[0]) & words(text_one)
-            assert words(transcripts(events_two)[0]) & words(text_two)
-            assert not words(transcripts(events_one)[0]) & {"remind", "bins"}
+async def test_cancel_silences_the_response_and_frees_the_tts(host: Host):
+    async with session(host) as ws:
+        silences, next_first = [], []
+        for i in range(5):
+            await speak(ws, 2 * i, "de", segments=3)
+            await receive(ws)  # first audio
+            cancelled = time.perf_counter()
+            await ws.send(json.dumps({"type": "cancel", "response": 2 * i}))
+            await speak(ws, 2 * i + 1, "en")
+            last_old = cancelled
+            while True:
+                message = await receive(ws)
+                if isinstance(message, bytes) and struct.unpack("<I", message[:4])[0] == 2 * i:
+                    last_old = time.perf_counter()
+                    continue
+                assert isinstance(message, bytes), message  # nothing else of the cancelled response
+                assert struct.unpack("<I", message[:4])[0] == 2 * i + 1
+                next_first.append(1000 * (time.perf_counter() - cancelled))
+                break
+            silences.append(1000 * (last_old - cancelled))
+            while (await receive(ws)) != {"type": "speak.done", "response": 2 * i + 1}:
+                pass
+        report("cancel to the last frame of the cancelled response", silences)
+        report("cancel to the first frame of the next response", next_first)
+        assert max(next_first) < 500
 
-    asyncio.run(main())
+
+async def test_speech_is_detected_while_audio_is_synthesised(host: Host):
+    async with session(host) as ws:
+        tries = 0
+        for i, (lang, text) in enumerate(SENTENCES[:4]):
+            utterance = np.concatenate([silence(300), host.say(text, lang), silence(1500)])
+            await speak(ws, 100 + i, "de", segments=8)
+            sender = asyncio.create_task(stream(ws, utterance))
+            seen, audio_after_transcript = [], 0
+            while (message := await receive(ws)) != {"type": "speak.done", "response": 100 + i}:
+                if isinstance(message, bytes):
+                    audio_after_transcript += "transcript" in seen
+                elif message["type"] != "segment.done":
+                    seen.append(message["type"])
+            await sender
+            assert seen[:4] == ["speech.started", "speech.sustained", "speech.stopped", "transcript"], seen
+            tries += audio_after_transcript > 0  # TTS was still running when the turn was reported
+        print(f"\nspeech reported while TTS ran: {tries} of 4 tries")
+        assert tries == 4
+
+
+async def test_two_sessions_listen_at_the_same_time(host: Host):
+    async with session(host, lang="de") as one, session(host, lang="en") as two:
+        (lang_one, text_one), (lang_two, text_two) = SENTENCES[0], SENTENCES[3]
+        (events_one, _), (events_two, _) = await asyncio.gather(
+            turns(one, host.say(text_one, lang_one)), turns(two, host.say(text_two, lang_two, voice="alba"))
+        )
+        assert words(transcripts(events_one)[0]) & words(text_one)
+        assert words(transcripts(events_two)[0]) & words(text_two)
+        assert not words(transcripts(events_one)[0]) & {"remind", "bins"}
