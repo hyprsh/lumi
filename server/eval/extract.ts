@@ -11,6 +11,7 @@ import { embed } from "../src/embed.ts";
 import { createExtractor } from "../src/extract.ts";
 import { createMemories } from "../src/memory.ts";
 import { appendMessage, createConversation, createMemory, createUser, setEmbedding } from "../src/store.ts";
+import { modelConfig } from "../src/model-config.ts";
 import { addCounts, countTags, countTranslated, describeCount, emptyCount, tagLanguage } from "./tags.ts";
 import { wordProblems } from "./words.ts";
 
@@ -28,12 +29,8 @@ type Case = {
 type EvalSet = { users: string[]; cases: Case[] };
 type Row = { id: number; scope: string; content: string; sensitive: number; createdBy: string };
 
-const model = process.env.LUMI_LLM_MODEL;
-if (!model) throw new Error("LUMI_LLM_MODEL is not set");
-const llm = { url: process.env.LUMI_LLM_URL ?? "http://127.0.0.1:8081/v1", model };
-const embedModel = process.env.LUMI_EMBED_MODEL;
-if (!embedModel) throw new Error("LUMI_EMBED_MODEL is not set");
-const embedConfig = { url: process.env.LUMI_EMBED_URL ?? "http://127.0.0.1:8082/v1", model: embedModel };
+const llm = modelConfig("LLM");
+const embedConfig = modelConfig("EMBED");
 const set = (await Bun.file(new URL("extract.json", import.meta.url)).json()) as EvalSet;
 
 const allowed = (count: Count, n: number) => (Array.isArray(count) ? count.includes(n) : count === n);
@@ -64,7 +61,7 @@ for (const item of set.cases) {
       "document",
     );
     for (const [i, memory] of existing.entries()) {
-      setEmbedding(db, memory.id, memory.content, embedModel, vectors[i] as Float32Array);
+      setEmbedding(db, memory.id, memory.content, embedConfig.model, vectors[i] as Float32Array);
     }
   }
   const owner = userId(item.user);
@@ -150,7 +147,7 @@ for (const item of set.cases) {
   }
   if (count.wrong.length > 0) console.log(`       wrong tag language (${language}): ${count.wrong.join(", ")}`);
 }
-console.log(`model ${model}: ${passed}/${set.cases.length} cases as expected`);
+console.log(`model ${llm.model}: ${passed}/${set.cases.length} cases as expected`);
 console.log(`added memories not in the user's language: ${translated} of ${written}`);
 for (const language of ["German", "English"] as const) {
   console.log(`${language} locales, ${describeCount(tagCounts[language])}`);

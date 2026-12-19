@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { afterAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { sse as readSse } from "../eval/chat-client.ts";
 import { openDatabase } from "../src/db.ts";
 import type { Options } from "../src/routes.ts";
 import { startServer } from "../src/server.ts";
@@ -114,38 +115,7 @@ type Data = {
 };
 type Event = { event: string; data: Partial<Data> };
 
-/** Reads an SSE response event by event. Comments come as `{ event: "comment" }`. */
-function sse(response: Response) {
-  if (!response.body) throw new Error("no body");
-  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-  let buffer = "";
-  const next = async (): Promise<Event | undefined> => {
-    for (;;) {
-      const end = buffer.indexOf("\n\n");
-      if (end >= 0) {
-        const block = buffer.slice(0, end);
-        buffer = buffer.slice(end + 2);
-        if (block.startsWith(":")) return { event: "comment", data: { text: block.slice(1).trim() } };
-        const event = /^event: (.*)$/m.exec(block)?.[1] ?? "";
-        return { event, data: JSON.parse(/^data: (.*)$/m.exec(block)?.[1] ?? "null") as Data };
-      }
-      const { value, done } = await reader.read();
-      if (done) return undefined;
-      buffer += value;
-    }
-  };
-  /** The remaining events without comments, until the stream ends. */
-  const rest = async () => {
-    const events: Event[] = [];
-    for (let event = await next(); event; event = await next()) if (event.event !== "comment") events.push(event);
-    return events;
-  };
-  const until = async (name: string) => {
-    for (let event = await next(); event; event = await next()) if (event.event === name) return event;
-    throw new Error(`stream ended before ${name}`);
-  };
-  return { next, rest, until, cancel: () => reader.cancel() };
-}
+const sse = readSse<Partial<Data>>;
 
 type ChatBody = { conversationId?: number; clientMessageId?: string; text: string; thinking?: boolean };
 let messageCounter = 0;

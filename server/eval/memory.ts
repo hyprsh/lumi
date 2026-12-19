@@ -8,11 +8,11 @@
 import { openDatabase } from "../src/db.ts";
 import { embed } from "../src/embed.ts";
 import { ABOUT_LIMIT, BEST_MARGIN, MIN_SIMILARITY, searchMemoriesHybrid } from "../src/memory.ts";
+import { modelConfig } from "../src/model-config.ts";
 import { ASKED_AT, TIME_ZONE, loadMemorySet, readMemorySet } from "./memory-set.ts";
 
-const model = process.env.LUMI_EMBED_MODEL;
-if (!model) throw new Error("LUMI_EMBED_MODEL is not set");
-const config = { url: process.env.LUMI_EMBED_URL ?? "http://127.0.0.1:8082/v1", model, timeoutMs: 60_000 };
+const { model, url } = modelConfig("EMBED");
+const config = { url, model, timeoutMs: 60_000 };
 const set = await readMemorySet();
 
 const db = openDatabase(":memory:");

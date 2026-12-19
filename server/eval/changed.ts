@@ -7,19 +7,13 @@
 import { createPairingCode, pairDevice } from "../src/auth.ts";
 import { openDatabase } from "../src/db.ts";
 import { startServer } from "../src/server.ts";
+import { modelConfig } from "../src/model-config.ts";
 import { ASKED_AT, loadMemorySet, readMemorySet } from "./memory-set.ts";
 import { usedFact, type Use } from "./words.ts";
+import { chatPost, sse } from "./chat-client.ts";
 
-const model = process.env.LUMI_LLM_MODEL;
-if (!model) throw new Error("LUMI_LLM_MODEL is not set");
-const llm = { url: process.env.LUMI_LLM_URL ?? "http://127.0.0.1:8081/v1", model };
-const embedModel = process.env.LUMI_EMBED_MODEL;
-if (!embedModel) throw new Error("LUMI_EMBED_MODEL is not set");
-const embedConfig = {
-  url: process.env.LUMI_EMBED_URL ?? "http://127.0.0.1:8082/v1",
-  model: embedModel,
-  timeoutMs: 60_000,
-};
+const llm = modelConfig("LLM");
+const embedConfig = { ...modelConfig("EMBED"), timeoutMs: 60_000 };
 const set = await readMemorySet();
 const questions = set.context.filter((question) => question.kind === "changed");
 const runs = Number(process.argv[2] ?? 3);
@@ -45,27 +39,16 @@ for (let run = 1; run <= runs; run++) {
         token = paired.token;
         tokens.set(question.user, token);
       }
-      const post = (path: string, json: unknown) =>
-        fetch(new URL(path, server.url), {
-          method: "POST",
-          headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-          body: JSON.stringify(json),
-        });
+      const post = chatPost(server.url, token);
       const response = await post("/api/chat", { clientMessageId: crypto.randomUUID(), text: question.query });
       if (!response.ok || !response.body) throw new Error(`chat failed: ${response.status}`);
       let text = "";
-      let buffer = "";
-      for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
-        buffer += chunk;
-        for (let end = buffer.indexOf("\n\n"); end >= 0; end = buffer.indexOf("\n\n")) {
-          const block = buffer.slice(0, end);
-          buffer = buffer.slice(end + 2);
-          const event = /^event: (.*)$/m.exec(block)?.[1];
-          const data = JSON.parse(/^data: (.*)$/m.exec(block)?.[1] ?? "null") as Record<string, string> | null;
-          if (event === "delta" && data) text += data.text;
-          if (event === "confirm" && data) await post(`/api/confirmations/${data.confirmationId}`, { approve: false });
-          if (event === "error") throw new Error(`chat failed: ${data?.code}`);
-        }
+      const stream = sse<Record<string, string> | null>(response);
+      for (let frame = await stream.next(); frame; frame = await stream.next()) {
+        const { event, data } = frame;
+        if (event === "delta" && data) text += data.text;
+        if (event === "confirm" && data) await post(`/api/confirmations/${data.confirmationId}`, { approve: false });
+        if (event === "error") throw new Error(`chat failed: ${data?.code}`);
       }
       const use = usedFact(text, question.current, question.old);
       totals[use]++;
@@ -77,7 +60,7 @@ for (let run = 1; run <= runs; run++) {
   }
 }
 const answers = runs * questions.length;
-print(`\nmodel ${model}, ${runs} runs`);
+print(`\nmodel ${llm.model}, ${runs} runs`);
 print(
   `${answers} answers: ${totals.current} current, ${totals.both} both, ${totals.old} old, ${totals.neither} neither`,
 );

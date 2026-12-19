@@ -1,15 +1,12 @@
 import { defaultLocale } from "./auth.ts";
 import { openDatabase } from "./db.ts";
 import { chatCheck, createHealth, embedCheck, voiceCheck } from "./health.ts";
+import { modelConfig } from "./model-config.ts";
 import { startServer } from "./server.ts";
 import { brave, searxng } from "./web-search.ts";
 
-const model = process.env.LUMI_LLM_MODEL;
-if (!model) throw new Error("LUMI_LLM_MODEL is not set");
-const llm = { url: process.env.LUMI_LLM_URL ?? "http://127.0.0.1:8081/v1", model };
-const embedModel = process.env.LUMI_EMBED_MODEL;
-if (!embedModel) throw new Error("LUMI_EMBED_MODEL is not set");
-const embed = { url: process.env.LUMI_EMBED_URL ?? "http://127.0.0.1:8082/v1", model: embedModel };
+const llm = modelConfig("LLM");
+const embed = modelConfig("EMBED");
 
 const db = openDatabase(process.env.LUMI_DB ?? "lumi.sqlite");
 const autoFamily = process.env.LUMI_AUTO_FAMILY === "1";

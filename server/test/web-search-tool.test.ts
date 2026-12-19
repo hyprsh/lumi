@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { afterAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { sse } from "../eval/chat-client.ts";
 import { z } from "zod";
 import { openDatabase } from "../src/db.ts";
 import type { Options } from "../src/routes.ts";
@@ -79,38 +80,6 @@ afterAll(async () => {
 });
 
 type Event = { event: string; data: Record<string, unknown> };
-function sse(response: Response) {
-  if (!response.body) throw new Error("no body");
-  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-  let buffer = "";
-  const next = async (): Promise<Event | undefined> => {
-    for (;;) {
-      const end = buffer.indexOf("\n\n");
-      if (end >= 0) {
-        const block = buffer.slice(0, end);
-        buffer = buffer.slice(end + 2);
-        if (block.startsWith(":")) continue;
-        return {
-          event: /^event: (.*)$/m.exec(block)?.[1] ?? "",
-          data: JSON.parse(/^data: (.*)$/m.exec(block)?.[1] ?? "null") as Record<string, unknown>,
-        };
-      }
-      const { value, done } = await reader.read();
-      if (done) return undefined;
-      buffer += value;
-    }
-  };
-  const rest = async () => {
-    const events: Event[] = [];
-    for (let event = await next(); event; event = await next()) events.push(event);
-    return events;
-  };
-  const until = async (name: string) => {
-    for (let event = await next(); event; event = await next()) if (event.event === name) return event;
-    throw new Error(`stream ended before ${name}`);
-  };
-  return { next, rest, until };
-}
 const post = (path: string, json: unknown) =>
   fetch(new URL(path, server.url), {
     method: "POST",
@@ -297,6 +266,7 @@ async function turn(text: string, approve?: boolean, conversationId?: number) {
   const stream = sse(await chat(text, conversationId));
   const events: Event[] = [];
   for (let event = await stream.next(); event; event = await stream.next()) {
+    if (event.event === "comment") continue;
     events.push(event);
     if (event.event === "confirm" && approve !== undefined) {
       expect(asked).toEqual([]);
