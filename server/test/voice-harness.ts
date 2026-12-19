@@ -100,11 +100,17 @@ export function device(token: string, query = "", headers: Record<string, string
   return result;
 }
 
-/** A device whose session is ready, with its worker session. */
+/**
+ * A device whose session is ready, with its worker session. The session's cache warm-up has reached the model by
+ * then: arriving later, it would take the first answer a test scripts.
+ */
 export async function open(token = annaToken, query = "") {
+  const { requests } = llm;
+  const before = requests.length;
   const d = device(token, query);
   const ready = await d.next("ready");
   await d.next("state");
+  await until(() => requests.slice(before).some((request) => request.max_tokens === 1), "the warm-up");
   return { d, w: worker.last(), ready };
 }
 
