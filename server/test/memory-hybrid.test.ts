@@ -1,5 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { BEST_MARGIN, MIN_SIMILARITY, questionOf, searchMemoriesHybrid } from "../src/memory.ts";
+import {
+  BEST_MARGIN,
+  MAX_PARTS,
+  MIN_SIMILARITY,
+  PARTS_FROM,
+  questionOf,
+  questionParts,
+  searchMemoriesHybrid,
+} from "../src/memory.ts";
 import { createMemory, setEmbedding, visibleEmbeddings } from "../src/store.ts";
 import { db, anna, ben, memory, ids, setupMemory } from "./memory-harness.ts";
 
@@ -104,6 +112,85 @@ describe("hybrid search", () => {
     expect(ids(searchMemoriesHybrid(db, anna, "drei", query(unit(1, 0, 0))))).toContain(far.id);
   });
 
+  test("a question's parts are its content words and pairs of neighbouring ones, at most 8; one word has none", () => {
+    expect(questionParts("Wir fahren weg, was ist mit Pelle und den Pflanzen?")).toEqual([
+      "fahren",
+      "weg",
+      "Pelle",
+      "Pflanzen",
+      "fahren weg",
+      "weg Pelle",
+      "Pelle Pflanzen",
+    ]);
+    expect(questionParts("Was ist 17 mal 23?")).toEqual([]);
+    expect(questionParts("Was ist das?")).toEqual([]);
+    expect(questionParts("Wo ist die Pizza?")).toEqual([]);
+    expect(questionParts("Pizza Pizza Pizza")).toEqual([]);
+    const long = questionParts(Array.from({ length: 200 }, (_, i) => `Wort${i}`).join(" "));
+    expect(long).toHaveLength(MAX_PARTS);
+    expect(MAX_PARTS).toBe(8);
+  });
+
+  test("each part of a question finds its own best memory when the whole sentence finds only one", () => {
+    const pizza = withVector(anna, "Freitags gibt es Pizza", unit(1, 0, 0));
+    const plants = withVector(anna, "Herr Ohlsen gießt", unit(0, 1, 0));
+    withVector(anna, "Das Fahrrad ist blau", unit(0, 0, 1));
+    // The whole sentence scores 0.89 with the first and 0.45 with the second.
+    const whole = unit(1, 0.5, 0);
+    expect(ids(searchMemoriesHybrid(db, anna, "xyz abc", query(whole), 8))).toEqual([pizza.id]);
+    const parts = [unit(1, 0, 0), unit(0, 1, 0)];
+    expect(ids(searchMemoriesHybrid(db, anna, "xyz abc", { ...query(whole), parts }, 8))).toEqual([
+      pizza.id,
+      plants.id,
+    ]);
+  });
+
+  test("parts change nothing when their best memories are listed or too weak", () => {
+    const cos = (target: number) => unit(target, Math.sqrt(1 - target * target), 0);
+    const keyword = memory(anna, "Gartenplan für den Sommer");
+    const best = withVector(anna, "eins", cos(0.8));
+    const close = withVector(anna, "zwei", cos(0.78));
+    const weak = withVector(anna, "drei", unit(0, 0, 1));
+    const before = ids(searchMemoriesHybrid(db, anna, "Gartenplan", query(unit(1, 0, 0)), 8));
+    expect(before.toSorted()).toEqual([keyword.id, best.id, close.id].toSorted());
+    // A single topic: the parts' best memories are listed already, so the list and its order stay.
+    const same = { ...query(unit(1, 0, 0)), parts: [unit(1, 0, 0), cos(0.8)] };
+    expect(ids(searchMemoriesHybrid(db, anna, "Gartenplan", same, 8))).toEqual(before);
+    // A part's best memory below the whole sentence's own bar (0.80 - 0.05) is left out.
+    const tilted = unit(0.74, 0, Math.sqrt(1 - 0.74 * 0.74));
+    expect(ids(searchMemoriesHybrid(db, anna, "Gartenplan", { ...query(unit(1, 0, 0)), parts: [tilted] }, 8))).toEqual(
+      before,
+    );
+    const parts = [tilted, unit(0, 0, 1)];
+    expect(ids(searchMemoriesHybrid(db, anna, "Gartenplan", { ...query(unit(1, 0, 0)), parts }, 8))).toEqual([
+      ...before,
+      weak.id,
+    ]);
+  });
+
+  test("parts are ignored when the whole sentence's best memory scores under PARTS_FROM", () => {
+    expect(PARTS_FROM).toBe(0.7);
+    withVector(anna, "eins", unit(1, 0, 0));
+    const other = withVector(anna, "zwei", unit(0, 1, 0));
+    const scoring = (best: number) => ({ ...query(unit(best, 0, Math.sqrt(1 - best * best))), parts: [unit(0, 1, 0)] });
+    expect(ids(searchMemoriesHybrid(db, anna, "xyz", scoring(PARTS_FROM - 0.01), 8))).not.toContain(other.id);
+    expect(ids(searchMemoriesHybrid(db, anna, "xyz", scoring(PARTS_FROM + 0.01), 8))).toContain(other.id);
+  });
+
+  test("parts take at most half of the places, from the end of the list", () => {
+    const axis = (n: number) => unit(...[0, 1, 2, 3, 4, 5].map((i) => (i === n ? 1 : 0)));
+    for (let i = 0; i < 4; i++) memory(anna, `Gartenplan ${i}`);
+    withVector(anna, "eins", axis(0));
+    const topics = [1, 2, 3].map((n) => withVector(anna, `Thema ${n}`, axis(n)).id);
+    const before = ids(searchMemoriesHybrid(db, anna, "Gartenplan", query(axis(0)), 4));
+    expect(before).toHaveLength(4);
+    const parts = [axis(1), axis(2), axis(3)];
+    expect(ids(searchMemoriesHybrid(db, anna, "Gartenplan", { ...query(axis(0)), parts }, 4))).toEqual([
+      ...before.slice(0, 2),
+      ...topics.slice(0, 2),
+    ]);
+  });
+
   test("the limit, and no results", () => {
     for (let i = 0; i < 12; i++) withVector(anna, `Notiz ${i}`, unit(1, i / 100, 0));
     expect(searchMemoriesHybrid(db, anna, "Notiz", query(unit(1, 0, 0)))).toHaveLength(10);
@@ -140,7 +227,7 @@ describe("hybrid search", () => {
     expect(ids(searchMemoriesHybrid(db, anna, "xyz", query(unit(1, 0, 0))))).toEqual([secret.id]);
   });
 
-  test("10,000 visible memories are searched fast (budget 30 ms on the host, 150 ms here)", () => {
+  test("10,000 visible memories are searched fast, also with 8 parts (budget 30 ms on the host, 150 ms here)", () => {
     const dimensions = 768;
     const random = () => {
       const vector = new Float32Array(dimensions);
@@ -153,22 +240,26 @@ describe("hybrid search", () => {
        VALUES (?, ?, ?, ?, 'embed-a', 'user', ?)`,
     );
     const words = ["Kuchen", "Schule", "Arzt", "Urlaub", "Garten", "Fahrrad", "Oma", "Katze", "Hund", "Auto"];
+    const stored = random();
     db.transaction(() => {
       for (let i = 0; i < 10_000; i++) {
         const scope = i % 2 === 0 ? "family" : "user";
         const content = `${words[i % 10]} Notiz ${i} ${words[(i * 7) % 10]}`;
-        insert.run(scope, anna, content, new Uint8Array(random().buffer), i);
+        insert.run(scope, anna, content, new Uint8Array((i === 0 ? stored : random()).buffer), i);
       }
     })();
-    const times: number[] = [];
-    for (let i = 0; i < 7; i++) {
-      const vector = random();
-      const started = performance.now();
-      searchMemoriesHybrid(db, anna, "Kuchen im Garten", query(vector));
-      times.push(performance.now() - started);
+    // With parts the sentence equals a stored memory, so its best clears PARTS_FROM and every part is searched.
+    for (const parts of [0, MAX_PARTS]) {
+      const times: number[] = [];
+      for (let i = 0; i < 7; i++) {
+        const vector = parts > 0 ? { ...query(stored), parts: Array.from({ length: parts }, random) } : query(random());
+        const started = performance.now();
+        searchMemoriesHybrid(db, anna, "Kuchen im Garten", vector);
+        times.push(performance.now() - started);
+      }
+      const median = times.sort((a, b) => a - b)[3] as number;
+      console.log(`hybrid search over 10,000 memories, ${parts} parts: median ${median.toFixed(1)} ms`);
+      expect(median).toBeLessThan(150);
     }
-    const median = times.sort((a, b) => a - b)[3] as number;
-    console.log(`hybrid search over 10,000 memories: median ${median.toFixed(1)} ms`);
-    expect(median).toBeLessThan(150);
   });
 });

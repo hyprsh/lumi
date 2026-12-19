@@ -5,6 +5,9 @@ const stopWords = new Set(
   ).split(" "),
 );
 
+/** A German or English stop word, which a sentence's keyword search and its parts (`questionParts`) leave out. */
+export const isStopWord = (word: string) => stopWords.has(word.toLowerCase());
+
 /** Lower-case with ä→ae, ö→oe, ü→ue, ß→ss. Must match the SQL in the FTS triggers. */
 export function normalize(text: string): string {
   return text.toLowerCase().replaceAll("ä", "ae").replaceAll("ö", "oe").replaceAll("ü", "ue").replaceAll("ß", "ss");
@@ -27,7 +30,7 @@ export function buildSearchQuery(input: string): SearchQuery {
   let words = tokens.filter((word) => [...word].length >= 3);
   // Without a searchable word, fall back to LIKE for short input only: SQLite rejects very long patterns.
   if (tokens.length > 0 && words.length === 0) return text.length <= 100 ? like() : { kind: "none" };
-  if (sentence) words = words.filter((word) => !stopWords.has(word.toLowerCase()));
+  if (sentence) words = words.filter((word) => !isStopWord(word));
   if (words.length === 0) return { kind: "none" };
   // Each word is searched as typed (the tokenizer drops diacritics) and in normalized form (fuer → für).
   const terms = new Set(words.flatMap((word) => [word, normalize(word)]));

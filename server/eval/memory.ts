@@ -4,10 +4,18 @@
 // Then the `context` questions, asked as a family member would: per kind, how many have every needed memory among the
 // 8 that a chat turn puts into the context block (12 for a question about one tag, none for a greeting, thanks or
 // goodbye alone), and none that must be absent. A kind passes at 90%. Every search gets the time leg and the
-// asked-about tag, as in a chat turn, asked on the day the set states.
+// asked-about tag, as in a chat turn, asked on the day the set states; the context questions also search with their
+// parts (`questionParts`), as the chat turn does.
 import { openDatabase } from "../src/db.ts";
 import { embed } from "../src/embed.ts";
-import { ABOUT_LIMIT, BEST_MARGIN, MIN_SIMILARITY, isSmallTalk, searchMemoriesHybrid } from "../src/memory.ts";
+import {
+  ABOUT_LIMIT,
+  BEST_MARGIN,
+  MIN_SIMILARITY,
+  isSmallTalk,
+  questionParts,
+  searchMemoriesHybrid,
+} from "../src/memory.ts";
 import { modelConfig } from "../src/model-config.ts";
 import { ASKED_AT, TIME_ZONE, loadMemorySet, readMemorySet } from "./memory-set.ts";
 
@@ -59,11 +67,15 @@ const CONTEXT = 8;
 const PASS = 0.9;
 const kinds = new Map<string, { asked: number; right: number; needed: number; found: number; lines: string[] }>();
 for (const question of set.context) {
-  const [vector] = await embed(config, [question.query], "query");
-  // As in a chat turn, a greeting, thanks or goodbye alone gets no memories.
+  // As in a chat turn: the sentence and its parts in two requests, and a greeting, thanks or goodbye alone gets nothing.
+  const partTexts = questionParts(question.query);
+  const [[vector], parts] = await Promise.all([
+    embed(config, [question.query], "query"),
+    partTexts.length > 0 ? embed(config, partTexts, "query") : [],
+  ]);
   const found = isSmallTalk(question.query)
     ? []
-    : searchMemoriesHybrid(db, userId(question.user), question.query, vector && { model, vector }, CONTEXT, {
+    : searchMemoriesHybrid(db, userId(question.user), question.query, vector && { model, vector, parts }, CONTEXT, {
         time: asked,
         tags: true,
       }).map((memory) => names.get(memory.id) ?? "?");

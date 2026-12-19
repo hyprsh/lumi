@@ -1860,7 +1860,9 @@ test("the context block lists the visible memories found for the message, and li
     { message_id: userMessageId, memory_id: oma.id },
     { message_id: userMessageId, memory_id: tee.id },
   ]);
-  expect(embedder.requests.at(-1)?.input).toEqual(["task: search result | query: Wann hat Oma Gerda Geburtstag?"]);
+  expect(embedder.requests.map((r) => r.input)).toContainEqual([
+    "task: search result | query: Wann hat Oma Gerda Geburtstag?",
+  ]);
   expect(llm.requests[0]?.messages[0]?.content).toContain("never mention the ids");
 });
 
@@ -2532,6 +2534,28 @@ test("a greeting or thanks alone gets no memories and no query embedding; a gree
   expect(memoryLines(block(events[0]?.data.userMessageId))[0]).toStartWith(`- #${oma.id} `);
 });
 
+test("a question's parts go in a second embedding request, at most 8; a question of stop words sends one", async () => {
+  remember(anna, "Oma Gerda hat am 3. März Geburtstag", "family");
+  await embedAll();
+  const sent = async (text: string) => {
+    const before = embedder.requests.length;
+    await turn(annaToken, { text });
+    return embedder.requests
+      .slice(before)
+      .map((r) => r.input.map((input) => input.replace(/^task: search result \| query: /, "")));
+  };
+  expect(await sent("Was ist das?")).toEqual([["Was ist das?"]]);
+  const parts = ["Oma", "Gerda", "Geburtstag", "Oma Gerda", "Gerda Geburtstag"];
+  expect((await sent("Wann hat Oma Gerda Geburtstag?")).toSorted((a, b) => a.length - b.length)).toEqual([
+    ["Wann hat Oma Gerda Geburtstag?"],
+    parts,
+  ]);
+  const long = Array.from({ length: 200 }, (_, i) => `Wort${i}`).join(" ");
+  const requests = await sent(long);
+  expect(requests).toHaveLength(2);
+  expect(requests.map((input) => input.length).toSorted()).toEqual([1, 8]);
+});
+
 test("update_memory changes the text; delete_memory always asks with the stored text", async () => {
   const saved = remember(anna, "Annas Lieblingsfarbe ist Grün");
   llm.script(
@@ -3025,7 +3049,8 @@ test("a hanging embedding server costs a turn the short query timeout once, then
     expect(performance.now() - started).toBeLessThan(1000);
     expect(second.at(-1)?.event).toBe("done");
     expect(block(first[0]?.data.userMessageId)).toContain(`- #${saved.id} `);
-    expect(embedder.requests.filter((r) => r.input[0]?.startsWith("task:"))).toHaveLength(1);
+    // The first turn's two requests, the sentence and its parts, sent together; the second turn sends none.
+    expect(embedder.requests.filter((r) => r.input[0]?.startsWith("task:"))).toHaveLength(2);
     expect(errors.mock.calls.filter((c) => String(c[0]).includes("keyword only"))).toHaveLength(1);
   } finally {
     errors.mockRestore();

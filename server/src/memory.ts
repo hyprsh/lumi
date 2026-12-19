@@ -16,7 +16,7 @@ import {
   type Memory,
   type User,
 } from "./store.ts";
-import { normalize } from "./search.ts";
+import { isStopWord, normalize } from "./search.ts";
 import { isSwiss, spell, swiss } from "./swiss.ts";
 
 /** Meaning hits below this cosine similarity are dropped: fusion only sees ranks, so it can't tell relevance. */
@@ -24,12 +24,21 @@ import { isSwiss, spell, swiss } from "./swiss.ts";
 // unrelated memories up to 0.69), so a floor alone cannot tell them apart. The margin to the best match can.
 export const MIN_SIMILARITY = 0.66;
 export const BEST_MARGIN = 0.05;
+/**
+ * The chat turn also searches with each part of its question (see `questionParts`), so a second topic is judged against
+ * its own best match. Only when the whole sentence's best scores at least this: under it the question is mostly about
+ * nothing saved, and single words find unrelated memories at 0.70 to 0.75 (measured with `bun run eval:memory`).
+ */
+export const PARTS_FROM = 0.7;
+/** At most this many parts are embedded per question: with 6 the indirect questions lost a memory. */
+export const MAX_PARTS = 8;
 const CANDIDATES = 30;
 const RRF_K = 60;
 /** A question about one person or pet gets this many memories, because one often has more than 8. */
 export const ABOUT_LIMIT = 12;
 
-export type QueryVector = { model: string; vector: Float32Array };
+/** `parts`: the vectors of the question's parts, for the chat turn's search. */
+export type QueryVector = { model: string; vector: Float32Array; parts?: Float32Array[] };
 /** When the question was asked, for a search by the time it names. */
 export type SearchTime = { now: number; timeZone: string };
 
@@ -158,6 +167,18 @@ function askedTag(db: Database, userId: number, query: string): { tag: string; m
 export const questionOf = (text: string) =>
   text.length > QUESTION_LENGTH ? text.slice(0, QUESTION_LENGTH + 1).replace(/[\p{L}\p{N}]+$/u, "") : text;
 
+/**
+ * The parts of a question that are searched with besides the whole sentence: its content words (three letters or more,
+ * no stop words, each once) and the pairs of neighbouring ones, at most MAX_PARTS. None for fewer than two words.
+ */
+export function questionParts(question: string): string[] {
+  const words = [
+    ...new Set(question.split(/[^\p{L}\p{N}]+/u).filter((word) => [...word].length >= 3 && !isStopWord(word))),
+  ];
+  if (words.length < 2) return [];
+  return [...words, ...words.slice(1).map((word, i) => `${words[i]} ${word}`)].slice(0, MAX_PARTS);
+}
+
 // Greetings, thanks and goodbyes in German, Swiss German and English, as `normalize` writes them (ü as ue, ß as ss),
 // without apostrophes. A word that can carry a question ("morgen", "dann", "wie") counts only inside its phrase.
 const SMALL_TALK = [
@@ -206,16 +227,33 @@ export function searchMemoriesHybrid(
 ): Memory[] {
   const keyword = searchMemories(db, userId, query, CANDIDATES);
   const meaning: { id: number; similarity: number }[] = [];
+  // The best memory of each part of the question, if it clears the whole sentence's own bar.
+  const partBest: number[] = [];
   if (queryVector) {
+    const vectors: { id: number; vector: Float32Array; similarity: number }[] = [];
     for (const row of visibleEmbeddings(db, userId, queryVector.model)) {
       const vector = new Float32Array(row.embedding.buffer, row.embedding.byteOffset, row.embedding.byteLength / 4);
       if (vector.length !== queryVector.vector.length) continue;
       const similarity = dot(queryVector.vector, vector);
+      vectors.push({ id: row.id, vector, similarity });
       if (similarity >= MIN_SIMILARITY) meaning.push({ id: row.id, similarity });
     }
     meaning.sort((a, b) => b.similarity - a.similarity);
-    const close = (meaning[0]?.similarity ?? 0) - BEST_MARGIN;
+    const best = meaning[0]?.similarity ?? 0;
+    const close = best - BEST_MARGIN;
     meaning.length = Math.min(meaning.findLastIndex((hit) => hit.similarity >= close) + 1, CANDIDATES);
+    // Each part looks among the whole sentence's 30 nearest memories only: over all of 10,000, eight parts tripled the
+    // time of a search, and on the evaluation set this pool changed no result.
+    const parts = best >= PARTS_FROM ? (queryVector.parts ?? []) : [];
+    const nearest = parts.length > 0 ? vectors.sort((a, b) => b.similarity - a.similarity).slice(0, CANDIDATES) : [];
+    for (const part of parts) {
+      let top: { id: number; similarity: number } | undefined;
+      for (const { id, vector } of nearest) {
+        const similarity = dot(part, vector);
+        if (!top || similarity > top.similarity) top = { id, similarity };
+      }
+      if (top && top.similarity >= close && !partBest.includes(top.id)) partBest.push(top.id);
+    }
   }
   const scores = new Map<number, number>();
   const add = (id: number, rank: number) => scores.set(id, (scores.get(id) ?? 0) + 1 / (RRF_K + rank + 1));
@@ -241,7 +279,17 @@ export function searchMemoriesHybrid(
   // and take at most half of the rest, so the other legs' best hits stay.
   let timeOnly = Math.max(Math.ceil(limit / 2), limit - kept.filter((memory) => others.has(memory.id)).length);
   kept.sort((a, b) => (scores.get(b.id) ?? 0) - (scores.get(a.id) ?? 0) || b.updatedAt - a.updatedAt || b.id - a.id);
-  const best = kept.filter((memory) => others.has(memory.id) || timeOnly-- > 0).slice(0, limit);
+  let best = kept.filter((memory) => others.has(memory.id) || timeOnly-- > 0).slice(0, limit);
+  // A part's best memory that the list misses takes one of the last places, at most half of them, so each topic of a
+  // question gets its memory and the best hits of the whole sentence stay.
+  const listedIds = new Set(best.map((memory) => memory.id));
+  const extra = partBest
+    .filter((id) => !listedIds.has(id) && !options.exclude?.has(id))
+    .slice(0, Math.floor(limit / 2));
+  if (extra.length > 0) {
+    const extraMemories = getMemories(db, userId, extra).sort((a, b) => extra.indexOf(a.id) - extra.indexOf(b.id));
+    best = [...best.slice(0, Math.min(best.length, limit - extraMemories.length)), ...extraMemories];
+  }
   const asked = options.tags ? askedTag(db, userId, query) : undefined;
   if (!asked) return best;
   const listed = new Set(best.map((memory) => memory.id));
@@ -347,12 +395,23 @@ export function createMemories(db: Database, config: EmbedConfig, options: Memor
     pump().catch((error: unknown) => console.error(error));
   }
 
-  /** The query's vector, or undefined if the embedding server failed lately: the search then uses keywords and time only. */
-  async function embedQuery(query: string): Promise<QueryVector | undefined> {
+  /**
+   * The query's vector and those of its `parts`, or undefined if the embedding server failed lately: the search then
+   * uses keywords and time only. The parts go in a second request, sent at the same time: in one batch with them the
+   * sentence's own vector came out slightly different, which changed results of the whole-sentence search.
+   */
+  async function embedQuery(query: string, parts: string[] = []): Promise<QueryVector | undefined> {
     if (performance.now() < queryPausedUntil) return undefined;
     try {
-      const [vector] = await embed({ ...config, timeoutMs: queryTimeoutMs }, [query], "query");
-      return vector && { model: config.model, vector };
+      const short = { ...config, timeoutMs: queryTimeoutMs };
+      const [[vector], partVectors] = await Promise.all([
+        embed(short, [query], "query"),
+        parts.length > 0 ? embed(short, parts, "query") : [],
+      ]);
+      if (!vector) return undefined;
+      return partVectors.length > 0
+        ? { model: config.model, vector, parts: partVectors }
+        : { model: config.model, vector };
     } catch (error) {
       if (!(error instanceof EmbedError)) throw error;
       queryPausedUntil = performance.now() + queryPauseMs;

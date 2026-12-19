@@ -8,6 +8,7 @@ import {
   isSmallTalk,
   memoryLine,
   questionOf,
+  questionParts,
   searchMemoriesHybrid,
   type Memories,
 } from "./memory.ts";
@@ -331,7 +332,9 @@ export function createChat(db: Database, options: ChatOptions) {
     if (!message || message.contextBlock === null) throw new Error("The user message has no context block");
     // A greeting, thanks or goodbye alone searches nothing (issue 108).
     const small = isSmallTalk(message.content);
-    const vector = small ? undefined : await options.memories.embedQuery(message.content);
+    const vector = small
+      ? undefined
+      : await options.memories.embedQuery(message.content, questionParts(questionOf(message.content)));
     // From here on one synchronous step, so no memory can change between the search and saving the block.
     const skip = memoriesInContext(db, user.id, reply.conversationId, reply.userMessageId);
     const found = small
