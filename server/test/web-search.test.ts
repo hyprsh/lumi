@@ -1,5 +1,6 @@
-import { afterAll, afterEach, expect, spyOn, test } from "bun:test";
+import { afterAll, afterEach, expect, test } from "bun:test";
 import { brave, searchWeb, searxng, type SearchProvider } from "../src/web-search.ts";
+import { silenced } from "./helpers.ts";
 
 type Seen = { path: string; query: URLSearchParams; token: string | null };
 const seen: Seen[] = [];
@@ -122,22 +123,18 @@ test("a different query string is a different page", async () => {
 });
 
 test("a hanging provider is cut off at the timeout and the other one's results come back", async () => {
-  const log = spyOn(console, "error").mockImplementation(() => {});
-  try {
+  await silenced("error", async () => {
     const started = Date.now();
     const results = await searchWeb([hanging("slow"), fake("ok", [{ title: "T", url: "https://e.org/" }])], "q", "de", {
       timeoutMs: 50,
     });
     expect(results.map((r) => r.title)).toEqual(["T"]);
     expect(Date.now() - started).toBeLessThan(1000);
-  } finally {
-    log.mockRestore();
-  }
+  });
 });
 
 test("a failing provider is left out, and the log has its name and a code but not the query", async () => {
-  const log = spyOn(console, "error").mockImplementation(() => {});
-  try {
+  await silenced("error", async (log) => {
     const results = await searchWeb(
       [failing("broken", "geheime anfrage"), hanging("slow"), fake("ok", [{ title: "T", url: "https://e.org/" }])],
       "geheime anfrage",
@@ -153,33 +150,25 @@ test("a failing provider is left out, and the log has its name and a code but no
     expect(lines[1]).toContain("slow");
     expect(lines[1]).toContain("timeout");
     expect(all.join("\n")).not.toContain("geheime");
-  } finally {
-    log.mockRestore();
-  }
+  });
 });
 
 test("all providers failing throws one error; answering with nothing is an empty list", async () => {
-  const log = spyOn(console, "error").mockImplementation(() => {});
-  try {
+  await silenced("error", async () => {
     expect(await failure(searchWeb([failing("a"), failing("b")], "q", "en"))).toBe("The search failed.");
     expect(await searchWeb([fake("a", []), failing("b")], "q", "en")).toEqual([]);
-  } finally {
-    log.mockRestore();
-  }
+  });
 });
 
 test("a cancel ends the search at once", async () => {
-  const log = spyOn(console, "error").mockImplementation(() => {});
-  try {
+  await silenced("error", async () => {
     const controller = new AbortController();
     const started = Date.now();
     const search = searchWeb([hanging("slow")], "q", "en", { timeoutMs: 5000, signal: controller.signal });
     setTimeout(() => controller.abort(), 20);
     expect(await failure(search)).toBe("The search failed.");
     expect(Date.now() - started).toBeLessThan(1000);
-  } finally {
-    log.mockRestore();
-  }
+  });
 });
 
 test("only http and https URLs stay; at most 8 results, titles clipped to 120 and snippets to 300, whitespace collapsed", async () => {
@@ -209,17 +198,14 @@ test("only http and https URLs stay; at most 8 results, titles clipped to 120 an
 });
 
 test("the Brave key is in no log line and no error when Brave answers with an error that echoes the request", async () => {
-  const log = spyOn(console, "error").mockImplementation(() => {});
-  try {
+  await silenced("error", async (log) => {
     answer = (url) => new Response(`bad request ${url.href} token test-key-123`, { status: 422 });
     const failure = await searchWeb([brave("test-key-123", base)], "q", "en").catch((error: Error) => error);
     expect(failure).toBeInstanceOf(Error);
     expect(String((failure as Error).message)).not.toContain("test-key-123");
     expect(log.mock.calls.map((call) => call.join(" ")).join("\n")).not.toContain("test-key-123");
     expect(log.mock.calls.join(" ")).toContain("brave");
-  } finally {
-    log.mockRestore();
-  }
+  });
 });
 
 test("brave asks for 10 results without markup, and for country DE when the query is German", async () => {
@@ -319,8 +305,7 @@ test("a result URL is returned as parsed: no line breaks, no credentials, at mos
 });
 
 test("a provider that ignores its abort signal still settles at the timeout, and at a cancel", async () => {
-  const log = spyOn(console, "error").mockImplementation(() => {});
-  try {
+  await silenced("error", async () => {
     const stuck: SearchProvider = { name: "stuck", search: () => new Promise(() => {}) };
     const ok = fake("ok", [{ title: "T", url: "https://e.org/" }]);
     const started = Date.now();
@@ -332,9 +317,7 @@ test("a provider that ignores its abort signal still settles at the timeout, and
       "The search failed.",
     );
     expect(Date.now() - started).toBeLessThan(2000);
-  } finally {
-    log.mockRestore();
-  }
+  });
 });
 
 test("a page counts once per provider, and an https copy wins over http", async () => {

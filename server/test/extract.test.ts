@@ -18,7 +18,7 @@ import {
 } from "../src/store.ts";
 import { gate, reply, startFakeLlm } from "./fake-llm.ts";
 import { startFakeEmbed } from "./fake-embed.ts";
-import { pairToken, until } from "./helpers.ts";
+import { buildToolContext, pairToken, silenced, until } from "./helpers.ts";
 
 const MINUTE = 60_000;
 const START = 1_800_000_000_000;
@@ -473,12 +473,9 @@ test("an answer without reason, scope and confidence, or with an invented key, i
     reply(JSON.stringify({ memories: [old] })),
     reply(JSON.stringify({ memories: [{ ...entry, owner: "Ben" }] })),
   );
-  const errors = spyOn(console, "error").mockImplementation(() => {});
-  try {
+  await silenced("error", async () => {
     await extractor({ autoFamily: true }).sweep();
-  } finally {
-    errors.mockRestore();
-  }
+  });
   for (const key of ["reason", "scope", "confidence"]) expect(llm.requests[1]?.messages[3]?.content).toContain(key);
   expect(memoryRows()).toEqual([]);
 });
@@ -1208,18 +1205,15 @@ const saved = "Pelle muss am Freitag zum Tierarzt, und Anna hat seit Tagen Rück
 function toolContext(conversationId: number, userMessageId: number, autoFamily = false): ToolContext {
   const owner = getUser(db, anna);
   if (!owner) throw new Error("no user");
-  return {
+  return buildToolContext({
     db,
     user: owner,
     conversationId,
     userMessageId,
-    signal: new AbortController().signal,
     clock: () => clock,
     autoFamily,
     memories: { wake: () => {} } as unknown as ToolContext["memories"],
-    publish: () => {},
-    roundMemoryIds: () => [],
-  };
+  });
 }
 /** A turn in which `save_memory` saved the text from the user's message; returns the message, memory and context. */
 async function toolSave(c: number, args: object = {}, autoFamily = false) {
@@ -1458,12 +1452,9 @@ test("an invalid judging answer is asked again; invalid twice clears the flag wi
   const d = conversation();
   await toolSave(d);
   llm.script(reply("kein JSON"), reply("immer noch nicht"));
-  const errors = spyOn(console, "error").mockImplementation(() => {});
-  try {
+  await silenced("error", async () => {
     await extractor().sweep();
-  } finally {
-    errors.mockRestore();
-  }
+  });
   expect(llm.requests).toHaveLength(4);
   expect(full()[1]).toMatchObject({ sensitive: 0, unjudged: 0 });
 });

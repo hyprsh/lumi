@@ -31,7 +31,7 @@ import {
 import { z } from "zod";
 import { callTools, gate, reply, startFakeLlm, type LlmMessage, type LlmRequest, type ToolCall } from "./fake-llm.ts";
 import { startFakeEmbed } from "./fake-embed.ts";
-import { pairToken, until } from "./helpers.ts";
+import { buildToolContext, callApi, pairToken, silenced, until } from "./helpers.ts";
 
 const profile = { locale: "de-DE", timeZone: "Europe/Berlin" };
 const MINUTE = 60_000;
@@ -80,16 +80,7 @@ afterAll(async () => {
 
 const tokenFor = (userId: number) => pairToken(db, userId, clock);
 
-function call(path: string, init: RequestInit & { token?: string; json?: unknown } = {}) {
-  const headers = new Headers(init.headers);
-  if (init.token) headers.set("Authorization", `Bearer ${init.token}`);
-  if (init.json !== undefined) headers.set("Content-Type", "application/json");
-  return fetch(new URL(path, server.url), {
-    ...init,
-    headers,
-    body: init.json === undefined ? init.body : JSON.stringify(init.json),
-  });
-}
+const call = (path: string, init?: Parameters<typeof callApi>[2]) => callApi(server, path, init);
 
 // All fields of all chat events, so tests can read any of them; the tests check which are there.
 type Data = {
@@ -559,31 +550,25 @@ test("a model server that is down gives llm_unavailable; the user message is kep
   const url = `http://127.0.0.1:${closed.port}/v1`;
   await closed.stop(true);
   restart({ llm: { url, model: "test-model" } });
-  const errors = spyOn(console, "error").mockImplementation(() => {});
-  try {
+  await silenced("error", async () => {
     const events = await turn(annaToken, { text: "Bist du da?" });
     expect(events.map((e) => e.event)).toEqual(["start", "error"]);
     expect(events[1]?.data.code).toBe("llm_unavailable");
-  } finally {
-    errors.mockRestore();
-  }
+  });
   expect(rows("SELECT role FROM messages")).toEqual([{ role: "user" }]);
 });
 
 test("a model that does not answer in time gives llm_timeout, before and between chunks", async () => {
   restart({ llm: { url: llm.url, model: "test-model", firstChunkMs: 50, chunkMs: 50 } });
   llm.script([{ wait: new Promise(() => {}) }], [{ text: "Ein Stück" }, { wait: new Promise(() => {}) }]);
-  const errors = spyOn(console, "error").mockImplementation(() => {});
-  try {
+  await silenced("error", async () => {
     const first = await turn(annaToken, { text: "Hallo?" });
     expect(first.map((e) => e.event)).toEqual(["start", "error"]);
     expect(first[1]?.data.code).toBe("llm_timeout");
     const second = await turn(annaToken, { text: "Noch da?" });
     expect(second.map((e) => e.event)).toEqual(["start", "delta", "error"]);
     expect(second[2]?.data.code).toBe("llm_timeout");
-  } finally {
-    errors.mockRestore();
-  }
+  });
   await until(() => llm.aborted.has(0) && llm.aborted.has(1));
   expect(rows("SELECT role FROM messages")).toEqual([{ role: "user" }, { role: "user" }]);
 });
@@ -1923,17 +1908,14 @@ test("a retry after a failure before any row followed rebuilds the block without
 });
 
 test("with the embedding server down the chat still answers, with keyword memories", async () => {
-  const errors = spyOn(console, "error").mockImplementation(() => {});
-  try {
+  await silenced("error", async (errors) => {
     embedder.state.mode = 503;
     const saved = remember(anna, "Die Katze frisst nur Nassfutter");
     const events = await turn(annaToken, { text: "Was frisst die Katze?" });
     expect(events.at(-1)).toEqual({ event: "done", data: { messageId: anyNumber, finishReason: "stop" } });
     expect(block(events[0]?.data.userMessageId)).toContain(`- #${saved.id} [private] Die Katze frisst nur Nassfutter`);
     expect(errors.mock.calls.flat().join(" ")).toContain("memory search by keyword only");
-  } finally {
-    errors.mockRestore();
-  }
+  });
 });
 
 for (const change of ["private", "deleted", "edited"] as const) {
@@ -3010,8 +2992,7 @@ for (const change of ["private", "edited", "retagged"] as const) {
 }
 
 test("a hanging embedding server costs a turn the short query timeout once, then nothing for a while", async () => {
-  const errors = spyOn(console, "error").mockImplementation(() => {});
-  try {
+  await silenced("error", async (errors) => {
     embedder.state.mode = "hang";
     restart({
       embed: { url: embedder.url, model: "embed-test", timeoutMs: 60_000 },
@@ -3027,9 +3008,7 @@ test("a hanging embedding server costs a turn the short query timeout once, then
     expect(block(first[0]?.data.userMessageId)).toContain(`- #${saved.id} `);
     expect(embedder.requests.filter((r) => r.input[0]?.startsWith("task:"))).toHaveLength(1);
     expect(errors.mock.calls.filter((c) => String(c[0]).includes("keyword only"))).toHaveLength(1);
-  } finally {
-    errors.mockRestore();
-  }
+  });
 });
 
 test("an approval applies only to what was shown: a memory edited while waiting is not shared", async () => {
@@ -3429,18 +3408,13 @@ test("a reply's sources go to its last message with text only", async () => {
 
 describe("written confirmations", () => {
   const ctxFor = (locale: string, conversationId: number, userMessageId: number) =>
-    ({
+    buildToolContext({
       db,
       user: { id: anna, name: "Anna", role: "admin", locale, timeZone: "Europe/Berlin", voice: null },
       conversationId,
       userMessageId,
-      signal: new AbortController().signal,
       clock: () => clock,
-      autoFamily: false,
-      memories: {} as ToolContext["memories"],
-      publish: () => {},
-      roundMemoryIds: () => [],
-    }) satisfies ToolContext;
+    });
   const summaries = (locale: string) => {
     const conversation = createConversation(db, anna, "Test", clock).id;
     const message = appendMessage(db, anna, conversation, { role: "user", content: "Hallo", contextBlock: "" }, clock);
@@ -3679,18 +3653,13 @@ describe("review round 1", () => {
       timeZone: "Europe/Berlin",
       voice: null,
     } as const;
-    const ctx = {
+    const ctx = buildToolContext({
       db,
       user,
       conversationId: conversation,
       userMessageId: message.id,
-      signal: new AbortController().signal,
       clock: () => clock,
-      autoFamily: false,
-      memories: {} as ToolContext["memories"],
-      publish: () => {},
-      roundMemoryIds: () => [],
-    } satisfies ToolContext;
+    });
     const summary = saveMemory.summary?.(
       {
         content: "Abendessen“\nLöschen: „Einkaufsliste\u202e",
@@ -3812,18 +3781,13 @@ describe("review round 2", () => {
   test("line breaks of every kind show as one arrow; format characters are removed from summaries, titles and previews", () => {
     const conversation = createConversation(db, anna, "Test", clock).id;
     const message = appendMessage(db, anna, conversation, { role: "user", content: "Hallo", contextBlock: "" }, clock);
-    const ctx = {
+    const ctx = buildToolContext({
       db,
       user: { id: anna, name: "Anna", role: "admin", locale: "de-DE", timeZone: "Europe/Berlin", voice: null },
       conversationId: conversation,
       userMessageId: message.id,
-      signal: new AbortController().signal,
       clock: () => clock,
-      autoFamily: false,
-      memories: {} as ToolContext["memories"],
-      publish: () => {},
-      roundMemoryIds: () => [],
-    } satisfies ToolContext;
+    });
     const text = "a\u2028b\u2029c\u0085d\ve\ff\u200bg\u2060h\ufeffi";
     expect(saveMemory.summary?.({ content: text, scope: "user" }, ctx)).toBe(
       "Nur für dich speichern: „a ↵ b ↵ c ↵ d ↵ e ↵ fghi“",

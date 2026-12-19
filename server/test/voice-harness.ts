@@ -10,7 +10,7 @@ import { defaultTools, defineTool, type ToolContext } from "../src/tools.ts";
 import { startFakeEmbed } from "./fake-embed.ts";
 import { callTools, gate, reply, startFakeLlm } from "./fake-llm.ts";
 import { startFakeWorker, type FakeWorkerSession } from "./fake-worker.ts";
-import { pairToken, until } from "./helpers.ts";
+import { buildToolContext, pairToken, until } from "./helpers.ts";
 
 export const profile = { locale: "de-DE", timeZone: "Europe/Berlin" };
 
@@ -220,18 +220,14 @@ export async function onScreen(token = annaToken, after = reply("Okay.")) {
 export function toolContext(locale = profile.locale): ToolContext {
   const conversationId = createConversation(db, anna, "Test", clock).id;
   const message = appendMessage(db, anna, conversationId, { role: "user", content: "Hallo", contextBlock: "" }, clock);
-  return {
+  return buildToolContext({
     db,
     user: { id: anna, name: "Anna", role: "admin", locale, timeZone: profile.timeZone, voice: null },
     conversationId,
     userMessageId: message.id,
-    signal: new AbortController().signal,
     clock: () => clock,
-    autoFamily: false,
     memories: { wake: () => {} } as unknown as ToolContext["memories"],
-    publish: () => {},
-    roundMemoryIds: () => [],
-  };
+  });
 }
 
 export const toolNamed = (name: string) => defaultTools.find((t) => t.name === name) as (typeof defaultTools)[number];

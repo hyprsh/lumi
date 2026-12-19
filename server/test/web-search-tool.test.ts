@@ -18,7 +18,7 @@ import { defaultTools, defineTool } from "../src/tools.ts";
 import type { SearchProvider, SearchResult } from "../src/web-search.ts";
 import { startFakeEmbed } from "./fake-embed.ts";
 import { callTools, reply, startFakeLlm } from "./fake-llm.ts";
-import { pairToken } from "./helpers.ts";
+import { pairToken, silenced } from "./helpers.ts";
 
 let db: Database;
 let llm: ReturnType<typeof startFakeLlm>;
@@ -134,8 +134,7 @@ test("no results: the model gets No results. and the app still gets the query", 
 });
 
 test("every provider failing is a tool error and the reply still finishes", async () => {
-  const log = spyOn(console, "error").mockImplementation(() => {});
-  try {
+  await silenced("error", async () => {
     outcome = () => Promise.reject(new Error("boom"));
     llm.script(search(), reply("Die Suche hat nicht geklappt."));
     const events = await sse(await chat("Suche")).rest();
@@ -145,9 +144,7 @@ test("every provider failing is a tool error and the reply still finishes", asyn
     expect(rows("SELECT content FROM messages WHERE role = 'tool'")).toEqual([
       { content: "Tool failed. The search failed." },
     ]);
-  } finally {
-    log.mockRestore();
-  }
+  });
 });
 
 test("a write after a search needs the user's confirmation", async () => {
@@ -206,16 +203,13 @@ test("the system prompt tells the model to keep queries neutral", async () => {
 });
 
 test("the query is in no log line when providers fail", async () => {
-  const log = spyOn(console, "error").mockImplementation(() => {});
-  try {
+  await silenced("error", async (log) => {
     outcome = () => Promise.reject(new Error("geheimer begriff"));
     llm.script(search("geheimer begriff"), reply("Fehlgeschlagen."));
     await sse(await chat("Suche")).rest();
     expect(asked).toHaveLength(1);
     expect(log.mock.calls.map((call) => call.join(" ")).join("\n")).not.toContain("geheimer begriff");
-  } finally {
-    log.mockRestore();
-  }
+  });
 });
 
 test("a result that tries to close the marker or fake an entry stays inside the marker, on one line", async () => {

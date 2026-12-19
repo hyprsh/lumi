@@ -1,7 +1,7 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { EmbedError, embed } from "../src/embed.ts";
 import { isSmallTalk, memoryLine, normalizeTags } from "../src/memory.ts";
-import { deleteMemoryTool, shareMemory, updateMemoryTool, type ToolContext } from "../src/tools.ts";
+import { deleteMemoryTool, shareMemory, updateMemoryTool } from "../src/tools.ts";
 import {
   appendMessage,
   createConversation,
@@ -28,6 +28,7 @@ import {
   service,
   setupMemory,
 } from "./memory-harness.ts";
+import { buildToolContext, silenced } from "./helpers.ts";
 
 setupMemory();
 
@@ -103,8 +104,7 @@ describe("the embedding queue", () => {
   });
 
   test("a failed embedding is logged without the text and retried by the next sweep", async () => {
-    const errors = spyOn(console, "error").mockImplementation(() => {});
-    try {
+    await silenced("error", async (errors) => {
       fake.state.mode = 503;
       const memories = service({ retryMs: 30 });
       const saved = memory(anna, "Geheimes Rezept für Linsensuppe");
@@ -115,14 +115,11 @@ describe("the embedding queue", () => {
       expect(JSON.stringify(errors.mock.calls)).not.toContain("Linsensuppe");
       fake.state.mode = "ok";
       await until(() => stored(saved.id)?.model === "embed-a");
-    } finally {
-      errors.mockRestore();
-    }
+    });
   });
 
   test("a memory the server always rejects does not block the others; it is retried only after the delay", async () => {
-    const errors = spyOn(console, "error").mockImplementation(() => {});
-    try {
+    await silenced("error", async () => {
       fake.state.reject = "ZU-LANG";
       const bad = memory(anna, "ZU-LANG ein sehr langer Text");
       const good = memory(anna, "Die Katze heißt Mo");
@@ -136,14 +133,11 @@ describe("the embedding queue", () => {
       expect(fake.requests.filter((r) => r.input[0]?.includes("ZU-LANG"))).toHaveLength(1);
       await until(() => fake.requests.filter((r) => r.input[0]?.includes("ZU-LANG")).length === 2);
       expect(stored(bad.id)?.embedding).toBeNull();
-    } finally {
-      errors.mockRestore();
-    }
+    });
   });
 
   test("a server that is down gets one request per sweep, not one per pending memory", async () => {
-    const errors = spyOn(console, "error").mockImplementation(() => {});
-    try {
+    await silenced("error", async (errors) => {
       for (let i = 0; i < 20; i++) memory(anna, `Notiz ${i}`);
       fake.state.mode = "hang";
       const memories = service({ timeoutMs: 20 });
@@ -154,14 +148,11 @@ describe("the embedding queue", () => {
         await Bun.sleep(50);
         expect(fake.requests).toHaveLength(sweeps);
       }
-    } finally {
-      errors.mockRestore();
-    }
+    });
   });
 
   test("the query embedding times out quickly, then is skipped for a while, logged once per failure", async () => {
-    const errors = spyOn(console, "error").mockImplementation(() => {});
-    try {
+    await silenced("error", async (errors) => {
       fake.state.mode = "hang";
       const saved = memory(anna, "Zahnarzt am Montag");
       // The document timeout is far above the test's limit: only the short query timeout can make it pass.
@@ -181,9 +172,7 @@ describe("the embedding queue", () => {
       fake.state.mode = "ok";
       expect(await memories.embedQuery("Zahnarzt")).toEqual({ model: "embed-a", vector: fakeVector("Zahnarzt") });
       expect(queries()).toBe(2);
-    } finally {
-      errors.mockRestore();
-    }
+    });
   });
 
   test("the sweep at start embeds what is missing and re-embeds another model's vectors", async () => {
@@ -221,15 +210,12 @@ describe("the embedding queue", () => {
   });
 
   test("search without a reachable embedding server falls back to keywords and logs it", async () => {
-    const errors = spyOn(console, "error").mockImplementation(() => {});
-    try {
+    await silenced("error", async (errors) => {
       fake.state.mode = 500;
       const saved = memory(anna, "Zahnarzt am Montag");
       expect(ids(await service().search(anna, "Zahnarzt", 10))).toEqual([saved.id]);
       expect(errors.mock.calls.filter(([line]) => String(line).startsWith("memory search"))).toHaveLength(1);
-    } finally {
-      errors.mockRestore();
-    }
+    });
   });
 });
 
@@ -342,18 +328,14 @@ describe("memory tools for someone else's private memory", () => {
     const events: unknown[] = [];
     const user = getUser(db, anna);
     if (!user) throw new Error("no user");
-    const ctx = {
+    const ctx = buildToolContext({
       db,
       user,
       conversationId: 0,
       userMessageId: 0,
-      signal: new AbortController().signal,
-      clock: () => 0,
-      autoFamily: false,
       memories: service(),
       publish: (event: string, data: unknown) => events.push({ event, data }),
-      roundMemoryIds: () => [],
-    } satisfies ToolContext;
+    });
     const calls = [
       [updateMemoryTool, (id: number) => ({ id, content: "neu" })],
       [deleteMemoryTool, (id: number) => ({ id })],

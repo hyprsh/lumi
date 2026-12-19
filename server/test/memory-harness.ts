@@ -30,6 +30,14 @@ export const getMemoryRow = (id: number) => db.query("SELECT content, scope FROM
 
 export { until } from "./helpers.ts";
 
+/** A small deterministic generator of numbers in [0, 1), so a "random" database is the same in every run. */
+export function seededRandom(seed: number) {
+  return () => {
+    seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+    return seed / 2_147_483_648;
+  };
+}
+
 export function service(
   options: {
     model?: string;

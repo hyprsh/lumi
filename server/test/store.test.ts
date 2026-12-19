@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { beforeEach, describe, expect, test } from "bun:test";
 import { openDatabase } from "../src/db.ts";
 import { buildSearchQuery } from "../src/search.ts";
-import { webSearchTool, type ToolContext } from "../src/tools.ts";
+import { webSearchTool } from "../src/tools.ts";
 import {
   ForbiddenError,
   NotFoundError,
@@ -35,6 +35,7 @@ import {
   setExtractedUntil,
   updateMemory,
 } from "../src/store.ts";
+import { buildToolContext } from "./helpers.ts";
 
 let db: Database;
 let anna: number;
@@ -184,18 +185,7 @@ describe("migrations", () => {
     ]);
     const user = getUser(current, annaId);
     if (!user) throw new Error("no user");
-    const ctx = {
-      db: current,
-      user,
-      conversationId: conversation,
-      userMessageId: message.id,
-      signal: new AbortController().signal,
-      clock: () => 0,
-      autoFamily: false,
-      memories: {} as ToolContext["memories"],
-      publish: () => {},
-      roundMemoryIds: () => [],
-    } satisfies ToolContext;
+    const ctx = buildToolContext({ db: current, user, conversationId: conversation, userMessageId: message.id });
     const confirm = webSearchTool({ providers: [] }).confirm;
     expect(confirm?.({ query: "Orchidee pflegen", lang: "de" }, ctx)).toBe(true);
     expect(confirm?.({ query: "Tinnitus Hilfe", lang: "de" }, ctx)).toBe(true);
