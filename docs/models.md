@@ -38,9 +38,36 @@ Total is about 20 GB before caches, so memory is not the limit on this host. Ban
 **Speed on the host:** 65–70 tok/s output, 58 at 32k context. Reading a prompt that is not cached runs at about 2,100 tok/s: 16k tokens take 7 s, 32k take 17 s. **Prompt caching decides whether voice feels fast.**
 
 **Thinking**
-- `enable_thinking` in the request switches it. The model's template then differs, so a turn with thinking reads the whole prompt again (4 of 829 tokens came from the cache). The next turn without thinking hits the cache again.
+- `enable_thinking` in the request switches it. The model's template then differs, so the first turn with thinking reads the whole prompt again: 0.95 s for Lumi's prompt with tools (2,175 tokens). The server keeps both variants cached: the next turn with thinking took 0.2 s, and turns without thinking stayed at 0.08 s.
 - The server delivers thinking apart from the answer, in `reasoning_content`. Lumi drops it. In 1,159 answers with thinking off, no stray marker reached the answer text.
 - Keep past thinking out of the history.
+
+**Thinking only when needed** (spike of 2026-12-19, not built yet: #169). Nine questions with a checkable answer (planning, prices, train times, scaling a recipe), three runs per mode, graded blind against a key, 36 points at most:
+
+| Mode | Score | First word, median | Whole answer, median |
+|---|---|---|---|
+| No thinking | 20.3 | 0.1 s | 3.9 s |
+| **Notes of at most 400 tokens, then the answer** | 24.7 | 5.0 s | 8.8 s |
+| Notes of at most 700 tokens, then the answer | 24.3 | 8.7 s | 13.2 s |
+| Thinking without a limit | 25.3 | 19.5 s | 23.3 s |
+| The server's cap at 400 / 800 tokens | 9.7 / 15.7 | 4.9 / 9.6 s | 47 / 14 s |
+
+- **Without a limit** the first word can take 52 s, and one question thought up to the 8,192-token limit in 3 of 3 runs and returned nothing after 105 s.
+- **The server's cap** (`reasoning_budget_tokens`) closes the thinking channel, but the model goes on thinking in the answer: 27 of 54 answers were working notes of up to 29,000 characters. Do not use it.
+- **A cap that holds** takes two requests. The first has thinking on and `max_tokens` at the cap, and only its `reasoning_content` is kept. The second has thinking off and carries those notes after the user's message, with the instruction to finish silently and give only the answer. No notes reached any of 54 answers.
+- **Deciding when to think:** a request of its own that answers yes or no in one word (`max_tokens 2`, `temperature 0`) said yes for 5 of 5 questions that need working and for 0 of 24 everyday messages, in 3 of 3 runs, in 97 ms median. A `think_first` tool in Lumi's tool list was called for only 1 of the 5.
+
+**Other models tried** on the host, 2026-12-19, all 4-bit MLX. Correctness is the blind score on twelve hard questions (48 at most, one run), without / with thinking:
+
+| Model | First sentence | Speed | Memory | Correctness | Note |
+|---|---|---|---|---|---|
+| **Gemma 4 26B-A4B heretic** (chosen) | 0.32–0.40 s | 78–83 tok/s | 15–16 GB, peak 22 | 26 / 34 | |
+| Gemma 4 31B heretic | 1.9 s | 15 tok/s | 16–17 GB, peak 21 | 34 / 38 | Fits beside the 26B (33 GB at rest) |
+| Muse Glimmer 1.5 30B (oMLX 0.8.7) | 4.7–5.4 s | 16–17 tok/s | 18 GB, peak 20 | 37, thinking cannot be switched off | Never called the delete tool (0 of 6), 9–12 searches for one missing memory |
+| Qwen4 35B-A3B | 0.34 s | 99 tok/s | 30–34 GB | 28 / 31 | Mixed old and new facts in 5 of 10 cases, garbled German in a story. Does not fit beside the 26B |
+| Kolibri-1 78B (mlx-lm 0.32.2) | 0.47 s | 68 tok/s | 42 GB, peak 44 | 19 / 32 | Used the current fact in 6 of 10 cases, wrote ß, answered two English questions in German |
+
+While a second model generates, the 26B drops from 78 to 25 tok/s and its first sentence from 0.4 to 0.8–1.0 s. An idle second model costs nothing.
 
 ## LLM server
 
