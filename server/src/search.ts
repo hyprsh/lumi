@@ -1,6 +1,6 @@
 const stopWords = new Set(
   (
-    "aber alle allem allen aller alles als also auch auf aus bei bin bis bist dass dein deine dem den der des dich die dir doch dort du durch ein eine einem einen einer eines er es euch euer eure fuer für gegen hab habe haben hat hast hatte hier ich ihr ihre im in ist ja jetzt kann kein keine mein meine mich mir mit nach nicht noch nur oder ohne sein seine sich sie sind so über um und uns unser von vor wann was weil wenn wer wie wir wird wo zu zum zur " +
+    "aber alle allem allen aller alles als also auch auf aus bei bin bis bist das dass dein deine dem den der des dich die dir doch dort du durch ein eine einem einen einer eines er es euch euer eure fuer für gegen hab habe haben hat hast hatte hier ich ihr ihre im in ist ja jetzt kann kein keine mal mein meine mich mir mit nach nicht noch nur oder ohne sein seine sich sie sind so über um und uns unser von vor wann was weil wenn wer wie wir wird wo zu zum zur " +
     "about after all also and any are because been before but can could did does for from had has have her him his how into its just not off one our out she should that the their them then there these they this was were what when where which who will with would you your"
   ).split(" "),
 );

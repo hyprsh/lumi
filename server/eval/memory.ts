@@ -2,12 +2,12 @@
 // Loads eval/memories.json into an in-memory database, embeds through LUMI_EMBED_URL and LUMI_EMBED_MODEL, runs every
 // query as its user, and prints hit rate at 1 and 5, false hits of the queries that should find nothing, and failures.
 // Then the `context` questions, asked as a family member would: per kind, how many have every needed memory among the
-// 8 that a chat turn puts into the context block (12 for a question about one tag), and none that must be
-// absent. A kind passes at 90%. Every search gets the time leg and the asked-about tag, as in a chat turn, asked on the day the set
-// states.
+// 8 that a chat turn puts into the context block (12 for a question about one tag, none for a greeting, thanks or
+// goodbye alone), and none that must be absent. A kind passes at 90%. Every search gets the time leg and the
+// asked-about tag, as in a chat turn, asked on the day the set states.
 import { openDatabase } from "../src/db.ts";
 import { embed } from "../src/embed.ts";
-import { ABOUT_LIMIT, BEST_MARGIN, MIN_SIMILARITY, searchMemoriesHybrid } from "../src/memory.ts";
+import { ABOUT_LIMIT, BEST_MARGIN, MIN_SIMILARITY, isSmallTalk, searchMemoriesHybrid } from "../src/memory.ts";
 import { modelConfig } from "../src/model-config.ts";
 import { ASKED_AT, TIME_ZONE, loadMemorySet, readMemorySet } from "./memory-set.ts";
 
@@ -60,10 +60,13 @@ const PASS = 0.9;
 const kinds = new Map<string, { asked: number; right: number; needed: number; found: number; lines: string[] }>();
 for (const question of set.context) {
   const [vector] = await embed(config, [question.query], "query");
-  const found = searchMemoriesHybrid(db, userId(question.user), question.query, vector && { model, vector }, CONTEXT, {
-    time: asked,
-    tags: true,
-  }).map((memory) => names.get(memory.id) ?? "?");
+  // As in a chat turn, a greeting, thanks or goodbye alone gets no memories.
+  const found = isSmallTalk(question.query)
+    ? []
+    : searchMemoriesHybrid(db, userId(question.user), question.query, vector && { model, vector }, CONTEXT, {
+        time: asked,
+        tags: true,
+      }).map((memory) => names.get(memory.id) ?? "?");
   const missing = question.needs.filter((id) => !found.includes(id));
   const unwanted = question.needs.length === 0 ? found : (question.absent ?? []).filter((id) => found.includes(id));
   const kind = kinds.get(question.kind) ?? { asked: 0, right: 0, needed: 0, found: 0, lines: [] };

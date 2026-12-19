@@ -1,6 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { EmbedError, embed } from "../src/embed.ts";
-import { memoryLine, normalizeTags } from "../src/memory.ts";
+import { isSmallTalk, memoryLine, normalizeTags } from "../src/memory.ts";
 import { deleteMemoryTool, shareMemory, updateMemoryTool, type ToolContext } from "../src/tools.ts";
 import {
   appendMessage,
@@ -366,5 +366,75 @@ describe("memory tools for someone else's private memory", () => {
     }
     expect(events).toEqual([]);
     expect(getMemoryRow(secret.id)).toMatchObject({ content: "Bens Geheimnis", scope: "user" });
+  });
+});
+
+// Issue 108: a greeting, thanks or goodbye found memories by meaning ("Hallo Lumi, wie geht's?" got 8).
+describe("small talk gets no memory search", () => {
+  test.each([
+    "Hallo Lumi, wie geht's?",
+    "Danke, das war's.",
+    "hallo",
+    "HALLO LUMI!!!",
+    "Guten Morgen, Lumi 🙂",
+    "Danke schön 🙏",
+    "Vielen Dank!",
+    "Merci vilmal",
+    "Grüezi mitenand",
+    "Hoi Lumi",
+    "Sali zäme",
+    "Ade, bis morn!",
+    "Uf Wiederluege",
+    "Tschüss, bis später",
+    "Gute Nacht",
+    "Thanks!",
+    "Thank you, Lumi.",
+    "Hi, how are you?",
+    "Good morning",
+    "Bye, see you later",
+    "Okay danke",
+    "Guten Morgen Lumi!",
+    "Wie geht's dir?",
+    "Wie geht´s?",
+    "Wie geht`s dir",
+    "Grüessech",
+    "Alles klar, danke dir!",
+    "Das wär's, tschau.",
+    "Thank you so much",
+    "Bis morgen!",
+    "Danke, bis dann.",
+    "Hoi zäme",
+    "Thanks, good night!",
+    "Hallo Lumi, wie geht es dir?",
+  ])("%p skips", (text) => {
+    expect(isSmallTalk(text)).toBe(true);
+  });
+
+  test.each([
+    "Hallo, wann hat Oma Geburtstag?",
+    "Danke! Und was steht morgen an?",
+    "Hi, what's the wifi password?",
+    "Geburtstag?",
+    "Pelle",
+    "Lumi",
+    "Lumi?",
+    "",
+    "   ",
+    "🙂",
+    "Was ist 17 mal 23?",
+    "Wie geht's Oma?",
+    "Danke für das Rezept von Oma",
+    "Hallo Mara",
+    "Morgen?",
+    "Dann morgen?",
+    "Später?",
+    "Bis wann?",
+    "Geht es?",
+    "Super?",
+    "Good?",
+    "Wie?",
+    "Lumi, morgen?",
+  ])("%p searches", (text) => {
+    expect(isSmallTalk(text)).toBe(false);
   });
 });
