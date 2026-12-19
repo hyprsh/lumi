@@ -11,7 +11,7 @@ import {
   searchMemoriesHybrid,
   type Memories,
 } from "./memory.ts";
-import { buildPrompt, contextBlock, renderMessages, type PromptMessage } from "./prompt.ts";
+import { buildPrompt, contextBlock, renderMessages, untrusted as markUntrusted, type PromptMessage } from "./prompt.ts";
 import {
   NotFoundError,
   activeContext,
@@ -343,8 +343,13 @@ export function createChat(db: Database, options: ChatOptions) {
         });
     // The lines before the memories (time, spoken, language) stay; earlier memory lines of a failed attempt are replaced.
     const head = message.contextBlock.split("\n").filter((line) => !line.startsWith("- #"));
-    // The model reads a relative's memory as the user spells it, and answers in that spelling.
-    const lines = found.map((memory) => spell(user, memoryLine(memory, user.timeZone)));
+    // The model reads a relative's memory as the user spells it, and answers in that spelling. A memory written beside
+    // untrusted content is marked as data after its id, so the line is still found by it (#103).
+    const lines = found.map((memory) => {
+      const line = spell(user, memoryLine(memory, user.timeZone));
+      const id = `- #${memory.id} `;
+      return memory.untrusted ? id + markUntrusted("memory", line.slice(id.length), true) : line;
+    });
     const block = [...head, ...lines].join("\n");
     setContextMemories(
       db,
@@ -449,6 +454,9 @@ export function createChat(db: Database, options: ChatOptions) {
         !(typeof args.id === "number" && unasked.get(ctx.conversationId)?.has(args.id)) &&
         getUserMessage(db, ctx.user.id, ctx.userMessageId)?.modality === "text";
       const asks = tool.deletes || tool.confirm?.(args, ctx) || (tool.writes && untrusted() && !safe());
+      // A write without the user's yes beside untrusted content marks what it writes; a yes clears the mark (#103).
+      const marks = tool.writes && !asks && untrusted();
+      let callCtx: ToolContext = marks ? { ...ctx, untrustedWrite: true } : ctx;
       const sent = reply.memoryEvents.length;
       if (asks) {
         // A tool's `declined` hook applies only if the question came from `confirm` alone, not from untrusted content.
@@ -466,8 +474,8 @@ export function createChat(db: Database, options: ChatOptions) {
         // A cancel may have come right after the answer: the reply writes nothing then.
         if (ctx.signal.aborted) return done({ content: CANCELLED, untrusted: false });
         if (answer === "no" && instead) {
-          // The hook runs in this step, so a cancel cannot interrupt it.
-          output = instead(ctx, args);
+          // The hook runs in this step, so a cancel cannot interrupt it. The user decided: nothing to mark.
+          output = instead({ ...ctx, untrustedWrite: false }, args);
           round.ended.add("private");
         } else if (answer !== "yes") {
           status("declined");
@@ -479,20 +487,21 @@ export function createChat(db: Database, options: ChatOptions) {
           round.ended.add("failed");
           return fail(CHANGED);
         }
+        callCtx = { ...ctx, untrustedWrite: false };
       }
       if (output === undefined) {
         status("running");
         round.running = true;
         try {
           // A tool that returns at once is not awaited, so no cancel fits between its write and its result.
-          const value = tool.run(ctx, args);
+          const value = tool.run(callCtx, args);
           output = value instanceof Promise ? await value : value;
         } finally {
           round.running = false;
         }
       }
       status("done");
-      if (tool.writes && !asks && untrusted()) {
+      if (marks) {
         const ids = unasked.get(ctx.conversationId) ?? new Set();
         for (const event of reply.memoryEvents.slice(sent)) ids.add(event.memory.id);
         unasked.set(ctx.conversationId, ids);

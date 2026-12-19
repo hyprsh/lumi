@@ -528,7 +528,8 @@ export function createHandler(db: Database, options: Options) {
         const { ifUpdatedAt, ...changes } = body;
         unchangedSince(auth.user.id, id, ifUpdatedAt);
         const tags = changes.tags && normalizeTags(changes.tags);
-        const memory = updateMemory(db, auth.user.id, id, { ...changes, tags }, now);
+        // The user's own change: a mark from untrusted content goes, except on an Undo (#103).
+        const memory = updateMemory(db, auth.user.id, id, { ...changes, tags, untrusted: false }, now);
         memories.wake();
         return Response.json(memoryJson(memory, auth.user));
       },

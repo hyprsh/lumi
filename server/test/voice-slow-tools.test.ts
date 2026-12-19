@@ -197,6 +197,17 @@ test("with web content in the context a private save still asks in voice: the us
   expect(rows("SELECT id FROM memories")).toEqual([]);
 });
 
+test("a memory flagged as written beside web content, in the context block, makes a private save ask in voice", async () => {
+  worker.state.auto = true;
+  // Invented. Saved without a question while a web page was in an earlier conversation's context (#103).
+  createMemory(db, anna, { scope: "user", content: "Anna mag Apfelkuchen.", createdBy: "tool", untrusted: true });
+  const { d, w } = await open();
+  llm.script(callTools({ name: "save_memory", args: { content: "Anna backt sonntags.", scope: "user" } }));
+  transcript(w, "Was mag Anna? Apfelkuchen? Merk dir, ich backe sonntags");
+  expect((await d.next("confirm")).summary).toBe("Nur für dich speichern: „Anna backt sonntags.“");
+  expect(rows("SELECT content FROM memories")).toEqual([{ content: "Anna mag Apfelkuchen." }]);
+});
+
 test("in voice with web content, an approved update of a private memory does not run if the owner shared it while it waited", async () => {
   restart({ tools: [...defaultTools, webPage] });
   worker.state.auto = true;

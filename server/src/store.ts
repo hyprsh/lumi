@@ -63,6 +63,8 @@ export type Memory = {
   createdBy: "user" | "tool" | "extractor";
   updatedAt: number;
   tags: string[];
+  /** Written without the user's yes while untrusted content was in the context: shown to the model as untrusted. */
+  untrusted: boolean;
 };
 export type NewMemory = {
   scope: Memory["scope"];
@@ -73,18 +75,28 @@ export type NewMemory = {
   suggestedScope?: "family";
   lang?: string;
   sourceMessageId?: number;
+  untrusted?: boolean;
 };
 
 const MEMORY_COLUMNS = `m.id, m.scope, m.owner_user_id AS ownerUserId, m.content, m.previous_content AS previousContent,
   m.sensitive, m.suggested_scope AS suggestedScope, m.lang, m.created_by AS createdBy, m.updated_at AS updatedAt,
-  (SELECT json_group_array(tag) FROM memory_tags WHERE memory_id = m.id) AS tags`;
+  m.untrusted, (SELECT json_group_array(tag) FROM memory_tags WHERE memory_id = m.id) AS tags`;
 const MEMORY_VISIBLE = "(m.scope = 'family' OR m.owner_user_id = ?)";
 const MESSAGE_COLUMNS = `m.id, m.conversation_id AS conversationId, m.role, m.modality, m.content, m.lang, m.created_at AS createdAt`;
 
-type MemoryRow = Omit<Memory, "sensitive" | "tags"> & { sensitive: number; tags: string };
+type MemoryRow = Omit<Memory, "sensitive" | "tags" | "untrusted"> & {
+  sensitive: number;
+  tags: string;
+  untrusted: number;
+};
 
 function toMemory(row: MemoryRow): Memory {
-  return { ...row, sensitive: row.sensitive === 1, tags: (JSON.parse(row.tags) as string[]).sort() };
+  return {
+    ...row,
+    sensitive: row.sensitive === 1,
+    tags: (JSON.parse(row.tags) as string[]).sort(),
+    untrusted: row.untrusted === 1,
+  };
 }
 
 export function createUser(db: Database, user: Omit<User, "id" | "voice"> & { voice?: string }): User {
@@ -378,14 +390,18 @@ export function countToolRounds(db: Database, userId: number, userMessageId: num
   );
 }
 
-/** True if the active context holds content from outside the house, or text written while it was there. */
+/**
+ * True if the active context holds content from outside the house, text written while it was there, or a memory marked
+ * `untrusted` in a context block or tool result (linked in `message_memories`, the current turn's block included).
+ */
 export function hasUntrustedContext(db: Database, userId: number, conversationId: number): boolean {
   return (
     db
       .query(
         `SELECT 1 FROM messages m JOIN conversations c ON c.id = m.conversation_id
-         WHERE m.conversation_id = ? AND c.user_id = ? AND m.untrusted = 1
-           AND m.id >= coalesce(c.context_start_message_id, 0)
+         WHERE m.conversation_id = ? AND c.user_id = ? AND m.id >= coalesce(c.context_start_message_id, 0)
+           AND (m.untrusted = 1 OR EXISTS (SELECT 1 FROM message_memories l JOIN memories x ON x.id = l.memory_id
+             WHERE l.message_id = m.id AND x.untrusted = 1))
          LIMIT 1`,
       )
       .get(conversationId, userId) !== null
@@ -498,11 +514,11 @@ export function createMemory(db: Database, userId: number, memory: NewMemory, no
     const row = db
       .query<
         { id: number },
-        [string, number, string, number, string | null, string | null, number | null, string, number]
+        [string, number, string, number, string | null, string | null, number | null, string, number, number]
       >(
         `INSERT INTO memories (scope, owner_user_id, content, sensitive, suggested_scope, lang, source_message_id,
-           created_by, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+           created_by, updated_at, untrusted)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
       )
       .get(
         memory.scope,
@@ -514,6 +530,7 @@ export function createMemory(db: Database, userId: number, memory: NewMemory, no
         memory.sourceMessageId ?? null,
         memory.createdBy,
         now,
+        memory.untrusted ? 1 : 0,
       );
     if (!row) throw new Error("Insert returned no row");
     setTags(db, row.id, (memory.tags ?? []).map(written));
@@ -809,6 +826,9 @@ export function replySources(db: Database, userId: number, messageIds: number[])
 /**
  * Changes content, scope, tags, the sensitive mark, the suggestion or the source message. Any member may edit a family
  * memory; only its author may make it private. Sharing or new content clears the suggestion.
+ * `untrusted: true` marks the memory as written beside untrusted content without the user's yes; `false` is a write the
+ * user made or approved, which clears the mark, except that writing back the previous text (an Undo) brings back the
+ * mark that text had. Left out, the mark stays.
  * Throws NotFoundError if the memory is not visible to the user, ForbiddenError for the author rule.
  */
 export function updateMemory(
@@ -822,6 +842,7 @@ export function updateMemory(
     sensitive?: boolean;
     suggestedScope?: "family" | null;
     sourceMessageId?: number;
+    untrusted?: boolean;
   },
   now = Date.now(),
 ): Memory {
@@ -850,14 +871,35 @@ export function updateMemory(
     // A given suggestion wins; otherwise new text drops the old one, which was for the old text. Family has none.
     const kept = edited ? null : current.suggestedScope;
     const suggested = scope === "family" ? null : changes.suggestedScope === undefined ? kept : changes.suggestedScope;
+    const previousUntrusted =
+      db.query<{ v: number }, [number]>("SELECT previous_untrusted AS v FROM memories WHERE id = ?").get(id)?.v === 1;
+    const untrusted =
+      changes.untrusted === undefined
+        ? current.untrusted
+        : changes.untrusted || (edited && content === current.previousContent && previousUntrusted);
+    // The previous text keeps its mark, for an Undo.
+    const previousMark = previous === null ? false : edited ? current.untrusted : previousUntrusted;
     // The version always moves forward, also when the clock repeats: `ifUpdatedAt` and `changedSince` rely on it.
     db.query(
       `UPDATE memories SET content = ?, scope = ?, previous_content = ?, sensitive = ?, suggested_scope = ?,
-         updated_at = max(?, updated_at + 1),
+         untrusted = ?, previous_untrusted = ?, updated_at = max(?, updated_at + 1),
          embedding = CASE WHEN ? THEN NULL ELSE embedding END,
          embedding_model = CASE WHEN ? THEN NULL ELSE embedding_model END
        WHERE id = ? AND (scope = 'family' OR owner_user_id = ?)`,
-    ).run(content, scope, previous, sensitive ? 1 : 0, suggested, now, edited, edited, id, userId);
+    ).run(
+      content,
+      scope,
+      previous,
+      sensitive ? 1 : 0,
+      suggested,
+      untrusted ? 1 : 0,
+      previousMark ? 1 : 0,
+      now,
+      edited,
+      edited,
+      id,
+      userId,
+    );
     if (tags) setTags(db, id, tags);
     if (changes.sourceMessageId !== undefined) {
       db.query("UPDATE memories SET source_message_id = ? WHERE id = ?").run(changes.sourceMessageId, id);

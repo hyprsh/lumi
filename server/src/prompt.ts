@@ -54,10 +54,12 @@ export function contextBlock(now: number, timeZone: string, spoken = false, lang
 /**
  * External content, marked so the model treats it as data. Anything that looks like an opening or closing marker
  * (`</ untrusted`, `<\/UNTRUSTED`, `<untrusted source=…`) loses its `<`, so the content can't close it or fake one.
+ * `inline` keeps it on one line, for a line of a context block.
  */
-function untrusted(source: string, content: string): string {
+export function untrusted(source: string, content: string, inline = false): string {
   const safe = content.replace(/<[^\p{L}>]{0,8}untrusted/giu, (match) => match.replaceAll("<", "&lt;"));
-  return `<untrusted source="${source}">\n${safe}\n</untrusted>`;
+  const end = inline ? "" : "\n";
+  return `<untrusted source="${source}">${end}${safe}${end}</untrusted>`;
 }
 
 /** One chat message per stored message. A tool result is named by the call that asked for it. */

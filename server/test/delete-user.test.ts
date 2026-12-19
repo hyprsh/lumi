@@ -14,7 +14,6 @@ import {
   createConversation,
   createMemory,
   createUser,
-  deleteMemory,
   linkMemories,
   linkUrls,
   storeSources,
@@ -444,24 +443,18 @@ test("005 opens a database made with 004 and keeps its memories, links, index an
   const oldAnna = createUser(old, { name: "Anna", role: "admin", ...profile }).id;
   const conversation = createConversation(old, oldAnna, "Alt", 1).id;
   const message = appendMessage(old, oldAnna, conversation, { role: "user", content: "Hallo", contextBlock: "" }, 1);
-  const tea = createMemory(old, oldAnna, {
-    scope: "user",
-    content: "Anna mag Tee",
-    tags: ["tee"],
-    suggestedScope: "family",
-    createdBy: "extractor",
-  });
-  // Set by hand: today's createMemory also writes memory_changes, which 004 does not have.
-  old.query("UPDATE memories SET source_message_id = ? WHERE id = ?").run(message.id, tea.id);
-  const family = createMemory(old, oldAnna, {
-    scope: "family",
-    content: "Der Müll geht am Montag raus",
-    createdBy: "user",
-  });
+  // Inserted by hand: today's createMemory writes memory_changes and columns that 004 does not have.
+  const insert = old.query<{ id: number }, [string, string, string | null, number | null, string]>(
+    `INSERT INTO memories (scope, owner_user_id, content, suggested_scope, source_message_id, created_by, updated_at)
+     VALUES (?, ${oldAnna}, ?, ?, ?, ?, 1) RETURNING id`,
+  );
+  const tea = { id: insert.get("user", "Anna mag Tee", "family", message.id, "extractor")?.id as number };
+  old.query("INSERT INTO memory_tags (memory_id, tag) VALUES (?, 'tee')").run(tea.id);
+  const family = { id: insert.get("family", "Der Müll geht am Montag raus", null, null, "user")?.id as number };
   linkMemories(old, message.id, [tea.id, family.id]);
   markShown(old, conversation, [family.id]);
-  const last = createMemory(old, oldAnna, { scope: "user", content: "Gelöscht", createdBy: "user" });
-  deleteMemory(old, oldAnna, last.id);
+  const last = { id: insert.get("user", "Gelöscht", null, null, "user")?.id as number };
+  old.query("DELETE FROM memories WHERE id = ?").run(last.id);
   const memoryColumns = "id, scope, owner_user_id, content, sensitive, suggested_scope, source_message_id, created_by";
   const snapshot = (db: Database) => ({
     memories: db.query(`SELECT ${memoryColumns} FROM memories ORDER BY id`).all(),
@@ -474,7 +467,7 @@ test("005 opens a database made with 004 and keeps its memories, links, index an
   old.close();
 
   const current = openDatabase(path);
-  expect(current.query<{ v: number }, []>("SELECT user_version AS v FROM pragma_user_version").get()?.v).toBe(7);
+  expect(current.query<{ v: number }, []>("SELECT user_version AS v FROM pragma_user_version").get()?.v).toBe(8);
   expect(snapshot(current)).toEqual(before);
   expect(current.query("PRAGMA foreign_key_check").all()).toEqual([]);
   // The index triggers came back: old rows are found, a new and an edited one too.

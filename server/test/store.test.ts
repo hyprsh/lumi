@@ -154,22 +154,20 @@ describe("migrations", () => {
     const benId = createUser(old, { name: "Ben", role: "member", locale: "de-DE", timeZone: "UTC" }).id;
     const conversation = createConversation(old, annaId, "Alt", 1).id;
     const message = appendMessage(old, annaId, conversation, { role: "user", content: "Hallo", contextBlock: "" }, 1);
-    // Invented. The orchid memory was shown and then retagged, which erased its link before 004 existed.
-    const orchid = createMemory(old, annaId, {
-      scope: "user",
-      content: "Orchidee",
-      createdBy: "user",
-      sensitive: true,
+    // Invented. Inserted by hand: today's createMemory writes columns 003 does not have. The orchid memory was shown and
+    // then retagged, which erased its link before 004 existed.
+    const insert = old.query<{ id: number }, [string, number, string, number]>(
+      `INSERT INTO memories (scope, owner_user_id, content, sensitive, created_by, updated_at)
+       VALUES (?, ?, ?, ?, 'user', 1) RETURNING id`,
+    );
+    const memory = (scope: string, owner: number, content: string, sensitive = 0) => ({
+      id: insert.get(scope, owner, content, sensitive)?.id as number,
     });
-    const family = createMemory(old, benId, {
-      scope: "family",
-      content: "Tinnitus",
-      createdBy: "user",
-      sensitive: true,
-    });
-    createMemory(old, benId, { scope: "user", content: "Bens Geheimnis", createdBy: "user", sensitive: true });
-    createMemory(old, annaId, { scope: "user", content: "Anna mag Tee", createdBy: "user" });
-    const shown = createMemory(old, annaId, { scope: "user", content: "Anna mag Kaffee", createdBy: "user" });
+    const orchid = memory("user", annaId, "Orchidee", 1);
+    const family = memory("family", benId, "Tinnitus", 1);
+    memory("user", benId, "Bens Geheimnis", 1);
+    memory("user", annaId, "Anna mag Tee");
+    const shown = memory("user", annaId, "Anna mag Kaffee");
     old.query("INSERT INTO message_memories (message_id, memory_id) VALUES (?, ?)").run(message.id, shown.id);
     old.close();
     const current = openDatabase(path);
@@ -239,6 +237,38 @@ describe("migrations", () => {
     expect(memoryChanges(current, annaId, [message.id]).get(message.id)).toEqual([
       expect.objectContaining({ id: tea, action: "saved", changedSince: true, previousContent: null }) as MemoryChange,
     ]);
+    current.close();
+  });
+
+  test("008 marks no existing memory as written beside untrusted content", () => {
+    const dir = mkdtempSync(join(tmpdir(), "lumi-mig-"));
+    for (const name of [
+      "001_init.sql",
+      "002_suggested_scope.sql",
+      "003_message_urls.sql",
+      "004_conversation_memories.sql",
+      "005_memory_without_author.sql",
+      "006_memory_changes.sql",
+      "007_message_lookups.sql",
+    ]) {
+      cpSync(new URL(`../migrations/${name}`, import.meta.url), join(dir, name));
+    }
+    const path = join(dir, "test.db");
+    const old = openDatabase(path, new URL(`file://${dir}/`));
+    const annaId = createUser(old, { name: "Anna", role: "admin", locale: "de-DE", timeZone: "UTC" }).id;
+    // Invented. Inserted by hand: today's createMemory writes the new column.
+    const insert = old.query(
+      "INSERT INTO memories (scope, owner_user_id, content, previous_content, created_by, updated_at) VALUES (?, ?, ?, ?, 'tool', 1)",
+    );
+    insert.run("user", annaId, "Anna mag Tee", "Anna mag Kaffee");
+    insert.run("family", annaId, "Der Müll kommt dienstags", null);
+    old.close();
+    const current = openDatabase(path);
+    expect(current.query("SELECT untrusted, previous_untrusted FROM memories ORDER BY id").all()).toEqual([
+      { untrusted: 0, previous_untrusted: 0 },
+      { untrusted: 0, previous_untrusted: 0 },
+    ]);
+    expect(() => current.exec("UPDATE memories SET untrusted = 2")).toThrow();
     current.close();
   });
 

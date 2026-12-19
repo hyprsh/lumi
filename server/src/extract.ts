@@ -202,7 +202,8 @@ export function createExtractor(db: Database, options: ExtractorOptions) {
 
   /**
    * Visible memories found for each user message's text, without duplicates. Read again after the last await, so one
-   * made private or edited meanwhile is shown as it is now, or not at all.
+   * made private or edited meanwhile is shown as it is now, or not at all. A memory written beside untrusted content is
+   * left out: the extractor never sees untrusted content (#103).
    */
   async function findRelated(user: User, userRows: ExtractMessage[], signal: AbortSignal): Promise<Memory[]> {
     const found = new Set<number>();
@@ -214,7 +215,7 @@ export function createExtractor(db: Database, options: ExtractorOptions) {
       }
     }
     const current = new Map(getMemories(db, user.id, [...found]).map((memory) => [memory.id, memory]));
-    return [...found].flatMap((id) => current.get(id) ?? []);
+    return [...found].flatMap((id) => current.get(id) ?? []).filter((memory) => !memory.untrusted);
   }
 
   function input(user: User, related: Memory[], rows: ExtractMessage[]): string {

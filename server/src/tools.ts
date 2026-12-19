@@ -42,6 +42,12 @@ export type ToolContext = {
   publish: (event: string, data: unknown) => void;
   /** Memories shown by earlier results of the running round, which are not stored yet. */
   roundMemoryIds: () => number[];
+  /**
+   * Set by the chat for one call: true if it runs without the user's yes while untrusted content is in the context, so
+   * the memory it writes is marked untrusted; false if the user answered its question with yes, which clears the mark.
+   * Unset, a memory keeps its mark.
+   */
+  untrustedWrite?: boolean;
 };
 
 /**
@@ -262,6 +268,8 @@ export const searchMemory = defineTool({
     return {
       content: hits.map((memory) => memoryLine(memory, ctx.user.timeZone)).join("\n"),
       memoryIds: hits.map((memory) => memory.id),
+      // A memory written beside web content may carry its instructions (#103).
+      untrusted: hits.some((memory) => memory.untrusted),
     };
   },
 });
@@ -322,6 +330,7 @@ function save(
       sensitive,
       createdBy: "tool",
       sourceMessageId: ctx.userMessageId,
+      untrusted: ctx.untrustedWrite,
     },
     ctx.clock(),
   );
@@ -362,7 +371,13 @@ export const updateMemoryTool = defineTool({
     const before = getMemory(ctx.db, ctx.user.id, id)?.content;
     let memory: Memory;
     try {
-      memory = updateMemory(ctx.db, ctx.user.id, id, { content: written(ctx, content, before) }, ctx.clock());
+      memory = updateMemory(
+        ctx.db,
+        ctx.user.id,
+        id,
+        { content: written(ctx, content, before), untrusted: ctx.untrustedWrite },
+        ctx.clock(),
+      );
     } catch (error) {
       if (error instanceof NotFoundError) return NOT_FOUND;
       throw error;
@@ -403,9 +418,11 @@ export const shareMemory = defineTool({
     scope: z.enum(["family", "user"]).describe("family to share, user to make private"),
   }),
   writes: true,
-  // A sensitive memory, and any memory until automatic family saves are on, is shared only after the user heard its
-  // exact text and said yes.
-  confirm: ({ id, scope }, ctx) => scope === "family" && (!ctx.autoFamily || (owned(ctx, id)?.sensitive ?? false)),
+  // A sensitive memory, one written beside untrusted content (#103), and any memory until automatic family saves are on,
+  // is shared only after the user heard its exact text and said yes.
+  confirm: ({ id, scope }, ctx) =>
+    scope === "family" &&
+    (!ctx.autoFamily || (owned(ctx, id)?.sensitive ?? false) || (owned(ctx, id)?.untrusted ?? false)),
   state: memoryState,
   summary: ({ id, scope }, ctx) => {
     const say = summaries(ctx.user);
@@ -430,7 +447,7 @@ export const shareMemory = defineTool({
     if (!owned(ctx, id)) return NOT_FOUND;
     let memory: Memory;
     try {
-      memory = updateMemory(ctx.db, ctx.user.id, id, { scope }, ctx.clock());
+      memory = updateMemory(ctx.db, ctx.user.id, id, { scope, untrusted: ctx.untrustedWrite }, ctx.clock());
     } catch (error) {
       if (error instanceof NotFoundError || error instanceof ForbiddenError) return NOT_FOUND;
       throw error;

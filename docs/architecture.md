@@ -67,7 +67,7 @@ SQLite through `bun:sqlite`, WAL mode, one file. Times are UTC in milliseconds. 
 | `message_urls` | `message_id`, `url`. The result URLs of a stored `web_search`, which `web_fetch` may read |
 | `message_sources` | `message_id`, `sources` JSON. The `sources` events of a stored web search or fetch result, shown again with the reply |
 | `memory_changes` | `message_id`, `memory_id`, `action` (`saved`, `updated`, `shared`), `updated_at`, `previous_content`. What a user message did to a memory last, the memory's `updated_at` after it and the earlier text its event showed, so the chat shows the chip under that message and knows if it changed since. Rows from before it existed have `updated_at` 0: they always count as changed |
-| `memories` | `id`, `scope` (`family`, `user`), `owner_user_id`, `content`, `previous_content`, `sensitive`, `suggested_scope` (`family` or null: the extractor suggests sharing it), `lang`, `embedding` BLOB, `embedding_model`, `source_message_id`, `created_by` (`user`, `tool`, `extractor`), `updated_at` |
+| `memories` | `id`, `scope` (`family`, `user`), `owner_user_id`, `content`, `previous_content`, `sensitive`, `suggested_scope` (`family` or null: the extractor suggests sharing it), `lang`, `embedding` BLOB, `embedding_model`, `source_message_id`, `created_by` (`user`, `tool`, `extractor`), `updated_at`, `untrusted` (written beside untrusted content without the user's yes, [tools.md](tools.md#untrusted-content)), `previous_untrusted` (the same for `previous_content`) |
 | `memory_tags` | `memory_id`, `tag` |
 | `lists` | `id`, `scope`, `owner_user_id`, `name` |
 | `reminders` | `id`, `list_id`, `created_by_user_id`, `assignee_user_id`, `title`, `due_at`, `time_zone`, `recurrence`, `status`, `completed_at`, `notified_at` |
