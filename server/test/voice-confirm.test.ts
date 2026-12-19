@@ -124,16 +124,16 @@ test("a spoken no in English gets the English sentence", async () => {
   expect(familyMemories()).toEqual([{ content: "Der Schornsteinfeger kommt am Montag.", scope: "user" }]);
 });
 
-test("a spoken cancel word saves nothing, and the usual closing sentence is spoken", async () => {
-  for (const [text, lang, sentence] of [
-    ["Abbrechen.", "de", "Okay, dann lasse ich das."],
-    ["Stopp.", "de", "Okay, dann lasse ich das."],
-    ["Vergiss es.", "de", "Okay, dann lasse ich das."],
-    ["Lass gut sein.", "de", "Okay, dann lasse ich das."],
-    ["Cancel.", "en", "Okay, I'll leave it."],
-    ["Never mind.", "en", "Okay, I'll leave it."],
-    ["Forget it.", "en", "Okay, I'll leave it."],
-  ] as const) {
+for (const [text, lang, sentence] of [
+  ["Abbrechen.", "de", "Okay, dann lasse ich das."],
+  ["Stopp.", "de", "Okay, dann lasse ich das."],
+  ["Vergiss es.", "de", "Okay, dann lasse ich das."],
+  ["Lass gut sein.", "de", "Okay, dann lasse ich das."],
+  ["Cancel.", "en", "Okay, I'll leave it."],
+  ["Never mind.", "en", "Okay, I'll leave it."],
+  ["Forget it.", "en", "Okay, I'll leave it."],
+] as const) {
+  test(`a spoken cancel word saves nothing, and the usual closing sentence is spoken: ${text}`, async () => {
     const { d, w, response } = await confirming(lang === "en" ? benToken : annaToken);
     await answer(w, d, response, text, lang);
     await until(() => sent(w, "speak.end").length === 1);
@@ -141,23 +141,17 @@ test("a spoken cancel word saves nothing, and the usual closing sentence is spok
     expect(familyMemories()).toEqual([]);
     // A cancel is an answer: the model must not ask again, as it may after a question nobody answered.
     expect(rows("SELECT content FROM messages WHERE role = 'tool'")).toEqual([{ content: "The user declined." }]);
-    rows("DELETE FROM messages");
-    for (const device of [d]) device.ws.close();
-    await until(() => w.closed, "worker closed");
-  }
-});
+  });
+}
 
-test("plain spoken no words save privately", async () => {
-  for (const text of ["Nein danke.", "Lieber nicht.", "Nicht für die Familie.", "Nope."]) {
+for (const text of ["Nein danke.", "Lieber nicht.", "Nicht für die Familie.", "Nope."]) {
+  test(`plain spoken no words save privately: ${text}`, async () => {
     const { d, w, response } = await confirming();
     await answer(w, d, response, text, text === "Nope." ? "en" : "de");
     await until(() => spoken(w).at(-1) === PRIVATE_SENTENCE);
     expect(familyMemories()).toEqual([{ content: "Der Schornsteinfeger kommt am Montag.", scope: "user" }]);
-    rows("DELETE FROM memories");
-    d.ws.close();
-    await until(() => w.closed, "worker closed");
-  }
-});
+  });
+}
 
 test("a tapped no through the device's confirm message saves privately", async () => {
   const { d, confirm, w } = await confirming();
@@ -314,11 +308,11 @@ test("a spoken family save names the tags it shares; a spoken yes shares them; t
   expect(tagsOf(Number(rows("SELECT id FROM memories")[0]?.id))).toEqual(["haus", "schlüssel"]);
 });
 
-test("a spoken share names the memory's tags; a spoken no shares nothing, a yes shares what was said", async () => {
-  for (const [said, scope] of [
-    ["Nein.", "user"],
-    ["Ja.", "family"],
-  ] as const) {
+for (const [said, scope] of [
+  ["Nein.", "user"],
+  ["Ja.", "family"],
+] as const) {
+  test(`a spoken share names the memory's tags; a spoken no shares nothing, a yes shares what was said: ${said}`, async () => {
     // Invented.
     const memory = createMemory(db, anna, {
       scope: "user",
@@ -335,11 +329,8 @@ test("a spoken share names the memory's tags; a spoken no shares nothing, a yes 
     await until(() => sent(w, "speak.end").length === 1);
     expect(rows("SELECT scope FROM memories WHERE id = ?", memory.id)).toEqual([{ scope }]);
     expect(tagsOf(memory.id)).toEqual(["überraschung"]);
-    rows("DELETE FROM memories");
-    d.ws.close();
-    await until(() => w.closed, "worker closed");
-  }
-});
+  });
+}
 
 test("a question speech would shorten is on the screen only: Lumi says so, and a spoken yes only repeats that", async () => {
   const { d, w, confirm, say } = await onScreen();
@@ -370,22 +361,18 @@ test("the screen-only sentence is in the profile language", async () => {
   expect(spoken(w)).toEqual(["Gern.", "Please confirm that on the screen."]);
 });
 
-test("to a question on the screen only, a spoken no saves privately and a cancel word saves nothing", async () => {
-  for (const [text, sentence, memories] of [
-    ["Nein.", PRIVATE_SENTENCE, [{ content: "Das Geschenk liegt im Schrank.", scope: "user" }]],
-    ["Abbrechen.", "Okay, dann lasse ich das.", []],
-  ] as const) {
-    const { d, w, say } = await onScreen();
+for (const [text, sentence, memories] of [
+  ["Nein.", PRIVATE_SENTENCE, [{ content: "Das Geschenk liegt im Schrank.", scope: "user" }]],
+  ["Abbrechen.", "Okay, dann lasse ich das.", []],
+] as const) {
+  test(`to a question on the screen only, a spoken no saves privately and a cancel word saves nothing: ${text}`, async () => {
+    const { w, say } = await onScreen();
     say(text);
     await until(() => sent(w, "speak.end").length === 1);
     expect(spoken(w).at(-1)).toBe(sentence);
     expect(familyMemories()).toEqual([...memories]);
-    rows("DELETE FROM memories");
-    rows("DELETE FROM messages");
-    d.ws.close();
-    await until(() => w.closed, "worker closed");
-  }
-});
+  });
+}
 
 test("to a question on the screen only, anything else declines and becomes the next request", async () => {
   const { d, w, response, say } = await onScreen(annaToken, reply("Morgen wird es sonnig."));
@@ -403,8 +390,8 @@ test("to a question on the screen only, anything else declines and becomes the n
   ]);
 });
 
-test("to a question on the screen only, an utterance that began before it came is no answer: it becomes the next turn", async () => {
-  for (const text of ["Nein.", "Ja."]) {
+for (const text of ["Nein.", "Ja."]) {
+  test(`to a question on the screen only, an utterance that began before it came is no answer: it becomes the next turn: ${text}`, async () => {
     const { d, w } = await open();
     const wait = gate();
     llm.script([{ wait: wait.promise }, ...callTools(GIFT_SAVE)], reply("Okay."));
@@ -425,11 +412,8 @@ test("to a question on the screen only, an utterance that began before it came i
       "Merk dir für alle, das Geschenk liegt im Schrank",
       text,
     ]);
-    rows("DELETE FROM messages");
-    d.ws.close();
-    await until(() => w.closed, "worker closed");
-  }
-});
+  });
+}
 
 test("a yes during the screen-only sentence, a barge-in, late audio and a yes during the repeat approve nothing", async () => {
   const { d, w } = await open();
@@ -461,8 +445,8 @@ test("a yes during the screen-only sentence, a barge-in, late audio and a yes du
   expect(states(d).at(-1)).toBe("confirming");
 });
 
-test("a tapped screen-only question, then a spoken one: a yes counts only after the new question's own first frame", async () => {
-  for (const when of ["before", "after"] as const) {
+for (const when of ["before", "after"] as const) {
+  test(`a tapped screen-only question, then a spoken one: a yes counts only after the new question's own first frame: ${when}`, async () => {
     const { d, w } = await open();
     llm.script(callTools(GIFT_SAVE, SAVE_FAMILY), reply("Gespeichert."), reply("Okay."));
     transcript(w, "Merk dir zwei Sachen für alle");
@@ -490,12 +474,8 @@ test("a tapped screen-only question, then a spoken one: a yes counts only after 
       await until(() => familyMemories().length === 2);
       expect(familyMemories()).toEqual([gift, { content: "Der Schornsteinfeger kommt am Montag.", scope: "family" }]);
     }
-    rows("DELETE FROM memories");
-    rows("DELETE FROM messages");
-    d.ws.close();
-    await until(() => w.closed, "worker closed");
-  }
-});
+  });
+}
 
 test("a spoken question, then a screen-only one: the spoken yes approves the first, a yes to the second nothing", async () => {
   const { d, w } = await open();
@@ -534,11 +514,11 @@ test("a screen-only question that times out after a spoken yes saves nothing and
   expect(familyMemories()).toEqual([]);
 });
 
-test("a memory that changes between the spoken question and the yes is not written", async () => {
-  for (const name of ["share_memory", "update_memory"] as const) {
-    for (const change of ["text", "tags", "deleted", "private"] as const) {
-      // Only a family memory can be made private.
-      if (change === "private" && name === "share_memory") continue;
+for (const name of ["share_memory", "update_memory"] as const) {
+  for (const change of ["text", "tags", "deleted", "private"] as const) {
+    // Only a family memory can be made private.
+    if (change === "private" && name === "share_memory") continue;
+    test(`a memory that changes between the spoken question and the yes is not written: ${name}, ${change}`, async () => {
       // Invented.
       const memory = createMemory(db, anna, {
         scope: name === "share_memory" ? "user" : "family",
@@ -565,16 +545,12 @@ test("a memory that changes between the spoken question and the yes is not writt
       ]);
       expect(rows("SELECT id, content, scope FROM memories"), what).toEqual(before);
       expect(rows("SELECT memory_id, tag FROM memory_tags ORDER BY tag"), what).toEqual(tagsBefore);
-      rows("DELETE FROM memories");
-      rows("DELETE FROM messages");
-      d.ws.close();
-      await until(() => w.closed, "worker closed");
-    }
+    });
   }
-});
+}
 
-test("a spoken yes and a tapped no to the same question: only the first counts", async () => {
-  for (const first of ["spoken", "tapped"] as const) {
+for (const first of ["spoken", "tapped"] as const) {
+  test(`a spoken yes and a tapped no to the same question: only the first counts: ${first}`, async () => {
     const { d, w, response, confirm } = await confirming(annaToken, reply("Gespeichert."), TAGGED_SAVE);
     const tapNo = () => d.send({ type: "confirm", confirmationId: confirm.confirmationId, approve: false });
     if (first === "spoken") {
@@ -596,12 +572,8 @@ test("a spoken yes and a tapped no to the same question: only the first counts",
       d.log.filter((m) => m.type === "memory"),
       first,
     ).toHaveLength(1);
-    rows("DELETE FROM memories");
-    rows("DELETE FROM messages");
-    d.ws.close();
-    await until(() => w.closed, "worker closed");
-  }
-});
+  });
+}
 
 test("a spoken question names one, two or more tags of what goes to the family, in German and English", () => {
   const ctx = toolContext();

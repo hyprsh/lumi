@@ -131,7 +131,6 @@ test("a second session of the same user closes the first", async () => {
 
 test("a spoken turn: transcript, voice message, sentences to the worker, audio to the device, back to listening", async () => {
   const { d, w, ready } = await open();
-  await until(() => llm.requests.length === 1); // the warm-up
   llm.script([
     { text: "Um 7:30 Uhr kommt **Ben**. " },
     { text: "Danach gibt es Kuchen" },
@@ -254,7 +253,6 @@ test("a reply with nothing to speak ends at once and goes back to listening", as
 
 test("a transcript without letters starts no turn", async () => {
   const { d, w } = await open();
-  await until(() => llm.requests.length === 1);
   transcript(w, " ");
   transcript(w, "… 42?");
   await Bun.sleep(50);
@@ -310,7 +308,6 @@ test("tool, memory and sources events are passed on", async () => {
 
 test("a failing model is an error that is not fatal; the session goes on", async () => {
   const { d, w } = await open();
-  await until(() => llm.requests.length === 1);
   llm.script(500);
   transcript(w, "Hallo");
   expect(await d.next("error")).toEqual({
