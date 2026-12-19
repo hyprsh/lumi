@@ -143,7 +143,7 @@ test("a turn streams start, deltas and done, and stores the reply with its respo
   const response = await chat(annaToken, { text: "Hallo Lumi", clientMessageId: "first" });
   expect(response.status).toBe(200);
   expect(response.headers.get("content-type")).toBe("text/event-stream");
-  expect(response.headers.get("cache-control")).toBe("no-cache");
+  expect(response.headers.get("cache-control")).toBe("no-store");
   const events = await sse(response).rest();
   expect(events.map((e) => e.event)).toEqual(["start", "delta", "delta", "done"]);
   const start = events[0]?.data ?? {};

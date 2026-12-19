@@ -23,6 +23,21 @@ struct DeviceSessionTests {
         DeviceSession(store: store, deviceName: "Test Phone", urlSession: StubProtocol.session)
     }
 
+    @Test(arguments: [nil, Credentials(server: URL(string: "https://lumi.example")!, token: "old")])
+    func aNewSessionClearsTheCacheOfItsURLSession(credentials: Credentials?) {
+        let cache = URLCache(memoryCapacity: 1_000_000, diskCapacity: 0)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = cache
+        let request = URLRequest(url: URL(string: "https://lumi.example/api/memories")!)
+        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        cache.storeCachedResponse(CachedURLResponse(response: response, data: Data("[]".utf8)), for: request)
+        #expect(cache.cachedResponse(for: request) != nil)
+        _ = DeviceSession(
+            store: MemoryTokenStore(credentials), deviceName: "Test Phone",
+            urlSession: URLSession(configuration: configuration))
+        #expect(cache.cachedResponse(for: request) == nil)
+    }
+
     @Test func pairsAndStoresTheCredentials() async throws {
         let store = MemoryTokenStore()
         let device = session(store)

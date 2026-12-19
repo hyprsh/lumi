@@ -26,6 +26,8 @@ public final class DeviceSession {
         self.store = store
         self.deviceName = deviceName
         self.urlSession = urlSession
+        // Builds from before the server sent `Cache-Control: no-store` left answers in the session's cache.
+        urlSession.configuration.urlCache?.removeAllCachedResponses()
         do {
             credentials = try store.load()
         } catch {

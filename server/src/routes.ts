@@ -72,7 +72,7 @@ export class HttpError extends Error {
 const STATUS_BY_CODE: Record<string, number> = { bad_request: 400, reply_running: 409 };
 
 export function errorResponse(status: number, code: string, message: string): Response {
-  return Response.json({ error: { code, message } }, { status });
+  return Response.json({ error: { code, message } }, { status, headers: { "Cache-Control": "no-store" } });
 }
 
 function toErrorResponse(error: unknown): Response | undefined {
@@ -618,7 +618,7 @@ export function createHandler(db: Database, options: Options) {
     ],
   ];
 
-  const fetch = async (req: Request, server: Bun.Server<VoiceData>): Promise<Response | undefined> => {
+  const handle = async (req: Request, server: Bun.Server<VoiceData>): Promise<Response | undefined> => {
     const path = new URL(req.url).pathname;
     const file = req.method === "GET" ? staticFile(path) : undefined;
     if (file) return file;
@@ -648,6 +648,12 @@ export function createHandler(db: Database, options: Options) {
       if (!response) throw error;
       return response;
     }
+  };
+  // No answer may be kept by a cache, such as the app's on-disk one: it holds family data.
+  const fetch = async (req: Request, server: Bun.Server<VoiceData>): Promise<Response | undefined> => {
+    const response = await handle(req, server);
+    response?.headers.set("Cache-Control", "no-store");
+    return response;
   };
   return { fetch, websocket: voice.websocket, health };
 }
