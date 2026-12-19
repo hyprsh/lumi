@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { connect } from "node:net";
-import { afterAll, beforeEach, expect, test } from "bun:test";
+import { afterAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { createPairingCode } from "../src/auth.ts";
 import { openDatabase } from "../src/db.ts";
 import { startServer } from "../src/server.ts";
@@ -619,4 +619,56 @@ test("only the owner sees a suggestion", async () => {
   }).id;
   expect((await memories("", annaToken)).find((m) => m.id === id)?.suggestedScope).toBe("family");
   expect((await memories("", benToken)).find((m) => m.id === id)?.suggestedScope).toBeNull();
+});
+
+test("every answer is no-store: JSON, errors, 204, a refused upgrade and the page", async () => {
+  const memory = createMemory(db, anna, { scope: "user", content: "Anna likes tea", createdBy: "user" }, clock);
+  const conversation = (await (
+    await call("/api/conversations", { method: "POST", token: annaToken, json: {} })
+  ).json()) as {
+    id: number;
+  };
+  const answers: [string, number, () => Promise<Response>][] = [
+    ["health", 200, () => call("/api/health")],
+    ["me", 200, () => call("/api/me", { token: annaToken })],
+    ["devices", 200, () => call("/api/devices", { token: annaToken })],
+    ["users", 200, () => call("/api/users", { token: annaToken })],
+    ["conversations", 200, () => call("/api/conversations", { token: annaToken })],
+    ["messages", 200, () => call(`/api/conversations/${conversation.id}/messages`, { token: annaToken })],
+    ["search", 200, () => call("/api/search?q=tea", { token: annaToken })],
+    ["memories", 200, () => call("/api/memories", { token: annaToken })],
+    [
+      "memory 201",
+      201,
+      () => call("/api/memories", { method: "POST", token: annaToken, json: { content: "x", scope: "user" } }),
+    ],
+    ["204", 204, () => call(`/api/memories/${memory.id}`, { method: "DELETE", token: annaToken })],
+    ["400", 400, () => call("/api/search", { token: annaToken })],
+    ["401", 401, () => call("/api/me")],
+    ["403", 403, () => call("/api/users", { token: benToken })],
+    ["404 route", 404, () => call("/api/nothing", { token: annaToken })],
+    ["404 id", 404, () => call("/api/memories/999999", { method: "DELETE", token: annaToken })],
+    ["upgrade refused", 400, () => call("/api/voice", { token: annaToken })],
+    ["page", 200, () => call("/")],
+    ["404 outside /api", 404, () => call("/nothing")],
+  ];
+  for (const [what, status, answer] of answers) {
+    const response = await answer();
+    expect([what, response.status]).toEqual([what, status]);
+    expect([what, response.headers.get("cache-control")]).toEqual([what, "no-store"]);
+  }
+});
+
+test("an unexpected error is a 500 that is no-store too", async () => {
+  const errors = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    db.close();
+    const response = await call("/api/me", { token: annaToken });
+    expect(response.status).toBe(500);
+    expect(await errorCode(response)).toBe("internal");
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(errors).toHaveBeenCalledTimes(1);
+  } finally {
+    errors.mockRestore();
+  }
 });

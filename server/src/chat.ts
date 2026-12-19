@@ -639,7 +639,7 @@ export function createChat(db: Database, options: ChatOptions) {
         cleanup();
       },
     });
-    return new Response(body, { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } });
+    return new Response(body, { headers: { "Content-Type": "text/event-stream" } });
   }
 
   /** One reply per conversation at a time, so replies stay in the order of their messages. */
