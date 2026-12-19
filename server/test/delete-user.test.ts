@@ -4,7 +4,7 @@ import { cpSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import { createPairingCode, deleteUser, pairDevice } from "../src/auth.ts";
+import { createPairingCode, deleteUser } from "../src/auth.ts";
 import { openDatabase } from "../src/db.ts";
 import { createExtractor } from "../src/extract.ts";
 import { createMemories } from "../src/memory.ts";
@@ -23,6 +23,7 @@ import {
 } from "../src/store.ts";
 import { fakeVector, startFakeEmbed } from "./fake-embed.ts";
 import { gate, reply, startFakeLlm } from "./fake-llm.ts";
+import { pairToken, until } from "./helpers.ts";
 
 const profile = { locale: "de-DE", timeZone: "Europe/Berlin" };
 const MINUTE = 60_000;
@@ -68,12 +69,7 @@ afterAll(async () => {
   await embedder.stop();
 });
 
-function tokenFor(userId: number): string {
-  const { code } = createPairingCode(db, userId, clock);
-  const paired = pairDevice(db, code, "Test", "ios", clock);
-  if (!paired) throw new Error("pairing failed");
-  return paired.token;
-}
+const tokenFor = (userId: number) => pairToken(db, userId, clock);
 
 function call(path: string, init: RequestInit & { token?: string; json?: unknown } = {}) {
   const headers = new Headers(init.headers);
@@ -84,11 +80,6 @@ function call(path: string, init: RequestInit & { token?: string; json?: unknown
     headers,
     body: init.json === undefined ? init.body : JSON.stringify(init.json),
   });
-}
-
-async function until(condition: () => boolean, what = "condition") {
-  for (let i = 0; i < 400 && !condition(); i++) await Bun.sleep(5);
-  if (!condition()) throw new Error(`${what} not reached`);
 }
 
 type Row = Record<string, unknown>;

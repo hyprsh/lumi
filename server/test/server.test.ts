@@ -1,11 +1,12 @@
 import type { Database } from "bun:sqlite";
 import { connect } from "node:net";
 import { afterAll, beforeEach, expect, test } from "bun:test";
-import { createPairingCode, pairDevice } from "../src/auth.ts";
+import { createPairingCode } from "../src/auth.ts";
 import { openDatabase } from "../src/db.ts";
 import { startServer } from "../src/server.ts";
 import { createMemory, createUser } from "../src/store.ts";
 import { startFakeEmbed } from "./fake-embed.ts";
+import { pairToken } from "./helpers.ts";
 
 const profile = { locale: "de-DE", timeZone: "Europe/Berlin" };
 let clock = 1_800_000_000_000;
@@ -37,12 +38,7 @@ afterAll(async () => {
   await embedder.stop();
 });
 
-function tokenFor(userId: number): string {
-  const { code } = createPairingCode(db, userId, clock);
-  const paired = pairDevice(db, code, "Test", "ios", clock);
-  if (!paired) throw new Error("pairing failed");
-  return paired.token;
-}
+const tokenFor = (userId: number) => pairToken(db, userId, clock);
 
 function call(path: string, init: RequestInit & { token?: string; json?: unknown } = {}) {
   const headers = new Headers(init.headers);

@@ -1,6 +1,5 @@
 import type { Database } from "bun:sqlite";
 import { afterAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { createPairingCode, pairDevice } from "../src/auth.ts";
 import { openDatabase } from "../src/db.ts";
 import type { Options } from "../src/routes.ts";
 import { startServer } from "../src/server.ts";
@@ -31,6 +30,7 @@ import {
 import { z } from "zod";
 import { callTools, gate, reply, startFakeLlm, type LlmMessage, type LlmRequest, type ToolCall } from "./fake-llm.ts";
 import { startFakeEmbed } from "./fake-embed.ts";
+import { pairToken, until } from "./helpers.ts";
 
 const profile = { locale: "de-DE", timeZone: "Europe/Berlin" };
 const MINUTE = 60_000;
@@ -77,12 +77,7 @@ afterAll(async () => {
   await embedder.stop();
 });
 
-function tokenFor(userId: number): string {
-  const { code } = createPairingCode(db, userId, clock);
-  const paired = pairDevice(db, code, "Test", "ios", clock);
-  if (!paired) throw new Error("pairing failed");
-  return paired.token;
-}
+const tokenFor = (userId: number) => pairToken(db, userId, clock);
 
 function call(path: string, init: RequestInit & { token?: string; json?: unknown } = {}) {
   const headers = new Headers(init.headers);
@@ -168,11 +163,6 @@ async function turn(token: string, body: ChatBody) {
   const response = await chat(token, body);
   expect(response.status).toBe(200);
   return sse(response).rest();
-}
-
-async function until(condition: () => boolean) {
-  for (let i = 0; i < 400 && !condition(); i++) await Bun.sleep(5);
-  if (!condition()) throw new Error("condition not reached");
 }
 
 type Row = Record<string, unknown>;

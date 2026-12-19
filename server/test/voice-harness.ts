@@ -2,7 +2,6 @@
 import { type Database } from "bun:sqlite";
 import { afterAll, beforeAll, beforeEach } from "bun:test";
 import { z } from "zod";
-import { createPairingCode, pairDevice } from "../src/auth.ts";
 import { openDatabase } from "../src/db.ts";
 import { type Options } from "../src/routes.ts";
 import { startServer } from "../src/server.ts";
@@ -11,6 +10,7 @@ import { defaultTools, defineTool, type ToolContext } from "../src/tools.ts";
 import { startFakeEmbed } from "./fake-embed.ts";
 import { callTools, gate, reply, startFakeLlm } from "./fake-llm.ts";
 import { startFakeWorker, type FakeWorkerSession } from "./fake-worker.ts";
+import { pairToken, until } from "./helpers.ts";
 
 export const profile = { locale: "de-DE", timeZone: "Europe/Berlin" };
 
@@ -47,17 +47,9 @@ export function restart(options: Partial<Options> = {}) {
   });
 }
 
-export function tokenFor(userId: number): string {
-  const { code } = createPairingCode(db, userId, clock);
-  const paired = pairDevice(db, code, "Test", "ios", clock);
-  if (!paired) throw new Error("pairing failed");
-  return paired.token;
-}
+export const tokenFor = (userId: number) => pairToken(db, userId, clock);
 
-export async function until(condition: () => boolean, what = "condition") {
-  for (let i = 0; i < 400 && !condition(); i++) await Bun.sleep(5);
-  if (!condition()) throw new Error(`${what} not reached`);
-}
+export { until };
 
 export type Row = Record<string, unknown>;
 

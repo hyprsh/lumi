@@ -1,6 +1,5 @@
 import type { Database } from "bun:sqlite";
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import { createPairingCode, pairDevice } from "../src/auth.ts";
 import { openDatabase } from "../src/db.ts";
 import { createExtractor, decideScope, type ExtractorOptions } from "../src/extract.ts";
 import { createMemories } from "../src/memory.ts";
@@ -16,6 +15,7 @@ import {
 } from "../src/store.ts";
 import { gate, reply, startFakeLlm } from "./fake-llm.ts";
 import { startFakeEmbed } from "./fake-embed.ts";
+import { pairToken, until } from "./helpers.ts";
 
 const MINUTE = 60_000;
 const START = 1_800_000_000_000;
@@ -97,11 +97,6 @@ const memoryRows = () =>
   );
 const marker = (conversationId: number) =>
   rows("SELECT extracted_until_message_id AS id FROM conversations WHERE id = ?", conversationId)[0]?.id ?? null;
-
-async function until(condition: () => boolean) {
-  for (let i = 0; i < 400 && !condition(); i++) await Bun.sleep(5);
-  if (!condition()) throw new Error("condition not reached");
-}
 
 test("a fact from a user message is saved private for the owner after the idle time", async () => {
   const extract = extractor();
@@ -1120,10 +1115,7 @@ function serve() {
     extract: { sweepMs: 10 },
   });
   stops.push(() => (live = false));
-  const { code } = createPairingCode(db, anna, clock);
-  const paired = pairDevice(db, code, "Test", "ios", clock);
-  if (!paired) throw new Error("pairing failed");
-  return paired.token;
+  return pairToken(db, anna, clock);
 }
 
 function post(token: string, body: { text: string; conversationId?: number }) {

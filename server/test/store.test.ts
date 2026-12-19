@@ -536,6 +536,34 @@ describe("German search", () => {
   });
 });
 
+const rankingTexts = [
+  "lime pear",
+  "pear pear pear and a long tail of other words here",
+  "lime",
+  "pear",
+  "plum",
+  "fig",
+  "kiwi lime lime",
+  "pear tree in the garden of the old house near the river bank",
+];
+const rankingQueries = ["pear", "lime", "lime pear", "pear tree", "kiwi lime"];
+
+function expectBm25(source: "memories" | "messages") {
+  const index = `${source}_fts`;
+  for (const query of ["pear", "lime pear", "kiwi lime", "Müsli", "muesli", "aaaa", "pear tree", "Café"]) {
+    const built = buildSearchQuery(query);
+    if (built.kind !== "match") throw new Error(query);
+    const fts = db
+      .query<{ id: number; score: number }, [string]>(
+        `SELECT rowid AS id, -bm25(${index}) AS score FROM ${index} WHERE ${index} MATCH ?`,
+      )
+      .all(built.match);
+    const scores = keywordScores(db, anna, built.match, built.terms, source);
+    expect(fts.length, query).toBeGreaterThan(0);
+    for (const row of fts) expect(scores.get(row.id) ?? Number.NaN, query).toBeCloseTo(row.score, 9);
+  }
+}
+
 describe("keyword ranking", () => {
   let now = 1000;
   const saved = (userId: number, content: string, scope: "family" | "user" = "user", tags: string[] = []) =>
@@ -585,29 +613,17 @@ describe("keyword ranking", () => {
     expect(order("lime pear")).toEqual([pear, lime]);
   });
 
-  const annaRows = [
-    "lime pear",
-    "pear pear pear and a long tail of other words here",
-    "lime",
-    "pear",
-    "plum",
-    "fig",
-    "kiwi lime lime",
-    "pear tree in the garden of the old house near the river bank",
-  ];
-  const queries = ["pear", "lime", "lime pear", "pear tree", "kiwi lime"];
-
   // Enough rows that the IDFs are off their floor, so row count, hit counts and average length all matter.
   test("many long or short private rows of another user with the words change nothing", () => {
-    for (const content of annaRows) saved(anna, content);
-    const before = queries.map(order);
+    for (const content of rankingTexts) saved(anna, content);
+    const before = rankingQueries.map(order);
     for (let i = 0; i < 20; i++) saved(ben, i % 2 ? "pear" : `lime ${"x".repeat(400)}`);
-    expect(queries.map(order)).toEqual(before);
+    expect(rankingQueries.map(order)).toEqual(before);
   });
 
   test("for a single user the order is FTS5's bm25 order", () => {
-    for (const content of annaRows) saved(anna, content);
-    for (const query of queries) {
+    for (const content of rankingTexts) saved(anna, content);
+    for (const query of rankingQueries) {
       const built = buildSearchQuery(query);
       if (built.kind !== "match") throw new Error(`not a match query: ${query}`);
       const fts = db
@@ -635,14 +651,7 @@ describe("keyword ranking", () => {
 
   test("one user: each score is FTS5's bm25", () => {
     const rows = [
-      "lime pear",
-      "pear pear pear and a long tail of other words here",
-      "lime",
-      "pear",
-      "plum",
-      "fig",
-      "kiwi lime lime",
-      "pear tree in the garden of the old house near the river bank",
+      ...rankingTexts,
       "Müsli für die Kinder, Müsli ist alle",
       "Muesli von Oma",
       "aaaaaa",
@@ -650,18 +659,7 @@ describe("keyword ranking", () => {
       "Café crème",
     ];
     for (const content of rows) saved(anna, content);
-    for (const q of ["pear", "lime pear", "kiwi lime", "Müsli", "muesli", "aaaa", "pear tree", "Café"]) {
-      const built = buildSearchQuery(q);
-      if (built.kind !== "match") throw new Error(q);
-      const fts = db
-        .query<{ id: number; score: number }, [string]>(
-          "SELECT rowid AS id, -bm25(memories_fts) AS score FROM memories_fts WHERE memories_fts MATCH ?",
-        )
-        .all(built.match);
-      const scores = keywordScores(db, anna, built.match, built.terms);
-      expect(fts.length, q).toBeGreaterThan(0);
-      for (const row of fts) expect(scores.get(row.id) ?? Number.NaN, q).toBeCloseTo(row.score, 9);
-    }
+    expectBm25("memories");
   });
 
   test("ß and ss, umlauts, a hyphenated word and a quoted phrase rank as before", () => {
@@ -730,18 +728,6 @@ describe("chat search ranking", () => {
     searchMessages(db, userId, query, limit).map((m) => m.id);
   beforeEach(() => chats.clear());
 
-  const annaTexts = [
-    "lime pear",
-    "pear pear pear and a long tail of other words here",
-    "lime",
-    "pear",
-    "plum",
-    "fig",
-    "kiwi lime lime",
-    "pear tree in the garden of the old house near the river bank",
-  ];
-  const queries = ["pear", "lime", "lime pear", "pear tree", "kiwi lime"];
-
   // Issue 143: FTS5's bm25 counted every row of the index, so Ben's "pear" made "pear" more common for Anna.
   test("another user's message does not change the order", () => {
     const lime = say(anna, "lime");
@@ -761,41 +747,41 @@ describe("chat search ranking", () => {
   });
 
   test("another user's messages deleted with their conversation change nothing", () => {
-    for (const text of annaTexts) say(anna, text);
-    const before = queries.map((q) => order(anna, q));
+    for (const text of rankingTexts) say(anna, text);
+    const before = rankingQueries.map((q) => order(anna, q));
     const bens = createConversation(db, ben).id;
     for (let i = 0; i < 12; i++) appendMessage(db, ben, bens, { role: "user", content: i % 2 ? "pear" : "lime" });
-    expect(queries.map((q) => order(anna, q))).toEqual(before);
+    expect(rankingQueries.map((q) => order(anna, q))).toEqual(before);
     deleteConversation(db, ben, bens);
-    expect(queries.map((q) => order(anna, q))).toEqual(before);
+    expect(rankingQueries.map((q) => order(anna, q))).toEqual(before);
   });
 
   // The row count, the total length and so the IDFs and the average length would move with Ben's rows.
   test("messages of another user without the words change nothing", () => {
-    for (const text of annaTexts) say(anna, text);
-    const before = queries.map((q) => order(anna, q));
+    for (const text of rankingTexts) say(anna, text);
+    const before = rankingQueries.map((q) => order(anna, q));
     for (let i = 0; i < 12; i++) say(ben, i % 2 ? "plum" : `fig ${"x".repeat(400)}`, i % 4 < 2 ? "user" : "assistant");
-    expect(queries.map((q) => order(anna, q))).toEqual(before);
+    expect(rankingQueries.map((q) => order(anna, q))).toEqual(before);
   });
 
   // The hit counts would make the words look more common.
   test("messages of another user with the words change nothing", () => {
-    for (const text of annaTexts) say(anna, text);
-    const before = queries.map((q) => order(anna, q));
+    for (const text of rankingTexts) say(anna, text);
+    const before = rankingQueries.map((q) => order(anna, q));
     for (let i = 0; i < 12; i++) say(ben, i % 2 ? "pear" : "lime", i % 4 < 2 ? "user" : "assistant");
-    expect(queries.map((q) => order(anna, q))).toEqual(before);
+    expect(rankingQueries.map((q) => order(anna, q))).toEqual(before);
   });
 
   test("tool results, hers or his, are not counted", () => {
-    for (const text of annaTexts) say(anna, text);
-    const before = queries.map((q) => order(anna, q));
+    for (const text of rankingTexts) say(anna, text);
+    const before = rankingQueries.map((q) => order(anna, q));
     for (let i = 0; i < 12; i++) say(i % 2 ? anna : ben, `pear lime ${"y".repeat(300)}`, "tool");
-    expect(queries.map((q) => order(anna, q))).toEqual(before);
+    expect(rankingQueries.map((q) => order(anna, q))).toEqual(before);
   });
 
   test("for a single user the order is FTS5's bm25 order", () => {
-    for (const [i, text] of annaTexts.entries()) say(anna, text, i % 2 ? "assistant" : "user");
-    for (const query of queries) {
+    for (const [i, text] of rankingTexts.entries()) say(anna, text, i % 2 ? "assistant" : "user");
+    for (const query of rankingQueries) {
       const built = buildSearchQuery(query);
       if (built.kind !== "match") throw new Error(`not a match query: ${query}`);
       const fts = db
@@ -810,7 +796,7 @@ describe("chat search ranking", () => {
 
   test("one user: each score is FTS5's bm25", () => {
     const texts = [
-      ...annaTexts,
+      ...rankingTexts,
       "Müsli für die Kinder, Müsli ist alle",
       "Muesli von Oma",
       "aaaaaa",
@@ -818,18 +804,7 @@ describe("chat search ranking", () => {
       "pear 🍐 and 🍐 tree",
     ];
     for (const [i, text] of texts.entries()) say(anna, text, i % 3 ? "user" : "assistant");
-    for (const q of ["pear", "lime pear", "kiwi lime", "Müsli", "muesli", "aaaa", "pear tree", "Café"]) {
-      const built = buildSearchQuery(q);
-      if (built.kind !== "match") throw new Error(q);
-      const fts = db
-        .query<{ id: number; score: number }, [string]>(
-          "SELECT rowid AS id, -bm25(messages_fts) AS score FROM messages_fts WHERE messages_fts MATCH ?",
-        )
-        .all(built.match);
-      const scores = keywordScores(db, anna, built.match, built.terms, "messages");
-      expect(fts.length, q).toBeGreaterThan(0);
-      for (const row of fts) expect(scores.get(row.id) ?? Number.NaN, q).toBeCloseTo(row.score, 9);
-    }
+    expectBm25("messages");
   });
 
   test("the limit keeps the best, not the newest", () => {
@@ -852,7 +827,7 @@ describe("chat search ranking", () => {
       if (built.kind !== "match") throw new Error("not a match query");
       return keywordScores(db, anna, built.match, built.terms, "messages");
     };
-    for (const text of annaTexts) say(anna, text);
+    for (const text of rankingTexts) say(anna, text);
     const before = pearScores();
     expect(before.size).toBeGreaterThan(0);
     for (let i = 0; i < 5; i++) say(ben, `fig ${"x".repeat(300)}`);
@@ -873,7 +848,7 @@ describe("chat search ranking", () => {
   });
 
   test("a deleted conversation of her own stops counting", () => {
-    for (const text of annaTexts) say(anna, text);
+    for (const text of rankingTexts) say(anna, text);
     const built = buildSearchQuery("pear lime");
     if (built.kind !== "match") throw new Error("not a match query");
     const scores = () => keywordScores(db, anna, built.match, built.terms, "messages");
