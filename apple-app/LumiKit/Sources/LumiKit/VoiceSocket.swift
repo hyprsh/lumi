@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 public enum VoiceSocketError: Error, Equatable, Sendable {
     case notConnected
@@ -133,8 +134,17 @@ public actor VoiceSocket: VoiceConnection {
 
     /// A pong proves the upgrade succeeded.
     private static func ping(_ task: URLSessionWebSocketTask) async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-            task.sendPing { error in
+        try await first { task.sendPing(pongReceiveHandler: $0) }
+    }
+
+    /// Waits for the handler that `body` gets to be called. Only its first call counts: a crash report from an iPhone
+    /// shows the pong handler resuming the continuation a second time, which ends the app.
+    static func first(_ body: (@escaping @Sendable ((any Error)?) -> Void) -> Void) async throws {
+        let waiting = Mutex<CheckedContinuation<Void, any Error>?>(nil)
+        try await withCheckedThrowingContinuation { continuation in
+            waiting.withLock { $0 = continuation }
+            body { error in
+                guard let continuation = waiting.withLock({ $0.take() }) else { return }
                 if let error { continuation.resume(throwing: error) } else { continuation.resume() }
             }
         }
