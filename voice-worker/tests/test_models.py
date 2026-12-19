@@ -262,7 +262,9 @@ async def test_speech_is_detected_while_audio_is_synthesised(host: Host):
         tries = 0
         for i, (lang, text) in enumerate(SENTENCES[:4]):
             utterance = np.concatenate([silence(300), host.say(text, lang), silence(1500)])
-            await speak(ws, 100 + i, "de", segments=8)
+            # Long enough that synthesis outlasts the sentence: 12 segments take about 5.7 s, the longest sentence
+            # is reported after 3.8 s.
+            await speak(ws, 100 + i, "de", segments=12)
             sender = asyncio.create_task(stream(ws, utterance))
             seen, audio_after_transcript = [], 0
             while (message := await receive(ws)) != {"type": "speak.done", "response": 100 + i}:
