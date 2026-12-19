@@ -164,6 +164,19 @@ struct VoiceSocketTests {
             ])
     }
 
+    @Test func aHandlerCalledTwiceCountsOnce() async throws {
+        try await VoiceSocket.first { handler in
+            handler(nil)
+            handler(URLError(.cancelled))
+        }
+        await #expect(throws: URLError.self) {
+            try await VoiceSocket.first { handler in
+                handler(URLError(.cancelled))
+                handler(nil)
+            }
+        }
+    }
+
     @Test func sendingWhileNotConnectedThrows() async {
         let socket = VoiceSocket(server: URL(string: "https://lumi.example.ts.net")!, token: "device-token")
         await #expect(throws: VoiceSocketError.notConnected) { try await socket.send(.text("hello")) }
