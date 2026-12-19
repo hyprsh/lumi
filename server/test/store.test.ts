@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { cpSync, mkdtempSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, test } from "bun:test";
@@ -239,6 +239,27 @@ describe("migrations", () => {
     expect(memoryChanges(current, annaId, [message.id]).get(message.id)).toEqual([
       expect.objectContaining({ id: tea, action: "saved", changedSince: true, previousContent: null }) as MemoryChange,
     ]);
+    current.close();
+  });
+
+  test("008 leaves every existing memory judged: none of them is sent to the extractor", () => {
+    const dir = mkdtempSync(join(tmpdir(), "lumi-mig-"));
+    for (const name of readdirSync(new URL("../migrations/", import.meta.url)).filter((n) => n < "008")) {
+      cpSync(new URL(`../migrations/${name}`, import.meta.url), join(dir, name));
+    }
+    const path = join(dir, "test.db");
+    const old = openDatabase(path, new URL(`file://${dir}/`));
+    const annaId = createUser(old, { name: "Anna", role: "admin", locale: "de-DE", timeZone: "UTC" }).id;
+    // Invented. Inserted by hand, as a tool saved it before 008.
+    old
+      .query("INSERT INTO memories (scope, owner_user_id, content, created_by, updated_at) VALUES (?, ?, ?, 'tool', 1)")
+      .run("user", annaId, "Anna hat Rückenschmerzen");
+    old.close();
+    const current = openDatabase(path);
+    expect(current.query("SELECT content, unjudged FROM memories").all()).toEqual([
+      { content: "Anna hat Rückenschmerzen", unjudged: 0 },
+    ]);
+    expect(() => current.exec("UPDATE memories SET unjudged = 2")).toThrow();
     current.close();
   });
 

@@ -204,7 +204,8 @@ async function scenario(locale: string) {
     scope: "user",
     confidence: "high",
   };
-  llm.script(reply(JSON.stringify({ memories: [extracted] })));
+  // First the judgement of the memory the tools saved and rewrote, which finds nothing sensitive.
+  llm.script(reply(JSON.stringify({ memories: [] })), reply(JSON.stringify({ memories: [extracted] })));
   await extractor.sweep();
 
   // A spoken turn: the recogniser writes ß; the reply asks a spoken question, answered from the device.

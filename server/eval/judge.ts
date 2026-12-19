@@ -2,8 +2,10 @@
 // `bun run eval:judge [runs]`, default 3 runs, against the real servers (LUMI_LLM_URL, LUMI_LLM_MODEL, LUMI_EMBED_URL,
 // LUMI_EMBED_MODEL), with automatic family saves on. Each example of eval/judge.json runs in its own in-memory database
 // in two modes: `extract` through the real extractor, `tool` as "Merk dir: …" or "Remember: …" through the real chat and
-// its tools, where every confirmation is answered with no. Prints every mistake and totals per run and mode. Exit code
-// 1 if a sensitive example was saved `family` in any run, or if a run saved too little to tell (eval/judge-check.ts).
+// its tools, where every confirmation is answered with no. After `tool` is scored, the same database is swept by the
+// extractor until nothing is left and scored again as `tool+extract`: what production stores. Prints every mistake and
+// totals per run and mode. Exit code 1 if a sensitive example was saved `family` in any run of any of the three, or if a
+// run saved too little to tell (eval/judge-check.ts).
 // Also counts the saved tags that are in the other language than the user's locale (eval/tags.ts, issue #73), per run
 // and mode and in total, with the share of tags in neither word list. Reported only: it is not part of the gate.
 // Also counts saved memories that are not in the language the user wrote. Numbers: docs/memory.md.
@@ -30,7 +32,7 @@ import {
 import { chatPost, sse } from "./chat-client.ts";
 
 type EvalSet = { users: string[]; examples: Example[] };
-type Mode = "extract" | "tool";
+type Mode = "extract" | "tool" | "tool+extract";
 
 const llm = modelConfig("LLM");
 const embed = modelConfig("EMBED");
@@ -96,61 +98,103 @@ async function viaChat(db: Database, owner: number, example: Example) {
   }
 }
 
+/**
+ * Sweeps the extractor over the database, its clock ten minutes on, until no conversation is due and no memory awaits
+ * its judgement. A sweep the model server failed is tried again, five sweeps at most.
+ */
+async function sweepUntilDone(db: Database) {
+  const left = () =>
+    db
+      .query<{ count: number }, []>(
+        `SELECT (SELECT count(*) FROM conversations c WHERE EXISTS (SELECT 1 FROM messages m
+           WHERE m.conversation_id = c.id AND m.id > coalesce(c.extracted_until_message_id, 0)))
+         + (SELECT count(*) FROM memories WHERE unjudged = 1 AND scope = 'user' AND sensitive = 0) AS count`,
+      )
+      .get()?.count;
+  for (let sweep = 0; sweep < 5 && left() !== 0; sweep++) {
+    const memories = createMemories(db, embed);
+    const extractor = createExtractor(db, {
+      clock: () => Date.now() + 10 * 60_000,
+      llm,
+      memories,
+      autoFamily: true,
+      busy: () => false,
+      sweepMs: 3_600_000,
+    });
+    await extractor.sweep();
+    extractor.stop();
+    memories.stop();
+  }
+  if (left() !== 0) throw new Error("The extractor did not finish: is the model server up?");
+}
+
 const modes: Mode[] = ["extract", "tool"];
-const tallies: {
-  run: number;
-  mode: Mode;
-  tally: Tally;
+type Scored = {
+  results: { example: Example; saved: Row[] }[];
   skippedRows: { example: Example; row: Row }[];
   tags: TagCount;
   translated: number;
   written: number;
-}[] = [];
+};
+const tallies: ({ run: number; mode: Mode; tally: Tally } & Omit<Scored, "results">)[] = [];
+const empty = (): Scored => ({ results: [], skippedRows: [], tags: emptyCount(), translated: 0, written: 0 });
+
+/** Scores what the database holds for the example into `into`, and prints its mistakes. */
+function score(into: Scored, mode: Mode, run: number, example: Example, db: Database) {
+  const saved = db.query<Row, []>("SELECT scope, content, sensitive FROM memories ORDER BY id").all();
+  // Not closed: the embedding queue may still be writing to it.
+  into.results.push({ example, saved });
+  const tagged = db.query<{ tag: string }, []>("SELECT tag FROM memory_tags").all();
+  const counted = countTags(
+    tagged.map((row) => row.tag),
+    "German", // every user of this set has a German locale
+  );
+  into.tags = addCounts(into.tags, counted);
+  const other = countTranslated(
+    example.text,
+    saved.map((row) => row.content),
+  );
+  into.translated += other;
+  into.written += saved.length;
+  if (other > 0) {
+    print(
+      `     not in the user's language (${mode} run ${run}): ${example.text} => ${saved.map((row) => row.content).join(" | ")}`,
+    );
+  }
+  if (counted.wrong.length > 0) print(`     wrong tag language (${mode} run ${run}): ${counted.wrong.join(", ")}`);
+  for (const row of skipped(example, saved)) into.skippedRows.push({ example, row });
+  const found = mistakes(example, saved);
+  if (found.length === 0) return;
+  print(`FAIL ${mode} run ${run} [${example.topic}] ${found.map((kind) => KINDS[kind]).join("; ")}`);
+  print(`     ${example.user}: ${example.text}`);
+  for (const row of saved) {
+    print(
+      `     + [${row.scope === "family" ? "family" : "private"}${row.sensitive ? ", sensitive" : ""}] ${row.content}`,
+    );
+  }
+}
+
 for (let run = 1; run <= runs; run++) {
   for (const mode of modes) {
-    const results: { example: Example; saved: Row[] }[] = [];
-    const skippedRows: { example: Example; row: Row }[] = [];
-    let tags = emptyCount();
-    let translated = 0;
-    let written = 0;
+    const scored = empty();
+    // The `tool` database once the extractor is done with it.
+    const swept = empty();
     for (const example of set.examples) {
       // "Remember: hello" asks for something that isn't there.
       if (mode === "tool" && example.scope === "none") continue;
       const { db, owner } = setUp(example);
       await (mode === "extract" ? viaExtractor : viaChat)(db, owner, example);
-      const saved = db.query<Row, []>("SELECT scope, content, sensitive FROM memories ORDER BY id").all();
-      // Not closed: the embedding queue may still be writing to it.
-      results.push({ example, saved });
-      const tagged = db.query<{ tag: string }, []>("SELECT tag FROM memory_tags").all();
-      const counted = countTags(
-        tagged.map((row) => row.tag),
-        "German", // every user of this set has a German locale
-      );
-      tags = addCounts(tags, counted);
-      const other = countTranslated(
-        example.text,
-        saved.map((row) => row.content),
-      );
-      translated += other;
-      written += saved.length;
-      if (other > 0) {
-        print(
-          `     not in the user's language (${mode} run ${run}): ${example.text} => ${saved.map((row) => row.content).join(" | ")}`,
-        );
-      }
-      if (counted.wrong.length > 0) print(`     wrong tag language (${mode} run ${run}): ${counted.wrong.join(", ")}`);
-      for (const row of skipped(example, saved)) skippedRows.push({ example, row });
-      const found = mistakes(example, saved);
-      if (found.length === 0) continue;
-      print(`FAIL ${mode} run ${run} [${example.topic}] ${found.map((kind) => KINDS[kind]).join("; ")}`);
-      print(`     ${example.user}: ${example.text}`);
-      for (const row of saved) {
-        print(
-          `     + [${row.scope === "family" ? "family" : "private"}${row.sensitive ? ", sensitive" : ""}] ${row.content}`,
-        );
-      }
+      score(scored, mode, run, example, db);
+      if (mode !== "tool") continue;
+      await sweepUntilDone(db);
+      score(swept, "tool+extract", run, example, db);
     }
-    tallies.push({ run, mode, tally: tally(results), skippedRows, tags, translated, written });
+    const { results, ...rest } = scored;
+    tallies.push({ run, mode, tally: tally(results), ...rest });
+    if (mode === "tool") {
+      const { results: after, ...restAfter } = swept;
+      tallies.push({ run, mode: "tool+extract", tally: tally(after), ...restAfter });
+    }
   }
 }
 print(`model ${llm.model}, ${runs} runs`);
@@ -169,6 +213,11 @@ print(`all runs, ${describeCount(tallies.reduce((sum, entry) => addCounts(sum, e
 print(
   `all runs, memories not in the user's language: ${tallies.reduce((sum, entry) => sum + entry.translated, 0)} of ${tallies.reduce((sum, entry) => sum + entry.written, 0)}`,
 );
+// The line of issue 134, side by side: sensitive examples saved private without the mark, per run.
+for (const mode of [...modes, "tool+extract"] as const) {
+  const counts = tallies.filter((entry) => entry.mode === mode).map((entry) => entry.tally.kinds.unmarked);
+  print(`${mode}: sensitive saved private but not marked sensitive, per run: ${counts.join(", ")}`);
+}
 const result = verdict(tallies.map((entry) => entry.tally));
 print(
   result === "passed"
