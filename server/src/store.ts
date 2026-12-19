@@ -73,6 +73,8 @@ export type NewMemory = {
   suggestedScope?: "family";
   lang?: string;
   sourceMessageId?: number;
+  /** A tool wrote the text: the extractor judges whether it is sensitive. */
+  unjudged?: boolean;
 };
 
 const MEMORY_COLUMNS = `m.id, m.scope, m.owner_user_id AS ownerUserId, m.content, m.previous_content AS previousContent,
@@ -516,6 +518,7 @@ export function createMemory(db: Database, userId: number, memory: NewMemory, no
         now,
       );
     if (!row) throw new Error("Insert returned no row");
+    if (memory.unjudged) db.query("UPDATE memories SET unjudged = 1 WHERE id = ?").run(row.id);
     setTags(db, row.id, (memory.tags ?? []).map(written));
     const created = getMemory(db, userId, row.id);
     if (!created) throw new Error("Created memory is not readable");
@@ -822,6 +825,8 @@ export function updateMemory(
     sensitive?: boolean;
     suggestedScope?: "family" | null;
     sourceMessageId?: number;
+    /** A tool wrote the text: if it changed, the extractor judges whether it is sensitive. */
+    unjudged?: boolean;
   },
   now = Date.now(),
 ): Memory {
@@ -858,6 +863,7 @@ export function updateMemory(
          embedding_model = CASE WHEN ? THEN NULL ELSE embedding_model END
        WHERE id = ? AND (scope = 'family' OR owner_user_id = ?)`,
     ).run(content, scope, previous, sensitive ? 1 : 0, suggested, now, edited, edited, id, userId);
+    if (edited && changes.unjudged) db.query("UPDATE memories SET unjudged = 1 WHERE id = ?").run(id);
     if (tags) setTags(db, id, tags);
     if (changes.sourceMessageId !== undefined) {
       db.query("UPDATE memories SET source_message_id = ? WHERE id = ?").run(changes.sourceMessageId, id);
@@ -1202,6 +1208,33 @@ export type ExtractMessage = {
   untrusted: boolean;
   createdAt: number;
 };
+
+/**
+ * The private memories without the sensitive mark whose text a tool wrote and the extractor has not judged, oldest
+ * first, of every user. A family memory keeps its flag and is judged once it is private again.
+ */
+export function unjudgedMemories(db: Database): { id: number; ownerUserId: number; content: string }[] {
+  return db
+    .query<{ id: number; ownerUserId: number; content: string }, []>(
+      `SELECT id, owner_user_id AS ownerUserId, content FROM memories
+       WHERE unjudged = 1 AND scope = 'user' AND sensitive = 0 ORDER BY id`,
+    )
+    .all();
+}
+
+/**
+ * Records the judgement of this text: the mark if it is sensitive, else only the flag goes. A memory whose text
+ * changed meanwhile keeps its flag, so its new text is judged; so does one that was shared meanwhile and is sensitive;
+ * one deleted changes nothing. The version stays, so the chip's Undo, which names the version of its event, still works.
+ */
+export function settleJudgement(db: Database, id: number, content: string, sensitive: boolean) {
+  db.query(
+    sensitive
+      ? `UPDATE memories SET sensitive = 1, suggested_scope = NULL, unjudged = 0
+         WHERE id = ? AND scope = 'user' AND sensitive = 0 AND content = ?`
+      : "UPDATE memories SET unjudged = 0 WHERE id = ? AND content = ?",
+  ).run(id, content);
+}
 
 /** Up to `limit` messages of the user's conversation after its extraction marker, oldest first. */
 export function messagesToExtract(

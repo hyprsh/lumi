@@ -322,6 +322,7 @@ function save(
       sensitive,
       createdBy: "tool",
       sourceMessageId: ctx.userMessageId,
+      unjudged: true,
     },
     ctx.clock(),
   );
@@ -362,7 +363,13 @@ export const updateMemoryTool = defineTool({
     const before = getMemory(ctx.db, ctx.user.id, id)?.content;
     let memory: Memory;
     try {
-      memory = updateMemory(ctx.db, ctx.user.id, id, { content: written(ctx, content, before) }, ctx.clock());
+      memory = updateMemory(
+        ctx.db,
+        ctx.user.id,
+        id,
+        { content: written(ctx, content, before), unjudged: true },
+        ctx.clock(),
+      );
     } catch (error) {
       if (error instanceof NotFoundError) return NOT_FOUND;
       throw error;

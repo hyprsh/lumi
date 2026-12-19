@@ -16,6 +16,8 @@ import {
   messagesToExtract,
   newestMessageId,
   setExtractedUntil,
+  settleJudgement,
+  unjudgedMemories,
   updateMemory,
   type ExtractMessage,
   type Memory,
@@ -120,8 +122,8 @@ export type ExtractorOptions = {
 };
 
 /**
- * Sweeps due conversations one after the other, one batch each, one extraction at a time. `interrupt` aborts the running
- * one without writing anything; the chat calls it at the start of every turn.
+ * Sweeps the memories a tool wrote, then due conversations one after the other, one batch each, one model call at a
+ * time. `interrupt` aborts the running one without writing anything; the chat calls it at the start of every turn.
  */
 export function createExtractor(db: Database, options: ExtractorOptions) {
   const { clock, idleMs = 60_000, sweepMs = 15_000, pauseMs = 60_000 } = options;
@@ -133,25 +135,53 @@ export function createExtractor(db: Database, options: ExtractorOptions) {
     if (sweeping) return;
     sweeping = true;
     try {
+      // Before the conversations, whether or not they are due: a conversation may never go idle.
+      for (const memory of unjudgedMemories(db)) {
+        if (!(await step((signal) => judge(memory, signal)))) return;
+      }
       for (const conversation of dueConversations(db, clock() - idleMs)) {
-        if (options.busy() || clock() < pausedUntil) return;
-        const controller = new AbortController();
-        current = controller;
-        try {
-          await extract(conversation.userId, conversation.id, controller.signal);
-        } catch (error) {
-          if (controller.signal.aborted) return;
-          if (!(error instanceof LlmError)) throw error;
-          pausedUntil = clock() + pauseMs;
-          console.error(`extraction paused for ${pauseMs} ms: ${error.code}`);
-          return;
-        } finally {
-          current = undefined;
-        }
+        if (!(await step((signal) => extract(conversation.userId, conversation.id, signal)))) return;
       }
     } finally {
       sweeping = false;
     }
+  }
+
+  /** Runs one model step unless busy or paused. False if the sweep must stop: interrupted, busy or the model failed. */
+  async function step(run: (signal: AbortSignal) => Promise<void>): Promise<boolean> {
+    if (options.busy() || clock() < pausedUntil) return false;
+    const controller = new AbortController();
+    current = controller;
+    try {
+      await run(controller.signal);
+      return true;
+    } catch (error) {
+      if (controller.signal.aborted) return false;
+      if (!(error instanceof LlmError)) throw error;
+      pausedUntil = clock() + pauseMs;
+      console.error(`extraction paused for ${pauseMs} ms: ${error.code}`);
+      return false;
+    } finally {
+      current = undefined;
+    }
+  }
+
+  /**
+   * Judges one memory a tool wrote with this prompt, on its own, and raises the mark if an entry is sensitive: the chat
+   * model leaves the mark off sometimes, and its wording can't be tuned safely (issue 134). Throws like `entriesFor`.
+   */
+  async function judge(memory: { id: number; ownerUserId: number; content: string }, signal: AbortSignal) {
+    const user = getUser(db, memory.ownerUserId);
+    if (!user) return; // deleted since the sweep read its list, and the memory with them
+    // The text may come from a web page through the tool: only the yes or no of the answer is ever kept.
+    const entries = await entriesFor(
+      input(user, [], [{ id: memory.id, role: "user", content: memory.content }]),
+      `judgement of memory ${memory.id}`,
+      signal,
+    );
+    const sensitive = entries.some((entry) => entry.sensitive);
+    settleJudgement(db, memory.id, memory.content, sensitive);
+    console.log(`judgement of memory ${memory.id} sensitive=${sensitive}`);
   }
 
   /** One batch of one conversation. Throws the abort reason if interrupted, an LlmError if the model failed. */
@@ -172,18 +202,7 @@ export function createExtractor(db: Database, options: ExtractorOptions) {
     let related: Memory[] = [];
     if (userRows.length > 0) {
       related = await findRelated(user, userRows, signal);
-      try {
-        const result = await ask(input(user, related, shown), signal);
-        if ("error" in result) {
-          console.error(`extraction of conversation ${conversationId} skipped: invalid answer twice`);
-        } else entries = result.entries;
-      } catch (error) {
-        // A request that is too large would be rejected again: skip it like an invalid answer, so it blocks nothing.
-        // Every other status is the server's fault (a wrong model name, too busy) and must not skip anything.
-        const status = error instanceof LlmError ? error.status : undefined;
-        if (status !== 400 && status !== 413) throw error;
-        console.error(`extraction of conversation ${conversationId} skipped: the model server answered ${status}`);
-      }
+      entries = await entriesFor(input(user, related, shown), `extraction of conversation ${conversationId}`, signal);
     }
     signal.throwIfAborted();
     const counts = db.transaction(() => {
@@ -217,7 +236,7 @@ export function createExtractor(db: Database, options: ExtractorOptions) {
     return [...found].flatMap((id) => current.get(id) ?? []);
   }
 
-  function input(user: User, related: Memory[], rows: ExtractMessage[]): string {
+  function input(user: User, related: Memory[], rows: Pick<ExtractMessage, "id" | "role" | "content">[]): string {
     const tags = memoryTags(db, user.id)
       .slice(0, TAGS_SHOWN)
       .map((row) => row.tag);
@@ -236,6 +255,22 @@ export function createExtractor(db: Database, options: ExtractorOptions) {
           : `[${row.id}] Lumi (context only): ${clip(flat(row.content), CONTEXT_CHARS)}`,
       ),
     ].join("\n");
+  }
+
+  /** The answer's entries; none if it was invalid twice or the request too large, which would fail again. */
+  async function entriesFor(text: string, what: string, signal: AbortSignal): Promise<Entry[]> {
+    try {
+      const result = await ask(text, signal);
+      if (!("error" in result)) return result.entries;
+      console.error(`${what} skipped: invalid answer twice`);
+    } catch (error) {
+      // A request that is too large would be rejected again: skip it like an invalid answer, so it blocks nothing.
+      // Every other status is the server's fault (a wrong model name, too busy) and must not skip anything.
+      const status = error instanceof LlmError ? error.status : undefined;
+      if (status !== 400 && status !== 413) throw error;
+      console.error(`${what} skipped: the model server answered ${status}`);
+    }
+    return [];
   }
 
   /** Asks the model, and once more with the error if the answer is invalid. */

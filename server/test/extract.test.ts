@@ -4,12 +4,15 @@ import { openDatabase } from "../src/db.ts";
 import { createExtractor, decideScope, type ExtractorOptions } from "../src/extract.ts";
 import { createMemories } from "../src/memory.ts";
 import { startServer } from "../src/server.ts";
+import { saveMemory, shareMemory, updateMemoryTool, type ToolContext } from "../src/tools.ts";
 import {
   appendMessage,
   createConversation,
   createMemory,
   createUser,
   deleteConversation,
+  deleteMemory,
+  getUser,
   updateMemory,
   type NewMessage,
 } from "../src/store.ts";
@@ -36,11 +39,14 @@ beforeEach(async () => {
   clock = START;
   busy = false;
   embedder.state.mode = "ok";
+  freshDatabase();
+});
+function freshDatabase() {
   db = openDatabase(":memory:");
   const profile = { role: "member", locale: "de-DE", timeZone: "Europe/Berlin" } as const;
   anna = createUser(db, { ...profile, name: "Anna" }).id;
   ben = createUser(db, { ...profile, name: "Ben" }).id;
-});
+}
 afterEach(() => {
   for (const stop of stops) stop();
   stops = [];
@@ -1193,4 +1199,357 @@ test("de-CH: a fact that differs from a stored memory only by ß is not saved ag
     "Anna geht gern zu Fuß.",
     "Anna mag die Grossstadt.",
   ]);
+});
+
+// What a tool wrote is judged by the extractor's own prompt, which only ever raises the sensitive mark (issue 134).
+
+const said = "Merk dir: Pelle muss am Freitag zum Tierarzt, und ich habe seit Tagen Rückenschmerzen.";
+const saved = "Pelle muss am Freitag zum Tierarzt, und Anna hat seit Tagen Rückenschmerzen.";
+function toolContext(conversationId: number, userMessageId: number, autoFamily = false): ToolContext {
+  const owner = getUser(db, anna);
+  if (!owner) throw new Error("no user");
+  return {
+    db,
+    user: owner,
+    conversationId,
+    userMessageId,
+    signal: new AbortController().signal,
+    clock: () => clock,
+    autoFamily,
+    memories: { wake: () => {} } as unknown as ToolContext["memories"],
+    publish: () => {},
+    roundMemoryIds: () => [],
+  };
+}
+/** A turn in which `save_memory` saved the text from the user's message; returns the message, memory and context. */
+async function toolSave(c: number, args: object = {}, autoFamily = false) {
+  const message = user(c, said);
+  const ctx = toolContext(c, message, autoFamily);
+  await saveMemory.run(ctx, { content: saved, scope: "user", tags: ["pelle"], ...args });
+  assistant(c, "Ich habe es mir gemerkt.");
+  return { message, id: Number(rows("SELECT max(id) AS id FROM memories")[0]?.id), ctx };
+}
+/** A judging answer whose entry must never be saved. */
+const judging = (sensitive: boolean) =>
+  answer([{ action: "add", message: 1, content: "Etwas anderes.", tags: ["anders"], sensitive, scope: "family" }]);
+const full = () =>
+  rows(
+    `SELECT id, scope, owner_user_id AS owner, content, previous_content AS previous, sensitive,
+       suggested_scope AS suggested, created_by AS createdBy, source_message_id AS source, updated_at AS updatedAt,
+       unjudged, (SELECT group_concat(tag, ',' ORDER BY tag) FROM memory_tags WHERE memory_id = m.id) AS tags
+     FROM memories m ORDER BY id`,
+  );
+const flag = (id: number) => rows("SELECT unjudged FROM memories WHERE id = ?", id)[0]?.unjudged;
+const changes = () =>
+  rows(
+    `SELECT message_id AS message, memory_id AS memory, action, updated_at AS updatedAt, previous_content AS previous
+     FROM memory_changes ORDER BY memory_id, message_id`,
+  );
+
+test("the flag: set by save_memory and a text-changing update_memory; not by others", async () => {
+  const c = conversation();
+  const { id, ctx } = await toolSave(c);
+  expect(flag(id)).toBe(1);
+  db.query("UPDATE memories SET unjudged = 0").run();
+  // The route and the extractor never set it.
+  const typed = createMemory(db, anna, { scope: "user", content: "Anna mag Tee.", createdBy: "user" });
+  updateMemory(db, anna, typed.id, { content: "Anna mag grünen Tee." });
+  await updateMemoryTool.run(ctx, { id: typed.id, content: "Anna mag grünen Tee." });
+  await shareMemory.run(ctx, { id: typed.id, scope: "family" });
+  await shareMemory.run(ctx, { id: typed.id, scope: "user" });
+  expect(flag(typed.id)).toBe(0);
+  await updateMemoryTool.run(ctx, { id: typed.id, content: "Anna mag Pfefferminztee." });
+  expect(flag(typed.id)).toBe(1);
+  db.query("UPDATE memories SET unjudged = 0").run();
+  const d = conversation();
+  const fact = user(d, "Ich jogge jeden Morgen und trinke jetzt Kräutertee statt Pfefferminztee.");
+  clock += MINUTE;
+  llm.script(
+    // The tool's conversation first: nothing in it.
+    answer([]),
+    answer([
+      { action: "add", message: fact, content: "Anna joggt jeden Morgen.", tags: [], sensitive: false },
+      { action: "update", id: typed.id, message: fact, content: "Anna trinkt Kräutertee.", tags: [], sensitive: false },
+    ]),
+  );
+  await extractor().sweep();
+  expect(full().map((m) => [m.content, m.unjudged])).toEqual([
+    [saved, 0],
+    ["Anna trinkt Kräutertee.", 0],
+    ["Anna joggt jeden Morgen.", 0],
+  ]);
+});
+
+for (const autoFamily of [false, true]) {
+  test(`a tool save judged sensitive gets the mark; nothing else changes, also not its version (autoFamily ${autoFamily})`, async () => {
+    const c = conversation();
+    const { message, id } = await toolSave(c, {}, autoFamily);
+    const before = full();
+    const events = changes();
+    // Not due: the judgement does not wait for the conversation, which may never go idle.
+    llm.script(judging(true));
+    await extractor({ autoFamily }).sweep();
+    expect(llm.requests).toHaveLength(1);
+    expect(marker(c)).toBeNull();
+    // The extractor's own prompt, no related memories, the memory's text as the one user line.
+    expect(llm.requests[0]?.messages[0]?.content).toContain("You pick out memories for Lumi");
+    expect(input(0)).toBe(
+      [
+        "User: Anna",
+        "",
+        "Existing tags: pelle",
+        "",
+        "Existing memories that may be related:",
+        "none",
+        "",
+        "Conversation:",
+        `[${id}] Anna: ${saved}`,
+      ].join("\n"),
+    );
+    expect(full()).toEqual([{ ...before[0], sensitive: 1, unjudged: 0 }]);
+    expect(changes()).toEqual(events);
+    expect(events).toEqual([expect.objectContaining({ message, memory: id, action: "saved" }) as Row]);
+  });
+
+  test(`a tool save judged not sensitive is unchanged and never judged again (autoFamily ${autoFamily})`, async () => {
+    const c = conversation();
+    await toolSave(c, {}, autoFamily);
+    const before = full();
+    llm.script(judging(false));
+    const extract = extractor({ autoFamily });
+    await extract.sweep();
+    expect(full()).toEqual([{ ...before[0], unjudged: 0 }]);
+    clock += MINUTE;
+    llm.script(answer([]));
+    await extract.sweep();
+    await extract.sweep();
+    expect(llm.requests).toHaveLength(2);
+    expect(input(1)).toContain("Conversation:");
+    expect(full()).toEqual([{ ...before[0], unjudged: 0 }]);
+  });
+}
+
+test("a save behind the extraction marker (Try Again) is judged", async () => {
+  const c = conversation();
+  const message = user(c, said);
+  clock += MINUTE;
+  llm.script(answer([]));
+  const extract = extractor();
+  await extract.sweep();
+  expect(marker(c)).toBe(message);
+  // The reply is generated again for the same message, and this time the tool saves.
+  const { id } = await (async () => {
+    await saveMemory.run(toolContext(c, message), { content: saved, scope: "user" });
+    return { id: Number(rows("SELECT max(id) AS id FROM memories")[0]?.id) };
+  })();
+  llm.script(judging(true));
+  await extract.sweep();
+  expect(full()).toEqual([expect.objectContaining({ id, sensitive: 1, unjudged: 0 }) as Row]);
+});
+
+test("a save whose source another conversation's extraction replaced first is judged", async () => {
+  const c = conversation();
+  const { id } = await toolSave(c);
+  // As the extractor's update writes it for a message of another conversation.
+  const other = user(conversation(), "Pelle hat am Freitag einen Termin beim Tierarzt.");
+  updateMemory(db, anna, id, { tags: ["pelle", "tierarzt"], sourceMessageId: other }, clock);
+  expect(full()[0]).toMatchObject({ source: other, unjudged: 1 });
+  llm.script(judging(true));
+  await extractor().sweep();
+  expect(full()[0]).toMatchObject({ sensitive: 1, unjudged: 0 });
+});
+
+test("a save updated twice or shared and made private in the same turn is judged", async () => {
+  const c = conversation();
+  const { id, ctx } = await toolSave(c);
+  await updateMemoryTool.run(ctx, { id, content: `${saved} Seit Montag.` });
+  await updateMemoryTool.run(ctx, { id, content: `${saved} Seit Montag.` });
+  await shareMemory.run(ctx, { id, scope: "family" });
+  await shareMemory.run(ctx, { id, scope: "user" });
+  expect(changes()).toEqual([expect.objectContaining({ memory: id, previous: null }) as Row]);
+  llm.script(judging(true));
+  await extractor().sweep();
+  expect(input(0)).toContain(`Seit Montag.`);
+  expect(full()[0]).toMatchObject({ scope: "user", sensitive: 1, unjudged: 0 });
+});
+
+test("a save whose conversation was deleted is still judged", async () => {
+  const c = conversation();
+  await toolSave(c);
+  deleteConversation(db, anna, c);
+  expect(changes()).toEqual([]);
+  llm.script(judging(true));
+  await extractor().sweep();
+  expect(full()[0]).toMatchObject({ sensitive: 1, unjudged: 0 });
+});
+
+test("an edit, a share or a delete while the judgement runs: no mark on other text, no error", async () => {
+  const c = conversation();
+  const edited = (await toolSave(c)).id;
+  const shared = (await toolSave(c)).id;
+  const deleted = (await toolSave(c)).id;
+  const gates = [gate(), gate(), gate()];
+  llm.script(...gates.map((g) => [{ wait: g.promise }, ...judging(true)]));
+  const sweeping = extractor().sweep();
+  await until(() => llm.requests.length === 1);
+  updateMemory(db, anna, edited, { content: "Pelle muss am Freitag zum Tierarzt." }, clock);
+  gates[0]?.open();
+  await until(() => llm.requests.length === 2);
+  updateMemory(db, anna, shared, { scope: "family" }, clock);
+  gates[1]?.open();
+  await until(() => llm.requests.length === 3);
+  deleteMemory(db, anna, deleted);
+  gates[2]?.open();
+  await sweeping;
+  expect(full().map((m) => [m.id, m.scope, m.sensitive, m.unjudged])).toEqual([
+    // The user's new text was not judged: the flag stays, so it is judged next.
+    [edited, "user", 0, 1],
+    // Judged sensitive but shared meanwhile: no mark on a family memory, and the flag waits for it to be private.
+    [shared, "family", 0, 1],
+  ]);
+});
+
+test("a family or already marked memory is not judged; a family one is, once it is private again", async () => {
+  const c = conversation();
+  const marked = (await toolSave(c, { sensitive: true })).id;
+  const family = (await toolSave(c, { scope: "family" }, true)).id;
+  expect([flag(marked), flag(family)]).toEqual([1, 1]);
+  await extractor().sweep();
+  expect(llm.requests).toHaveLength(0);
+  updateMemory(db, anna, family, { scope: "user" }, clock);
+  // A suggestion to share must not survive the mark.
+  db.query("UPDATE memories SET suggested_scope = 'family' WHERE id = ?").run(family);
+  llm.script(judging(true));
+  await extractor().sweep();
+  expect(llm.requests).toHaveLength(1);
+  expect(full()[1]).toMatchObject({ id: family, scope: "user", sensitive: 1, suggested: null, unjudged: 0 });
+});
+
+test("a failed judging call keeps the flag and is judged again after the pause", async () => {
+  const c = conversation();
+  const { id } = await toolSave(c);
+  llm.script(503);
+  const errors = spyOn(console, "error").mockImplementation(() => {});
+  const extract = extractor();
+  try {
+    await extract.sweep();
+  } finally {
+    errors.mockRestore();
+  }
+  expect(full()[0]).toMatchObject({ sensitive: 0, unjudged: 1 });
+  await extract.sweep();
+  expect(llm.requests).toHaveLength(1);
+  clock += MINUTE;
+  llm.script(judging(true), answer([]));
+  await extract.sweep();
+  expect(llm.requests).toHaveLength(3);
+  expect(flag(id)).toBe(0);
+  expect(full()[0]).toMatchObject({ sensitive: 1, unjudged: 0 });
+});
+
+test("an invalid judging answer is asked again; invalid twice clears the flag without the mark", async () => {
+  const c = conversation();
+  await toolSave(c);
+  llm.script(reply("kein JSON"), judging(true));
+  await extractor().sweep();
+  expect(llm.requests).toHaveLength(2);
+  expect(full()[0]).toMatchObject({ sensitive: 1, unjudged: 0 });
+
+  const d = conversation();
+  await toolSave(d);
+  llm.script(reply("kein JSON"), reply("immer noch nicht"));
+  const errors = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    await extractor().sweep();
+  } finally {
+    errors.mockRestore();
+  }
+  expect(llm.requests).toHaveLength(4);
+  expect(full()[1]).toMatchObject({ sensitive: 0, unjudged: 0 });
+});
+
+test("after the mark, the chip's Undo with the saved event's version still deletes the memory", async () => {
+  const c = conversation();
+  const { message, id } = await toolSave(c);
+  server = startServer(db, 0, {
+    clock: () => clock,
+    llm: { url: llm.url, model: "test-model" },
+    embed: { url: embedder.url, model: "embed-test", timeoutMs: 100 },
+    extract: { sweepMs: 3_600_000 },
+  });
+  const token = pairToken(db, anna, clock);
+  const api = (path: string, method = "GET") =>
+    fetch(new URL(path, server?.url), { method, headers: { Authorization: `Bearer ${token}` } });
+  const chip = async () =>
+    ((await (await api(`/api/conversations/${c}/messages`)).json()) as { id: number; memories: Row[] }[]).find(
+      (m) => m.id === message,
+    )?.memories;
+  const before = await chip();
+  expect(before).toEqual([expect.objectContaining({ id, action: "saved", changedSince: false }) as Row]);
+  llm.script(judging(true));
+  await extractor().sweep();
+  expect(full()[0]?.sensitive).toBe(1);
+  expect(await chip()).toEqual([{ ...before?.[0], sensitive: true }]);
+  const undo = await api(`/api/memories/${id}?ifUpdatedAt=${String(before?.[0]?.updatedAt)}`, "DELETE");
+  expect(undo.status).toBe(204);
+  expect(full()).toEqual([]);
+});
+
+test("the ordinary extraction of a conversation with a judged tool save is what it was without the judgement", async () => {
+  const run = async (judge: boolean) => {
+    freshDatabase();
+    clock = START;
+    const c = conversation();
+    const { message, id } = await toolSave(c);
+    if (!judge) db.query("UPDATE memories SET unjudged = 0 WHERE id = ?").run(id);
+    clock = START + MINUTE;
+    const start = llm.requests.length;
+    llm.script(
+      ...(judge ? [judging(true)] : []),
+      answer([
+        { action: "add", message, content: "Anna hat seit Tagen Rückenschmerzen.", tags: [], sensitive: true },
+        {
+          action: "update",
+          id,
+          message,
+          content: "Pelle muss am Freitag um 9 Uhr zum Tierarzt, und Anna hat seit Tagen Rückenschmerzen.",
+          tags: ["pelle", "tierarzt"],
+          sensitive: false,
+          scope: "family",
+        },
+      ]),
+    );
+    await extractor().sweep();
+    expect(llm.requests.length - start).toBe(judge ? 2 : 1);
+    return { request: JSON.stringify(llm.requests.at(-1)), rows: full(), changes: changes() };
+  };
+  const without = await run(false);
+  const withJudge = await run(true);
+  expect(withJudge.request).toBe(without.request);
+  expect(withJudge.changes).toEqual(without.changes);
+  // The same rows, except that the judged memory carries the mark, so the update put no suggestion on it.
+  expect(withJudge.rows).toEqual([{ ...without.rows[0], sensitive: 1, suggested: null }, without.rows[1] as Row]);
+  expect(without.rows[0]).toMatchObject({ sensitive: 0, suggested: "family", previous: saved, unjudged: 0 });
+});
+
+test("busy holds the judgement back; an interrupted one writes nothing and runs again", async () => {
+  const c = conversation();
+  await toolSave(c);
+  busy = true;
+  const extract = extractor();
+  await extract.sweep();
+  expect(llm.requests).toHaveLength(0);
+  busy = false;
+  const never = gate();
+  llm.script([{ wait: never.promise }, ...judging(true)]);
+  const sweeping = extract.sweep();
+  await until(() => llm.requests.length === 1);
+  extract.interrupt();
+  await sweeping;
+  expect(full()[0]).toMatchObject({ sensitive: 0, unjudged: 1 });
+  llm.script(judging(true));
+  await extract.sweep();
+  expect(llm.requests).toHaveLength(2);
+  expect(full()[0]).toMatchObject({ sensitive: 1, unjudged: 0 });
+  never.open();
 });
