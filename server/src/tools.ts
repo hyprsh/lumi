@@ -4,7 +4,6 @@ import { z } from "zod";
 import { resolveDates } from "./dates.ts";
 import { memoryJson, memoryLine, normalizeTags, type Memories } from "./memory.ts";
 import {
-  ForbiddenError,
   NotFoundError,
   createMemory,
   deleteMemory,
@@ -435,13 +434,7 @@ export const shareMemory = defineTool({
       : ask(lang, "Soll ich das auf privat stellen", "Should I make this private", owned(ctx, id)?.content),
   run: (ctx, { id, scope }) => {
     if (!owned(ctx, id)) return NOT_FOUND;
-    let memory: Memory;
-    try {
-      memory = updateMemory(ctx.db, ctx.user.id, id, { scope }, ctx.clock());
-    } catch (error) {
-      if (error instanceof NotFoundError || error instanceof ForbiddenError) return NOT_FOUND;
-      throw error;
-    }
+    const memory = updateMemory(ctx.db, ctx.user.id, id, { scope }, ctx.clock());
     memoryEvent(ctx, memory, "shared");
     return scope === "family" ? `Shared memory #${id} with the family.` : `Made memory #${id} private.`;
   },

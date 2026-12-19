@@ -533,7 +533,6 @@ const QUESTION_RULES: QuestionRule[] = [
   })),
   ...(
     [
-      [String.raw`the\s+day\s+before\s+yesterday`, (_, t) => plain({ from: t.day - 2, to: t.day - 2 }, t)],
       [
         String.raw`(?:kommende|vergangene)[nmr]?\s+(?:woche|monat)`,
         (m, t) => {
