@@ -16,6 +16,7 @@ import {
   type Memory,
   type User,
 } from "./store.ts";
+import { normalize } from "./search.ts";
 import { isSwiss, spell, swiss } from "./swiss.ts";
 
 /** Meaning hits below this cosine similarity are dropped: fusion only sees ranks, so it can't tell relevance. */
@@ -156,6 +157,35 @@ function askedTag(db: Database, userId: number, query: string): { tag: string; m
  */
 export const questionOf = (text: string) =>
   text.length > QUESTION_LENGTH ? text.slice(0, QUESTION_LENGTH + 1).replace(/[\p{L}\p{N}]+$/u, "") : text;
+
+// Greetings, thanks and goodbyes in German, Swiss German and English, as `normalize` writes them (ü as ue, ß as ss),
+// without apostrophes. A word that can carry a question ("morgen", "dann", "wie") counts only inside its phrase.
+const SMALL_TALK = [
+  ...["hallo", "hi", "hey", "hoi", "sali", "grueezi", "grueessech", "moin", "servus", "gruess gott", "hoi zaeme"],
+  ...["sali zaeme", "hallo zusammen", "grueezi mitenand", "guten morgen", "guten tag", "guten abend", "gute nacht"],
+  ...["wie gehts", "wie gehts dir", "wie geht es dir", "wie geht es", "alles klar", "danke", "danke dir", "danke sehr"],
+  ...["dankeschoen", "danke schoen", "vielen dank", "vielen lieben dank", "herzlichen dank", "danke vielmals", "merci"],
+  ...["merci vilmal", "merci vielmals", "das wars", "das waers", "tschuess", "tschues", "tschau", "ciao", "ade"],
+  ...["adieu", "uf wiederluege", "auf wiedersehen", "bis morgen", "bis dann", "bis spaeter", "bis bald", "bis morn"],
+  ...["ok", "okay", "hello", "thanks", "thanks a lot", "thank you", "thank you so much", "thx", "cheers", "bye"],
+  ...["goodbye", "good morning", "good evening", "good afternoon", "good night", "how are you", "see you"],
+  ...["see you later"],
+];
+// The whole message, phrase after phrase; the longest first, so "wie geht es dir" is not cut after "wie geht es".
+const SMALL_TALK_PATTERN = new RegExp(`^(?:(?:${SMALL_TALK.toSorted((a, b) => b.length - a.length).join("|")}) )+$`);
+
+/**
+ * True for a message that is nothing but greetings, thanks or goodbyes ("Hallo Lumi, wie geht's?", "Danke, bis dann."):
+ * it gets no memories, because nothing in it can be searched for and memories found by meaning would only cost tokens.
+ * "Lumi" is left out first; a message with nothing else searches as before, and so does any other word ("Morgen?").
+ */
+export function isSmallTalk(text: string): boolean {
+  const words = normalize(text.normalize("NFC"))
+    .replace(/['’‘´`]/g, "")
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((word) => word && word !== "lumi");
+  return words.length > 0 && SMALL_TALK_PATTERN.test(`${words.join(" ")} `);
+}
 
 /**
  * The best visible memories for `query`: keyword hits and meaning hits combined with reciprocal rank fusion, newer

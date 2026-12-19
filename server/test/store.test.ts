@@ -414,6 +414,11 @@ describe("review fixes", () => {
     expect(searchMemories(db, anna, "Wo ist er?")).toEqual([]);
   });
 
+  // Issue 108: "das" and "mal" found memories for general questions ("mal" is part of "einmal").
+  test.each(["Was ist das?", "Was ist 17 mal 23?"])("%p is only stop words", (sentence) => {
+    expect(buildSearchQuery(sentence)).toEqual({ kind: "none" });
+  });
+
   test("Unicode input and content are normalized to NFC", () => {
     memory(anna, "Müll rausbringen");
     expect(searchMemories(db, anna, "Müll".normalize("NFD"))).toHaveLength(1);

@@ -3,7 +3,14 @@ import { z } from "zod";
 import { RuleError, onRevoke } from "./auth.ts";
 import { languageOf } from "./language.ts";
 import { LlmError, streamChat, type LlmConfig, type LlmEvent, type ToolCall, type Usage } from "./llm.ts";
-import { currentMemoryLines, memoryLine, questionOf, searchMemoriesHybrid, type Memories } from "./memory.ts";
+import {
+  currentMemoryLines,
+  isSmallTalk,
+  memoryLine,
+  questionOf,
+  searchMemoriesHybrid,
+  type Memories,
+} from "./memory.ts";
 import { buildPrompt, contextBlock, renderMessages, type PromptMessage } from "./prompt.ts";
 import {
   NotFoundError,
@@ -322,14 +329,18 @@ export function createChat(db: Database, options: ChatOptions) {
     if (!isLastMessage(db, user.id, reply.userMessageId)) return;
     const message = getUserMessage(db, user.id, reply.userMessageId);
     if (!message || message.contextBlock === null) throw new Error("The user message has no context block");
-    const vector = await options.memories.embedQuery(message.content);
+    // A greeting, thanks or goodbye alone searches nothing (issue 108).
+    const small = isSmallTalk(message.content);
+    const vector = small ? undefined : await options.memories.embedQuery(message.content);
     // From here on one synchronous step, so no memory can change between the search and saving the block.
     const skip = memoriesInContext(db, user.id, reply.conversationId, reply.userMessageId);
-    const found = searchMemoriesHybrid(db, user.id, questionOf(message.content), vector, CONTEXT_MEMORIES, {
-      time: { now: message.createdAt, timeZone: user.timeZone },
-      tags: true,
-      exclude: skip,
-    });
+    const found = small
+      ? []
+      : searchMemoriesHybrid(db, user.id, questionOf(message.content), vector, CONTEXT_MEMORIES, {
+          time: { now: message.createdAt, timeZone: user.timeZone },
+          tags: true,
+          exclude: skip,
+        });
     // The lines before the memories (time, spoken, language) stay; earlier memory lines of a failed attempt are replaced.
     const head = message.contextBlock.split("\n").filter((line) => !line.startsWith("- #"));
     // The model reads a relative's memory as the user spells it, and answers in that spelling.

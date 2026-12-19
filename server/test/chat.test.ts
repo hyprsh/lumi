@@ -2518,6 +2518,20 @@ test("the context block searches with the first 1,000 characters of a message, w
   expect(await lines(`${"und ".repeat(248)}x Zitronenbaum`)).toEqual([]);
 });
 
+test("a greeting or thanks alone gets no memories and no query embedding; a greeting with a question does", async () => {
+  const oma = remember(anna, "Hallo sagt Oma Gerda immer zuerst, sie hat am 3. März Geburtstag", "family");
+  await embedAll();
+  const embeddings = embedder.requests.length;
+  for (const text of ["Hallo Lumi!", "Danke, das war's."]) {
+    const events = await turn(annaToken, { text });
+    expect(memoryLines(block(events[0]?.data.userMessageId)), text).toEqual([]);
+  }
+  expect(embedder.requests.length).toBe(embeddings);
+  const events = await turn(annaToken, { text: "Hallo, wann hat Oma Geburtstag?" });
+  expect(memoryLines(block(events[0]?.data.userMessageId))).toHaveLength(1);
+  expect(memoryLines(block(events[0]?.data.userMessageId))[0]).toStartWith(`- #${oma.id} `);
+});
+
 test("update_memory changes the text; delete_memory always asks with the stored text", async () => {
   const saved = remember(anna, "Annas Lieblingsfarbe ist Grün");
   llm.script(
