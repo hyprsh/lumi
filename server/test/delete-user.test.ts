@@ -23,7 +23,7 @@ import {
 } from "../src/store.ts";
 import { fakeVector, startFakeEmbed } from "./fake-embed.ts";
 import { gate, reply, startFakeLlm } from "./fake-llm.ts";
-import { pairToken, until } from "./helpers.ts";
+import { callApi, pairToken, until } from "./helpers.ts";
 
 const profile = { locale: "de-DE", timeZone: "Europe/Berlin" };
 const MINUTE = 60_000;
@@ -71,16 +71,7 @@ afterAll(async () => {
 
 const tokenFor = (userId: number) => pairToken(db, userId, clock);
 
-function call(path: string, init: RequestInit & { token?: string; json?: unknown } = {}) {
-  const headers = new Headers(init.headers);
-  if (init.token) headers.set("Authorization", `Bearer ${init.token}`);
-  if (init.json !== undefined) headers.set("Content-Type", "application/json");
-  return fetch(new URL(path, server.url), {
-    ...init,
-    headers,
-    body: init.json === undefined ? init.body : JSON.stringify(init.json),
-  });
-}
+const call = (path: string, init?: Parameters<typeof callApi>[2]) => callApi(server, path, init);
 
 type Row = Record<string, unknown>;
 const rows = (sql: string, ...params: (string | number)[]) => db.query<Row, (string | number)[]>(sql).all(...params);

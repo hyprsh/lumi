@@ -3,7 +3,7 @@ import { openDatabase } from "../src/db.ts";
 import { searchMemoriesHybrid } from "../src/memory.ts";
 import { createMemory, createUser, setEmbedding, type Memory } from "../src/store.ts";
 import { fakeVector } from "./fake-embed.ts";
-import { db, anna, ben, ids, setupMemory, useDatabase } from "./memory-harness.ts";
+import { db, anna, ben, ids, seededRandom, setupMemory, useDatabase } from "./memory-harness.ts";
 
 setupMemory();
 
@@ -134,11 +134,7 @@ describe("search by tag", () => {
   });
 
   test("for a named tag the list without the option is a prefix, the added lines carry the tag, never more than 12", () => {
-    let seed = 5;
-    const random = () => {
-      seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
-      return seed / 2_147_483_648;
-    };
+    const random = seededRandom(5);
     const time = { now: Date.parse("2027-01-08T10:00:00+01:00"), timeZone: "Europe/Berlin" };
     const tags = ["pelle", "juna", "oma", "oma hedi", "garten"];
     for (let round = 0; round < 60; round++) {
@@ -215,11 +211,7 @@ describe("search by tag", () => {
   });
 
   test("a question without about/über that is no bare tag gives the same list, on random databases", () => {
-    let seed = 3;
-    const random = () => {
-      seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
-      return seed / 2_147_483_648;
-    };
+    const random = seededRandom(3);
     const time = { now: Date.parse("2027-01-08T10:00:00+01:00"), timeZone: "Europe/Berlin" };
     const tags = ["pelle", "juna", "oma", "notiz", "anna", "garten"];
     for (let round = 0; round < 60; round++) {

@@ -3,7 +3,7 @@ import { openDatabase } from "../src/db.ts";
 import { searchMemoriesHybrid } from "../src/memory.ts";
 import { createMemory, createUser, deleteMemory, setEmbedding, updateMemory } from "../src/store.ts";
 import { fakeVector } from "./fake-embed.ts";
-import { db, anna, ben, memory, ids, setupMemory, useDatabase } from "./memory-harness.ts";
+import { db, anna, ben, memory, ids, seededRandom, setupMemory, useDatabase } from "./memory-harness.ts";
 
 setupMemory();
 
@@ -173,11 +173,7 @@ describe("search by time", () => {
   });
 
   test("left-out ids are removed after scoring, as a filter after a longer search did, with both legs", () => {
-    let seed = 1;
-    const random = () => {
-      seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
-      return seed / 2_147_483_648;
-    };
+    const random = seededRandom(1);
     for (let round = 0; round < 60; round++) {
       useDatabase(openDatabase(":memory:"));
       const user = createUser(db, { name: "Anna", role: "member", locale: "de", timeZone: "Europe/Berlin" }).id;

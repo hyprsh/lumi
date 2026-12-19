@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { afterAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterAll, beforeEach, expect, test } from "bun:test";
 import { z } from "zod";
 import { openDatabase } from "../src/db.ts";
 import { startServer } from "../src/server.ts";
@@ -9,7 +9,7 @@ import { isPublicAddress } from "../src/web-fetch.ts";
 import type { SearchProvider, SearchResult } from "../src/web-search.ts";
 import { startFakeEmbed } from "./fake-embed.ts";
 import { callTools, reply, startFakeLlm } from "./fake-llm.ts";
-import { pairToken } from "./helpers.ts";
+import { pairToken, silenced } from "./helpers.ts";
 
 let db: Database;
 let llm: ReturnType<typeof startFakeLlm>;
@@ -171,8 +171,7 @@ test.each([
   ["only in a search snippet", "http://lumi.test/snippet"],
   ["only in a fetched page", "http://lumi.test/aus-der-seite"],
 ])("a URL %s is refused and nothing is requested", async (_case, url) => {
-  const log = spyOn(console, "error").mockImplementation(() => {});
-  try {
+  await silenced("error", async (log) => {
     results = [{ title: "Kuchen", url: "http://lumi.test/rezept", snippet: "Siehe http://lumi.test/snippet" }];
     llm.script(
       callTools({ name: "web_search", args: { query: "kuchen", lang: "de" } }),
@@ -189,9 +188,7 @@ test.each([
     expect(logged).toContain("not_allowed");
     expect(logged).not.toContain("geheim");
     expect(logged).not.toContain("birne");
-  } finally {
-    log.mockRestore();
-  }
+  });
 });
 
 test("a search query cannot smuggle in a URL that looks like a result", async () => {
@@ -233,8 +230,7 @@ test("another conversation's URLs don't count", async () => {
 });
 
 test("a refused address fails with a short message and logs no path or query", async () => {
-  const log = spyOn(console, "error").mockImplementation(() => {});
-  try {
+  await silenced("error", async (log) => {
     llm.script(read("http://intern.test/admin?passwort=1"), reply("Geht nicht."));
     const all = await events(await chat("Lies http://intern.test/admin?passwort=1"));
     expect(toolResults()).toEqual([{ content: "Tool failed. That address is not allowed.", untrusted: 1 }]);
@@ -244,23 +240,18 @@ test("a refused address fails with a short message and logs no path or query", a
     expect(logged).not.toContain("admin");
     expect(logged).not.toContain("passwort");
     expect(hits).toEqual([]);
-  } finally {
-    log.mockRestore();
-  }
+  });
 });
 
 test("a broken body gives a fixed message, and no address, port, path or query reaches a log or the model", async () => {
-  const log = spyOn(console, "error").mockImplementation(() => {});
-  try {
+  await silenced("error", async (log) => {
     llm.script(read("http://lumi.test/kaputt?token=geheim"), reply("Geht nicht."));
     await events(await chat("Lies http://lumi.test/kaputt?token=geheim"));
     expect(toolResults()).toEqual([{ content: "Tool failed. The page could not be loaded.", untrusted: 1 }]);
     const logged = log.mock.calls.map((call) => call.join(" ")).join("\n");
     for (const secret of ["kaputt", "geheim", "127.0.0.1", String(web.port)]) expect(logged).not.toContain(secret);
     expect(logged).toContain("web fetch: failed: network");
-  } finally {
-    log.mockRestore();
-  }
+  });
 });
 
 test("a write after reading a page asks for confirmation", async () => {

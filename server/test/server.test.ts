@@ -1,12 +1,12 @@
 import type { Database } from "bun:sqlite";
 import { connect } from "node:net";
-import { afterAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterAll, beforeEach, expect, test } from "bun:test";
 import { createPairingCode } from "../src/auth.ts";
 import { openDatabase } from "../src/db.ts";
 import { startServer } from "../src/server.ts";
 import { createMemory, createUser } from "../src/store.ts";
 import { startFakeEmbed } from "./fake-embed.ts";
-import { pairToken } from "./helpers.ts";
+import { callApi, pairToken, silenced } from "./helpers.ts";
 
 const profile = { locale: "de-DE", timeZone: "Europe/Berlin" };
 let clock = 1_800_000_000_000;
@@ -40,16 +40,7 @@ afterAll(async () => {
 
 const tokenFor = (userId: number) => pairToken(db, userId, clock);
 
-function call(path: string, init: RequestInit & { token?: string; json?: unknown } = {}) {
-  const headers = new Headers(init.headers);
-  if (init.token) headers.set("Authorization", `Bearer ${init.token}`);
-  if (init.json !== undefined) headers.set("Content-Type", "application/json");
-  return fetch(new URL(path, server.url), {
-    ...init,
-    headers,
-    body: init.json === undefined ? init.body : JSON.stringify(init.json),
-  });
-}
+const call = (path: string, init?: Parameters<typeof callApi>[2]) => callApi(server, path, init);
 
 async function errorCode(response: Response): Promise<string> {
   return ((await response.json()) as { error: { code: string } }).error.code;
@@ -660,15 +651,12 @@ test("every answer is no-store: JSON, errors, 204, a refused upgrade and the pag
 });
 
 test("an unexpected error is a 500 that is no-store too", async () => {
-  const errors = spyOn(console, "error").mockImplementation(() => {});
-  try {
+  await silenced("error", async (errors) => {
     db.close();
     const response = await call("/api/me", { token: annaToken });
     expect(response.status).toBe(500);
     expect(await errorCode(response)).toBe("internal");
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(errors).toHaveBeenCalledTimes(1);
-  } finally {
-    errors.mockRestore();
-  }
+  });
 });
